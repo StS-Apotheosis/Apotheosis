@@ -1,25 +1,70 @@
-# self-sts: a neural network that plays Slay the Spire
+# Apotheosis: A Superhuman Slay the Spire AI
 
-A neural network that plays **Slay the Spire as the Ironclad at Ascension 20**, from Neow through Act 4 to the
-Corrupt Heart, in the real game. It plays through a small mod: you start a run, the game window opens, and the
-network plays it card by card while you watch. You can also take the run over at any time and let the network
-suggest its moves on the game's own screen.
+An engine that plays Slay the Spire at a superhuman level. Currently supports only Ironclad (other characters are under development).
+The model was trained with deep RL, using a transformer-backed architecture; more details are available in the [technical report](https://sts-apotheosis.github.io/report-001.pdf).
 
-It was trained with deep reinforcement learning in our own reimplementation of the game. No LLM is involved: the
-network reads the game state and picks an action.
-
-## How strong is it?
+# Network Performance
 
 | | Heart kills from Neow at Ascension 20 |
 |---|---|
-| The network alone (`./play`) | **93.6%** of 100,000 seeds |
-| The network with the search at play time (`./play --search full`) | **97.1%** of 2,048 seeds |
+| Greedy play (single forward pass per decision) (`./play`) | **93.6%** |
+| Play with search (`./play --search full`) | **97.1%** |
 
-Both numbers were measured in our simulator, which reproduces the game exactly for a given seed and the same choices.
-By default the mod plays the network alone: one forward pass per decision on your CPU, and a whole run takes about
-20-25 minutes in the real game. With `--search full` it plays the search that measured 97.1%: at each decision it
-plays the options out in copies of the run, with two more networks judging the outcomes. That needs PyTorch and is
-much slower ("Playing with the search (97%)" below).
+# Getting Started
+## Prerequisites
+- Slay the Spire (we checked against the GOG build V2.2, but the mod should work with Steam installations too)
+- The following mods:
+  - [ModTheSpire](https://github.com/kiooeht/ModTheSpire) (3.30.0)
+  - [BaseMod](https://github.com/daviscook477/BaseMod)
+  - [CommunicationMod](https://github.com/ForgottenArbiter/CommunicationMod), version 1.2.1
+- [uv](https://docs.astral.sh/uv/)
+
+## Installation
+On macOS and Linux, please use a **folder without spaces** for the checkout.
+```sh
+git clone https://github.com/StS-Apotheosis/Apotheosis.git self-sts
+cd self-sts
+uv sync
+uv run python setup_game.py  # finds your game and the three mods, and writes where they are to game.json
+./play                       # a whole Ascension 20 run on a random seed
+./play --search full         # use search (you'll need to download the PyTorch checkpoints; see below)
+```
+
+## Keyboard Shortcuts
+- `L`: toggle the log panel
+- `C`: toggle the deck panel
+- `P`: **pause the network's autoplay**, and take over. (This is most fun!) The network's choices are highlighted. Push `P` again to go back to network autoplay.
+
+## Other Options
+```sh
+./play                       # a random seed
+./play --seed 1A2B3C         # a seed of your choice (the game's seed string)
+./play --advise              # you play; the network advises (P hands the run to it and back)
+./play --window 1600x900     # the window's size (16:9; remembered for the next runs)
+./play --ascension 0         # another ascension (the network was trained at 20)
+./play --help                # every option
+```
+
+## Search
+Playing with search (substantially more expensive; expect around 60-90 minutes for a full run!)
+```sh
+UV_PROJECT_ENVIRONMENT=.venv-torch uv sync --group bridge-torch    # torch (about 1 GB), once
+./play --search full                                              # a whole run with the search
+./play --search full --search-device cpu                          # on the CPU (slower; exact float64 features)
+```
+
+You need to download the PyTorch checkpoints first; see the **Releases** page. Their SHA-256 checksums are:
+```
+    3ec882117016018eeeeea115442a5a973cc969128d5da58ee1c38554b14220cc  pi3c10.pt
+    81527fdc01a23480c0f49d832d6e9b870e46e714c98f35cd564d08b46bb6046b  Wp3c10.pt
+    176592addd0844704785ee5c5240b7b5ddd4c0bc223c481c69760b1de214b310  vp_c10.pt
+```
+Place them in `models/torch`.
+
+# Enjoy!
+Please file issues if you encounter bugs or setup problems. I will try to help, but no guarantees.
+
+# The Rest (Everything below is LLM-generated)
 
 ## What you see
 
