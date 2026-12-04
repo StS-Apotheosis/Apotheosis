@@ -1,0 +1,1160 @@
+# Vocabulary ids and allocated sizes (docs/DESIGN.md §7.4), maintained by `cargo xtask gen-data`.
+# Append-only: an id keeps its index forever and sizes never change, so checkpoint embeddings
+# never shift. gen-data appends new jar ids and fails if an id disappears or a count outgrows
+# its size's 25% headroom.
+size	cards	512
+size	encounters	128
+size	event_option_labels	24
+size	events	128
+size	monsters	128
+size	moves	1024
+size	neow_drawbacks	8
+size	neow_reward_types	24
+size	orbs	8
+size	potions	64
+size	powers	256
+size	relics	256
+size	stances	8
+id	cards	0	Anger
+id	cards	1	Apotheosis
+id	cards	2	Armaments
+id	cards	3	AscendersBane
+id	cards	4	Bandage Up
+id	cards	5	Barricade
+id	cards	6	Bash
+id	cards	7	Battle Trance
+id	cards	8	Berserk
+id	cards	9	Bite
+id	cards	10	Blind
+id	cards	11	Blood for Blood
+id	cards	12	Bloodletting
+id	cards	13	Bludgeon
+id	cards	14	Body Slam
+id	cards	15	Brutality
+id	cards	16	Burn
+id	cards	17	Burning Pact
+id	cards	18	Carnage
+id	cards	19	Chrysalis
+id	cards	20	Clash
+id	cards	21	Cleave
+id	cards	22	Clothesline
+id	cards	23	Clumsy
+id	cards	24	Combust
+id	cards	25	Corruption
+id	cards	26	CurseOfTheBell
+id	cards	27	Dark Embrace
+id	cards	28	Dark Shackles
+id	cards	29	Dazed
+id	cards	30	Decay
+id	cards	31	Deep Breath
+id	cards	32	Defend_R
+id	cards	33	Demon Form
+id	cards	34	Disarm
+id	cards	35	Discovery
+id	cards	36	Double Tap
+id	cards	37	Doubt
+id	cards	38	Dramatic Entrance
+id	cards	39	Dropkick
+id	cards	40	Dual Wield
+id	cards	41	Enlightenment
+id	cards	42	Entrench
+id	cards	43	Evolve
+id	cards	44	Exhume
+id	cards	45	Feed
+id	cards	46	Feel No Pain
+id	cards	47	Fiend Fire
+id	cards	48	Finesse
+id	cards	49	Fire Breathing
+id	cards	50	Flame Barrier
+id	cards	51	Flash of Steel
+id	cards	52	Flex
+id	cards	53	Forethought
+id	cards	54	Ghostly
+id	cards	55	Ghostly Armor
+id	cards	56	Good Instincts
+id	cards	57	HandOfGreed
+id	cards	58	Havoc
+id	cards	59	Headbutt
+id	cards	60	Heavy Blade
+id	cards	61	Hemokinesis
+id	cards	62	Immolate
+id	cards	63	Impatience
+id	cards	64	Impervious
+id	cards	65	Infernal Blade
+id	cards	66	Inflame
+id	cards	67	Injury
+id	cards	68	Intimidate
+id	cards	69	Iron Wave
+id	cards	70	J.A.X.
+id	cards	71	Jack Of All Trades
+id	cards	72	Juggernaut
+id	cards	73	Limit Break
+id	cards	74	Madness
+id	cards	75	Magnetism
+id	cards	76	Master of Strategy
+id	cards	77	Mayhem
+id	cards	78	Metallicize
+id	cards	79	Metamorphosis
+id	cards	80	Mind Blast
+id	cards	81	Necronomicurse
+id	cards	82	Normality
+id	cards	83	Offering
+id	cards	84	Pain
+id	cards	85	Panacea
+id	cards	86	Panache
+id	cards	87	PanicButton
+id	cards	88	Parasite
+id	cards	89	Perfected Strike
+id	cards	90	Pommel Strike
+id	cards	91	Power Through
+id	cards	92	Pride
+id	cards	93	Pummel
+id	cards	94	Purity
+id	cards	95	Rage
+id	cards	96	Rampage
+id	cards	97	Reaper
+id	cards	98	Reckless Charge
+id	cards	99	Regret
+id	cards	100	RitualDagger
+id	cards	101	Rupture
+id	cards	102	Sadistic Nature
+id	cards	103	Searing Blow
+id	cards	104	Second Wind
+id	cards	105	Secret Technique
+id	cards	106	Secret Weapon
+id	cards	107	Seeing Red
+id	cards	108	Sentinel
+id	cards	109	Sever Soul
+id	cards	110	Shame
+id	cards	111	Shockwave
+id	cards	112	Shrug It Off
+id	cards	113	Slimed
+id	cards	114	Spot Weakness
+id	cards	115	Strike_R
+id	cards	116	Swift Strike
+id	cards	117	Sword Boomerang
+id	cards	118	The Bomb
+id	cards	119	Thinking Ahead
+id	cards	120	Thunderclap
+id	cards	121	Transmutation
+id	cards	122	Trip
+id	cards	123	True Grit
+id	cards	124	Twin Strike
+id	cards	125	Uppercut
+id	cards	126	Violence
+id	cards	127	Void
+id	cards	128	Warcry
+id	cards	129	Whirlwind
+id	cards	130	Wild Strike
+id	cards	131	Wound
+id	cards	132	Writhe
+id	cards	133	A Thousand Cuts
+id	cards	134	Accuracy
+id	cards	135	Acrobatics
+id	cards	136	Adaptation
+id	cards	137	Adrenaline
+id	cards	138	After Image
+id	cards	139	Aggregate
+id	cards	140	All For One
+id	cards	141	All Out Attack
+id	cards	142	Alpha
+id	cards	143	Amplify
+id	cards	144	Auto Shields
+id	cards	145	Backflip
+id	cards	146	Backstab
+id	cards	147	Ball Lightning
+id	cards	148	Bane
+id	cards	149	Barrage
+id	cards	150	BattleHymn
+id	cards	151	Beam Cell
+id	cards	152	BecomeAlmighty
+id	cards	153	Beta
+id	cards	154	Biased Cognition
+id	cards	155	Blade Dance
+id	cards	156	Blasphemy
+id	cards	157	Blizzard
+id	cards	158	Blur
+id	cards	159	BootSequence
+id	cards	160	Bouncing Flask
+id	cards	161	BowlingBash
+id	cards	162	Brilliance
+id	cards	163	Buffer
+id	cards	164	Bullet Time
+id	cards	165	Burst
+id	cards	166	Calculated Gamble
+id	cards	167	Calm
+id	cards	168	Caltrops
+id	cards	169	Capacitor
+id	cards	170	CarveReality
+id	cards	171	Catalyst
+id	cards	172	Chaos
+id	cards	173	Chill
+id	cards	174	Choke
+id	cards	175	ClearTheMind
+id	cards	176	Cloak And Dagger
+id	cards	177	Cold Snap
+id	cards	178	Collect
+id	cards	179	Compile Driver
+id	cards	180	Concentrate
+id	cards	181	Conclude
+id	cards	182	ConjureBlade
+id	cards	183	Consecrate
+id	cards	184	Conserve Battery
+id	cards	185	Consume
+id	cards	186	Coolheaded
+id	cards	187	Core Surge
+id	cards	188	Corpse Explosion
+id	cards	189	Creative AI
+id	cards	190	Crescendo
+id	cards	191	Crippling Poison
+id	cards	192	CrushJoints
+id	cards	193	CutThroughFate
+id	cards	194	Dagger Spray
+id	cards	195	Dagger Throw
+id	cards	196	Darkness
+id	cards	197	Dash
+id	cards	198	Deadly Poison
+id	cards	199	DeceiveReality
+id	cards	200	Defend_B
+id	cards	201	Defend_G
+id	cards	202	Defend_P
+id	cards	203	Deflect
+id	cards	204	Defragment
+id	cards	205	DeusExMachina
+id	cards	206	DevaForm
+id	cards	207	Devotion
+id	cards	208	Die Die Die
+id	cards	209	Distraction
+id	cards	210	Dodge and Roll
+id	cards	211	Doom and Gloom
+id	cards	212	Doppelganger
+id	cards	213	Double Energy
+id	cards	214	Dualcast
+id	cards	215	Echo Form
+id	cards	216	Electrodynamics
+id	cards	217	EmptyBody
+id	cards	218	EmptyFist
+id	cards	219	EmptyMind
+id	cards	220	Endless Agony
+id	cards	221	Envenom
+id	cards	222	Eruption
+id	cards	223	Escape Plan
+id	cards	224	Establishment
+id	cards	225	Evaluate
+id	cards	226	Eviscerate
+id	cards	227	Expertise
+id	cards	228	Expunger
+id	cards	229	FTL
+id	cards	230	FameAndFortune
+id	cards	231	Fasting2
+id	cards	232	FearNoEvil
+id	cards	233	Finisher
+id	cards	234	Fission
+id	cards	235	Flechettes
+id	cards	236	FlurryOfBlows
+id	cards	237	Flying Knee
+id	cards	238	FlyingSleeves
+id	cards	239	FollowUp
+id	cards	240	Footwork
+id	cards	241	Force Field
+id	cards	242	ForeignInfluence
+id	cards	243	Fusion
+id	cards	244	Gash
+id	cards	245	Genetic Algorithm
+id	cards	246	Glacier
+id	cards	247	Glass Knife
+id	cards	248	Go for the Eyes
+id	cards	249	Grand Finale
+id	cards	250	Halt
+id	cards	251	Heatsinks
+id	cards	252	Heel Hook
+id	cards	253	Hello World
+id	cards	254	Hologram
+id	cards	255	Hyperbeam
+id	cards	256	Indignation
+id	cards	257	Infinite Blades
+id	cards	258	InnerPeace
+id	cards	259	Insight
+id	cards	260	Judgement
+id	cards	261	JustLucky
+id	cards	262	Leap
+id	cards	263	Leg Sweep
+id	cards	264	LessonLearned
+id	cards	265	LikeWater
+id	cards	266	LiveForever
+id	cards	267	Lockon
+id	cards	268	Loop
+id	cards	269	Machine Learning
+id	cards	270	Malaise
+id	cards	271	MasterReality
+id	cards	272	Masterful Stab
+id	cards	273	Meditate
+id	cards	274	Melter
+id	cards	275	MentalFortress
+id	cards	276	Meteor Strike
+id	cards	277	Miracle
+id	cards	278	Multi-Cast
+id	cards	279	Neutralize
+id	cards	280	Night Terror
+id	cards	281	Nirvana
+id	cards	282	Noxious Fumes
+id	cards	283	Omega
+id	cards	284	Omniscience
+id	cards	285	Outmaneuver
+id	cards	286	PathToVictory
+id	cards	287	Perseverance
+id	cards	288	Phantasmal Killer
+id	cards	289	PiercingWail
+id	cards	290	Poisoned Stab
+id	cards	291	Pray
+id	cards	292	Predator
+id	cards	293	Prepared
+id	cards	294	Prostrate
+id	cards	295	Protect
+id	cards	296	Quick Slash
+id	cards	297	Ragnarok
+id	cards	298	Rainbow
+id	cards	299	ReachHeaven
+id	cards	300	Reboot
+id	cards	301	Rebound
+id	cards	302	Recycle
+id	cards	303	Redo
+id	cards	304	Reflex
+id	cards	305	Reinforced Body
+id	cards	306	Reprogram
+id	cards	307	Riddle With Holes
+id	cards	308	Rip and Tear
+id	cards	309	Safety
+id	cards	310	Sanctity
+id	cards	311	SandsOfTime
+id	cards	312	SashWhip
+id	cards	313	Scrape
+id	cards	314	Scrawl
+id	cards	315	Seek
+id	cards	316	Self Repair
+id	cards	317	Setup
+id	cards	318	Shiv
+id	cards	319	SignatureMove
+id	cards	320	Skewer
+id	cards	321	Skim
+id	cards	322	Slice
+id	cards	323	Smite
+id	cards	324	SpiritShield
+id	cards	325	Stack
+id	cards	326	Static Discharge
+id	cards	327	Steam
+id	cards	328	Steam Power
+id	cards	329	Storm
+id	cards	330	Storm of Steel
+id	cards	331	Streamline
+id	cards	332	Strike_B
+id	cards	333	Strike_G
+id	cards	334	Strike_P
+id	cards	335	Study
+id	cards	336	Sucker Punch
+id	cards	337	Sunder
+id	cards	338	Survivor
+id	cards	339	Sweeping Beam
+id	cards	340	Swivel
+id	cards	341	Tactician
+id	cards	342	TalkToTheHand
+id	cards	343	Tantrum
+id	cards	344	Tempest
+id	cards	345	Terror
+id	cards	346	ThirdEye
+id	cards	347	ThroughViolence
+id	cards	348	Thunder Strike
+id	cards	349	Tools of the Trade
+id	cards	350	Turbo
+id	cards	351	Underhanded Strike
+id	cards	352	Undo
+id	cards	353	Unload
+id	cards	354	Vault
+id	cards	355	Vengeance
+id	cards	356	Venomology
+id	cards	357	Vigilance
+id	cards	358	Wallop
+id	cards	359	WaveOfTheHand
+id	cards	360	Weave
+id	cards	361	Well Laid Plans
+id	cards	362	WheelKick
+id	cards	363	White Noise
+id	cards	364	WindmillStrike
+id	cards	365	Wireheading
+id	cards	366	Wish
+id	cards	367	Worship
+id	cards	368	Wraith Form v2
+id	cards	369	Wrath
+id	cards	370	WreathOfFlame
+id	cards	371	Zap
+id	encounters	0	2 Fungi Beasts
+id	encounters	1	2 Louse
+id	encounters	2	2 Orb Walkers
+id	encounters	3	2 Thieves
+id	encounters	4	3 Byrds
+id	encounters	5	3 Cultists
+id	encounters	6	3 Darklings
+id	encounters	7	3 Louse
+id	encounters	8	3 Sentries
+id	encounters	9	3 Shapes
+id	encounters	10	4 Byrds
+id	encounters	11	4 Shapes
+id	encounters	12	Automaton
+id	encounters	13	Awakened One
+id	encounters	14	Blue Slaver
+id	encounters	15	Book of Stabbing
+id	encounters	16	Centurion and Healer
+id	encounters	17	Champ
+id	encounters	18	Chosen
+id	encounters	19	Chosen and Byrds
+id	encounters	20	Collector
+id	encounters	21	Colosseum Nobs
+id	encounters	22	Colosseum Slavers
+id	encounters	23	Cultist
+id	encounters	24	Cultist and Chosen
+id	encounters	25	Donu and Deca
+id	encounters	26	Exordium Thugs
+id	encounters	27	Exordium Wildlife
+id	encounters	28	Flame Bruiser 1 Orb
+id	encounters	29	Flame Bruiser 2 Orb
+id	encounters	30	Giant Head
+id	encounters	31	Gremlin Gang
+id	encounters	32	Gremlin Leader
+id	encounters	33	Gremlin Nob
+id	encounters	34	Hexaghost
+id	encounters	35	Jaw Worm
+id	encounters	36	Jaw Worm Horde
+id	encounters	37	Lagavulin
+id	encounters	38	Lagavulin Event
+id	encounters	39	Large Slime
+id	encounters	40	Looter
+id	encounters	41	Lots of Slimes
+id	encounters	42	Masked Bandits
+id	encounters	43	Maw
+id	encounters	44	Mysterious Sphere
+id	encounters	45	Nemesis
+id	encounters	46	Orb Walker
+id	encounters	47	Red Slaver
+id	encounters	48	Reptomancer
+id	encounters	49	Sentry and Sphere
+id	encounters	50	Shell Parasite
+id	encounters	51	Shelled Parasite and Fungi
+id	encounters	52	Shield and Spear
+id	encounters	53	Slavers
+id	encounters	54	Slime Boss
+id	encounters	55	Small Slimes
+id	encounters	56	Snake Plant
+id	encounters	57	Snecko
+id	encounters	58	Snecko and Mystics
+id	encounters	59	Sphere and 2 Shapes
+id	encounters	60	Spheric Guardian
+id	encounters	61	Spire Growth
+id	encounters	62	The Guardian
+id	encounters	63	The Heart
+id	encounters	64	The Mushroom Lair
+id	encounters	65	Time Eater
+id	encounters	66	Transient
+id	encounters	67	Writhing Mass
+id	events	0	Accursed Blacksmith
+id	events	1	Addict
+id	events	2	Back to Basics
+id	events	3	Beggar
+id	events	4	Big Fish
+id	events	5	Bonfire Elementals
+id	events	6	Colosseum
+id	events	7	Cursed Tome
+id	events	8	Dead Adventurer
+id	events	9	Designer
+id	events	10	Drug Dealer
+id	events	11	Duplicator
+id	events	12	FaceTrader
+id	events	13	Falling
+id	events	14	Forgotten Altar
+id	events	15	Fountain of Cleansing
+id	events	16	Ghosts
+id	events	17	Golden Idol
+id	events	18	Golden Shrine
+id	events	19	Golden Wing
+id	events	20	Knowing Skull
+id	events	21	Lab
+id	events	22	Liars Game
+id	events	23	Living Wall
+id	events	24	Masked Bandits
+id	events	25	Match and Keep!
+id	events	26	MindBloom
+id	events	27	Mushrooms
+id	events	28	Mysterious Sphere
+id	events	29	N'loth
+id	events	30	Neow
+id	events	31	Nest
+id	events	32	NoteForYourself
+id	events	33	Purifier
+id	events	34	Scrap Ooze
+id	events	35	SecretPortal
+id	events	36	SensoryStone
+id	events	37	Shining Light
+id	events	38	Spire Heart
+id	events	39	The Cleric
+id	events	40	The Joust
+id	events	41	The Library
+id	events	42	The Mausoleum
+id	events	43	The Moai Head
+id	events	44	The Woman in Blue
+id	events	45	Tomb of Lord Red Mask
+id	events	46	Transmorgrifier
+id	events	47	Upgrade Shrine
+id	events	48	Vampires
+id	events	49	WeMeetAgain
+id	events	50	Wheel of Change
+id	events	51	Winding Halls
+id	events	52	World of Goop
+id	monsters	0	AcidSlime_L
+id	monsters	1	AcidSlime_M
+id	monsters	2	AcidSlime_S
+id	monsters	3	Apology Slime
+id	monsters	4	AwakenedOne
+id	monsters	5	BanditBear
+id	monsters	6	BanditChild
+id	monsters	7	BanditLeader
+id	monsters	8	BookOfStabbing
+id	monsters	9	BronzeAutomaton
+id	monsters	10	BronzeOrb
+id	monsters	11	Byrd
+id	monsters	12	Centurion
+id	monsters	13	Champ
+id	monsters	14	Chosen
+id	monsters	15	CorruptHeart
+id	monsters	16	Cultist
+id	monsters	17	Dagger
+id	monsters	18	Darkling
+id	monsters	19	Deca
+id	monsters	20	Donu
+id	monsters	21	Exploder
+id	monsters	22	FungiBeast
+id	monsters	23	FuzzyLouseDefensive
+id	monsters	24	FuzzyLouseNormal
+id	monsters	25	GiantHead
+id	monsters	26	GremlinFat
+id	monsters	27	GremlinLeader
+id	monsters	28	GremlinNob
+id	monsters	29	GremlinThief
+id	monsters	30	GremlinTsundere
+id	monsters	31	GremlinWarrior
+id	monsters	32	GremlinWizard
+id	monsters	33	Healer
+id	monsters	34	Hexaghost
+id	monsters	35	JawWorm
+id	monsters	36	Lagavulin
+id	monsters	37	Looter
+id	monsters	38	Maw
+id	monsters	39	Mugger
+id	monsters	40	Nemesis
+id	monsters	41	Orb Walker
+id	monsters	42	Reptomancer
+id	monsters	43	Repulsor
+id	monsters	44	Sentry
+id	monsters	45	Serpent
+id	monsters	46	Shelled Parasite
+id	monsters	47	SlaverBlue
+id	monsters	48	SlaverBoss
+id	monsters	49	SlaverRed
+id	monsters	50	SlimeBoss
+id	monsters	51	SnakePlant
+id	monsters	52	Snecko
+id	monsters	53	SphericGuardian
+id	monsters	54	SpikeSlime_L
+id	monsters	55	SpikeSlime_M
+id	monsters	56	SpikeSlime_S
+id	monsters	57	Spiker
+id	monsters	58	SpireShield
+id	monsters	59	SpireSpear
+id	monsters	60	TheCollector
+id	monsters	61	TheGuardian
+id	monsters	62	TimeEater
+id	monsters	63	TorchHead
+id	monsters	64	Transient
+id	monsters	65	WrithingMass
+id	moves	0	AcidSlime_L#1
+id	moves	1	AcidSlime_L#2
+id	moves	2	AcidSlime_L#3
+id	moves	3	AcidSlime_L#4
+id	moves	4	AcidSlime_M#1
+id	moves	5	AcidSlime_M#2
+id	moves	6	AcidSlime_M#4
+id	moves	7	AcidSlime_S#1
+id	moves	8	AcidSlime_S#2
+id	moves	9	Apology Slime#1
+id	moves	10	Apology Slime#2
+id	moves	11	AwakenedOne#1
+id	moves	12	AwakenedOne#2
+id	moves	13	AwakenedOne#3
+id	moves	14	AwakenedOne#5
+id	moves	15	AwakenedOne#6
+id	moves	16	AwakenedOne#8
+id	moves	17	BanditBear#1
+id	moves	18	BanditBear#2
+id	moves	19	BanditBear#3
+id	moves	20	BanditChild#1
+id	moves	21	BanditLeader#1
+id	moves	22	BanditLeader#2
+id	moves	23	BanditLeader#3
+id	moves	24	BookOfStabbing#1
+id	moves	25	BookOfStabbing#2
+id	moves	26	BronzeAutomaton#1
+id	moves	27	BronzeAutomaton#2
+id	moves	28	BronzeAutomaton#3
+id	moves	29	BronzeAutomaton#4
+id	moves	30	BronzeAutomaton#5
+id	moves	31	BronzeOrb#1
+id	moves	32	BronzeOrb#2
+id	moves	33	BronzeOrb#3
+id	moves	34	Byrd#1
+id	moves	35	Byrd#2
+id	moves	36	Byrd#3
+id	moves	37	Byrd#4
+id	moves	38	Byrd#5
+id	moves	39	Byrd#6
+id	moves	40	Centurion#1
+id	moves	41	Centurion#2
+id	moves	42	Centurion#3
+id	moves	43	Champ#1
+id	moves	44	Champ#2
+id	moves	45	Champ#3
+id	moves	46	Champ#4
+id	moves	47	Champ#5
+id	moves	48	Champ#6
+id	moves	49	Champ#7
+id	moves	50	Chosen#1
+id	moves	51	Chosen#2
+id	moves	52	Chosen#3
+id	moves	53	Chosen#4
+id	moves	54	Chosen#5
+id	moves	55	CorruptHeart#1
+id	moves	56	CorruptHeart#2
+id	moves	57	CorruptHeart#3
+id	moves	58	CorruptHeart#4
+id	moves	59	Cultist#1
+id	moves	60	Cultist#3
+id	moves	61	Dagger#1
+id	moves	62	Dagger#2
+id	moves	63	Darkling#1
+id	moves	64	Darkling#2
+id	moves	65	Darkling#3
+id	moves	66	Darkling#4
+id	moves	67	Darkling#5
+id	moves	68	Deca#0
+id	moves	69	Deca#2
+id	moves	70	Donu#0
+id	moves	71	Donu#2
+id	moves	72	Exploder#1
+id	moves	73	Exploder#2
+id	moves	74	FungiBeast#1
+id	moves	75	FungiBeast#2
+id	moves	76	FuzzyLouseDefensive#3
+id	moves	77	FuzzyLouseDefensive#4
+id	moves	78	FuzzyLouseNormal#3
+id	moves	79	FuzzyLouseNormal#4
+id	moves	80	GiantHead#1
+id	moves	81	GiantHead#2
+id	moves	82	GiantHead#3
+id	moves	83	GremlinFat#2
+id	moves	84	GremlinLeader#2
+id	moves	85	GremlinLeader#3
+id	moves	86	GremlinLeader#4
+id	moves	87	GremlinNob#1
+id	moves	88	GremlinNob#2
+id	moves	89	GremlinNob#3
+id	moves	90	GremlinThief#1
+id	moves	91	GremlinTsundere#1
+id	moves	92	GremlinTsundere#2
+id	moves	93	GremlinWarrior#1
+id	moves	94	GremlinWizard#1
+id	moves	95	GremlinWizard#2
+id	moves	96	Healer#1
+id	moves	97	Healer#2
+id	moves	98	Healer#3
+id	moves	99	Hexaghost#1
+id	moves	100	Hexaghost#2
+id	moves	101	Hexaghost#3
+id	moves	102	Hexaghost#4
+id	moves	103	Hexaghost#5
+id	moves	104	Hexaghost#6
+id	moves	105	JawWorm#1
+id	moves	106	JawWorm#2
+id	moves	107	JawWorm#3
+id	moves	108	Lagavulin#1
+id	moves	109	Lagavulin#3
+id	moves	110	Lagavulin#4
+id	moves	111	Lagavulin#5
+id	moves	112	Lagavulin#6
+id	moves	113	Looter#1
+id	moves	114	Looter#2
+id	moves	115	Looter#3
+id	moves	116	Looter#4
+id	moves	117	Maw#2
+id	moves	118	Maw#3
+id	moves	119	Maw#4
+id	moves	120	Maw#5
+id	moves	121	Mugger#1
+id	moves	122	Mugger#2
+id	moves	123	Mugger#3
+id	moves	124	Mugger#4
+id	moves	125	Nemesis#2
+id	moves	126	Nemesis#3
+id	moves	127	Nemesis#4
+id	moves	128	Orb Walker#1
+id	moves	129	Orb Walker#2
+id	moves	130	Reptomancer#1
+id	moves	131	Reptomancer#2
+id	moves	132	Reptomancer#3
+id	moves	133	Repulsor#1
+id	moves	134	Repulsor#2
+id	moves	135	Sentry#3
+id	moves	136	Sentry#4
+id	moves	137	Serpent#1
+id	moves	138	Serpent#2
+id	moves	139	Serpent#3
+id	moves	140	Shelled Parasite#1
+id	moves	141	Shelled Parasite#2
+id	moves	142	Shelled Parasite#3
+id	moves	143	Shelled Parasite#4
+id	moves	144	SlaverBlue#1
+id	moves	145	SlaverBlue#4
+id	moves	146	SlaverBoss#2
+id	moves	147	SlaverRed#1
+id	moves	148	SlaverRed#2
+id	moves	149	SlaverRed#3
+id	moves	150	SlimeBoss#1
+id	moves	151	SlimeBoss#2
+id	moves	152	SlimeBoss#3
+id	moves	153	SlimeBoss#4
+id	moves	154	SnakePlant#1
+id	moves	155	SnakePlant#2
+id	moves	156	Snecko#1
+id	moves	157	Snecko#2
+id	moves	158	Snecko#3
+id	moves	159	SphericGuardian#1
+id	moves	160	SphericGuardian#2
+id	moves	161	SphericGuardian#3
+id	moves	162	SphericGuardian#4
+id	moves	163	SpikeSlime_L#1
+id	moves	164	SpikeSlime_L#3
+id	moves	165	SpikeSlime_L#4
+id	moves	166	SpikeSlime_M#1
+id	moves	167	SpikeSlime_M#4
+id	moves	168	SpikeSlime_S#1
+id	moves	169	Spiker#1
+id	moves	170	Spiker#2
+id	moves	171	SpireShield#1
+id	moves	172	SpireShield#2
+id	moves	173	SpireShield#3
+id	moves	174	SpireSpear#1
+id	moves	175	SpireSpear#2
+id	moves	176	SpireSpear#3
+id	moves	177	TheCollector#1
+id	moves	178	TheCollector#2
+id	moves	179	TheCollector#3
+id	moves	180	TheCollector#4
+id	moves	181	TheCollector#5
+id	moves	182	TheGuardian#1
+id	moves	183	TheGuardian#2
+id	moves	184	TheGuardian#3
+id	moves	185	TheGuardian#4
+id	moves	186	TheGuardian#5
+id	moves	187	TheGuardian#6
+id	moves	188	TheGuardian#7
+id	moves	189	TimeEater#2
+id	moves	190	TimeEater#3
+id	moves	191	TimeEater#4
+id	moves	192	TimeEater#5
+id	moves	193	TorchHead#1
+id	moves	194	Transient#1
+id	moves	195	WrithingMass#0
+id	moves	196	WrithingMass#1
+id	moves	197	WrithingMass#2
+id	moves	198	WrithingMass#3
+id	moves	199	WrithingMass#4
+id	moves	200	GremlinFat#99
+id	moves	201	GremlinThief#99
+id	moves	202	GremlinTsundere#99
+id	moves	203	GremlinWarrior#99
+id	moves	204	GremlinWizard#99
+id	orbs	0	Dark
+id	orbs	1	Empty
+id	orbs	2	Frost
+id	orbs	3	Lightning
+id	orbs	4	Plasma
+id	potions	0	Ancient Potion
+id	potions	1	AttackPotion
+id	potions	2	BlessingOfTheForge
+id	potions	3	Block Potion
+id	potions	4	BloodPotion
+id	potions	5	ColorlessPotion
+id	potions	6	CultistPotion
+id	potions	7	Dexterity Potion
+id	potions	8	DistilledChaos
+id	potions	9	DuplicationPotion
+id	potions	10	ElixirPotion
+id	potions	11	Energy Potion
+id	potions	12	EntropicBrew
+id	potions	13	EssenceOfSteel
+id	potions	14	Explosive Potion
+id	potions	15	FairyPotion
+id	potions	16	FearPotion
+id	potions	17	Fire Potion
+id	potions	18	Fruit Juice
+id	potions	19	GamblersBrew
+id	potions	20	HeartOfIron
+id	potions	21	LiquidBronze
+id	potions	22	LiquidMemories
+id	potions	23	PowerPotion
+id	potions	24	Regen Potion
+id	potions	25	SkillPotion
+id	potions	26	SmokeBomb
+id	potions	27	SneckoOil
+id	potions	28	SpeedPotion
+id	potions	29	SteroidPotion
+id	potions	30	Strength Potion
+id	potions	31	Swift Potion
+id	potions	32	Weak Potion
+id	potions	33	Ambrosia
+id	potions	34	BottledMiracle
+id	potions	35	CunningPotion
+id	potions	36	EssenceOfDarkness
+id	potions	37	FocusPotion
+id	potions	38	GhostInAJar
+id	potions	39	Poison Potion
+id	potions	40	PotionOfCapacity
+id	potions	41	StancePotion
+id	powers	0	Anger
+id	powers	1	Angry
+id	powers	2	Artifact
+id	powers	3	BackAttack
+id	powers	4	Barricade
+id	powers	5	BeatOfDeath
+id	powers	6	Berserk
+id	powers	7	Brutality
+id	powers	8	Buffer
+id	powers	9	Combust
+id	powers	10	Compulsive
+id	powers	11	Confusion
+id	powers	12	Constricted
+id	powers	13	Corruption
+id	powers	14	Curiosity
+id	powers	15	Curl Up
+id	powers	16	Dark Embrace
+id	powers	17	Demon Form
+id	powers	18	DexLoss
+id	powers	19	Dexterity
+id	powers	20	Double Tap
+id	powers	21	Draw Reduction
+id	powers	22	DuplicationPower
+id	powers	23	Entangled
+id	powers	24	Evolve
+id	powers	25	Explosive
+id	powers	26	Fading
+id	powers	27	Feel No Pain
+id	powers	28	Fire Breathing
+id	powers	29	Flame Barrier
+id	powers	30	Flex
+id	powers	31	Flight
+id	powers	32	Focus
+id	powers	33	Frail
+id	powers	34	Generic Strength Up Power
+id	powers	35	Hex
+id	powers	36	Intangible
+id	powers	37	IntangiblePlayer
+id	powers	38	Invincible
+id	powers	39	Juggernaut
+id	powers	40	Life Link
+id	powers	41	Magnetism
+id	powers	42	Malleable
+id	powers	43	Mayhem
+id	powers	44	Metallicize
+id	powers	45	Minion
+id	powers	46	Mode Shift
+id	powers	47	Next Turn Block
+id	powers	48	No Draw
+id	powers	49	NoBlockPower
+id	powers	50	Painful Stabs
+id	powers	51	Panache
+id	powers	52	Pen Nib
+id	powers	53	Plated Armor
+id	powers	54	Poison
+id	powers	55	Rage
+id	powers	56	Regenerate
+id	powers	57	Regeneration
+id	powers	58	Ritual
+id	powers	59	Rupture
+id	powers	60	Sadistic
+id	powers	61	Shackled
+id	powers	62	Sharp Hide
+id	powers	63	Shifting
+id	powers	64	Slow
+id	powers	65	Split
+id	powers	66	Spore Cloud
+id	powers	67	Stasis
+id	powers	68	Strength
+id	powers	69	Surrounded
+id	powers	70	TheBomb
+id	powers	71	Thievery
+id	powers	72	Thorns
+id	powers	73	Time Warp
+id	powers	74	Unawakened
+id	powers	75	Vigor
+id	powers	76	Vulnerable
+id	powers	77	Weakened
+id	powers	78	Accuracy
+id	powers	79	Adaptation
+id	powers	80	After Image
+id	powers	81	Amplify
+id	powers	82	AngelForm
+id	powers	83	Attack Burn
+id	powers	84	BattleHymn
+id	powers	85	Bias
+id	powers	86	BlockReturnPower
+id	powers	87	Blur
+id	powers	88	Burst
+id	powers	89	CannotChangeStancePower
+id	powers	90	Choked
+id	powers	91	Collect
+id	powers	92	Conserve
+id	powers	93	Controlled
+id	powers	94	CorpseExplosionPower
+id	powers	95	Creative AI
+id	powers	96	DevaForm
+id	powers	97	DevotionPower
+id	powers	98	Double Damage
+id	powers	99	Draw
+id	powers	100	Draw Card
+id	powers	101	Echo Form
+id	powers	102	Electro
+id	powers	103	EndTurnDeath
+id	powers	104	Energized
+id	powers	105	EnergizedBlue
+id	powers	106	EnergyDownPower
+id	powers	107	Envenom
+id	powers	108	Equilibrium
+id	powers	109	EstablishmentPower
+id	powers	110	FreeAttackPower
+id	powers	111	GrowthPower
+id	powers	112	Heatsink
+id	powers	113	Hello
+id	powers	114	Infinite Blades
+id	powers	115	Lightning Mastery
+id	powers	116	LikeWaterPower
+id	powers	117	Lockon
+id	powers	118	Loop
+id	powers	119	Mantra
+id	powers	120	MasterRealityPower
+id	powers	121	Night Terror
+id	powers	122	Nirvana
+id	powers	123	NoSkills
+id	powers	124	Noxious Fumes
+id	powers	125	Nullify Attack
+id	powers	126	OmegaPower
+id	powers	127	OmnisciencePower
+id	powers	128	PathToVictoryPower
+id	powers	129	Phantasmal
+id	powers	130	Rebound
+id	powers	131	RechargingCore
+id	powers	132	Repair
+id	powers	133	Retain Cards
+id	powers	134	Skill Burn
+id	powers	135	StaticDischarge
+id	powers	136	Storm
+id	powers	137	StrikeUp
+id	powers	138	Study
+id	powers	139	Thousand Cuts
+id	powers	140	TimeMazePower
+id	powers	141	Tools Of The Trade
+id	powers	142	Vault
+id	powers	143	WaveOfTheHandPower
+id	powers	144	Winter
+id	powers	145	WireheadingPower
+id	powers	146	Wraith Form v2
+id	powers	147	WrathNextTurnPower
+id	relics	0	Akabeko
+id	relics	1	Anchor
+id	relics	2	Ancient Tea Set
+id	relics	3	Art of War
+id	relics	4	Astrolabe
+id	relics	5	Bag of Marbles
+id	relics	6	Bag of Preparation
+id	relics	7	Bird Faced Urn
+id	relics	8	Black Blood
+id	relics	9	Black Star
+id	relics	10	Blood Vial
+id	relics	11	Bloody Idol
+id	relics	12	Blue Candle
+id	relics	13	Boot
+id	relics	14	Bottled Flame
+id	relics	15	Bottled Lightning
+id	relics	16	Bottled Tornado
+id	relics	17	Brimstone
+id	relics	18	Bronze Scales
+id	relics	19	Burning Blood
+id	relics	20	Busted Crown
+id	relics	21	Calipers
+id	relics	22	Calling Bell
+id	relics	23	CaptainsWheel
+id	relics	24	Cauldron
+id	relics	25	Centennial Puzzle
+id	relics	26	CeramicFish
+id	relics	27	Champion Belt
+id	relics	28	Charon's Ashes
+id	relics	29	Chemical X
+id	relics	30	Circlet
+id	relics	31	ClockworkSouvenir
+id	relics	32	Coffee Dripper
+id	relics	33	CultistMask
+id	relics	34	Cursed Key
+id	relics	35	Darkstone Periapt
+id	relics	36	Dead Branch
+id	relics	37	DollysMirror
+id	relics	38	Dream Catcher
+id	relics	39	Du-Vu Doll
+id	relics	40	Ectoplasm
+id	relics	41	Empty Cage
+id	relics	42	Enchiridion
+id	relics	43	Eternal Feather
+id	relics	44	FaceOfCleric
+id	relics	45	FossilizedHelix
+id	relics	46	Frozen Egg 2
+id	relics	47	Frozen Eye
+id	relics	48	Fusion Hammer
+id	relics	49	Gambling Chip
+id	relics	50	Ginger
+id	relics	51	Girya
+id	relics	52	Golden Idol
+id	relics	53	Gremlin Horn
+id	relics	54	GremlinMask
+id	relics	55	HandDrill
+id	relics	56	Happy Flower
+id	relics	57	HornCleat
+id	relics	58	Ice Cream
+id	relics	59	Incense Burner
+id	relics	60	InkBottle
+id	relics	61	Juzu Bracelet
+id	relics	62	Kunai
+id	relics	63	Lantern
+id	relics	64	Lee's Waffle
+id	relics	65	Letter Opener
+id	relics	66	Lizard Tail
+id	relics	67	Magic Flower
+id	relics	68	Mango
+id	relics	69	Mark of Pain
+id	relics	70	Mark of the Bloom
+id	relics	71	Matryoshka
+id	relics	72	MawBank
+id	relics	73	MealTicket
+id	relics	74	Meat on the Bone
+id	relics	75	Medical Kit
+id	relics	76	Membership Card
+id	relics	77	Mercury Hourglass
+id	relics	78	Molten Egg 2
+id	relics	79	Mummified Hand
+id	relics	80	MutagenicStrength
+id	relics	81	Necronomicon
+id	relics	82	NeowsBlessing
+id	relics	83	Nilry's Codex
+id	relics	84	Nloth's Gift
+id	relics	85	NlothsMask
+id	relics	86	Nunchaku
+id	relics	87	Odd Mushroom
+id	relics	88	Oddly Smooth Stone
+id	relics	89	Old Coin
+id	relics	90	Omamori
+id	relics	91	OrangePellets
+id	relics	92	Orichalcum
+id	relics	93	Ornamental Fan
+id	relics	94	Orrery
+id	relics	95	Pandora's Box
+id	relics	96	Pantograph
+id	relics	97	Paper Frog
+id	relics	98	Peace Pipe
+id	relics	99	Pear
+id	relics	100	Pen Nib
+id	relics	101	Philosopher's Stone
+id	relics	102	Pocketwatch
+id	relics	103	Potion Belt
+id	relics	104	Prayer Wheel
+id	relics	105	PreservedInsect
+id	relics	106	PrismaticShard
+id	relics	107	Question Card
+id	relics	108	Red Circlet
+id	relics	109	Red Mask
+id	relics	110	Red Skull
+id	relics	111	Regal Pillow
+id	relics	112	Runic Cube
+id	relics	113	Runic Dome
+id	relics	114	Runic Pyramid
+id	relics	115	SacredBark
+id	relics	116	Self Forming Clay
+id	relics	117	Shovel
+id	relics	118	Shuriken
+id	relics	119	Singing Bowl
+id	relics	120	SlaversCollar
+id	relics	121	Sling
+id	relics	122	Smiling Mask
+id	relics	123	Snecko Eye
+id	relics	124	Sozu
+id	relics	125	Spirit Poop
+id	relics	126	SsserpentHead
+id	relics	127	StoneCalendar
+id	relics	128	Strange Spoon
+id	relics	129	Strawberry
+id	relics	130	StrikeDummy
+id	relics	131	Sundial
+id	relics	132	The Courier
+id	relics	133	TheAbacus
+id	relics	134	Thread and Needle
+id	relics	135	Tiny Chest
+id	relics	136	Tiny House
+id	relics	137	Toolbox
+id	relics	138	Torii
+id	relics	139	Toxic Egg 2
+id	relics	140	Toy Ornithopter
+id	relics	141	TungstenRod
+id	relics	142	Turnip
+id	relics	143	Unceasing Top
+id	relics	144	Vajra
+id	relics	145	Velvet Choker
+id	relics	146	War Paint
+id	relics	147	WarpedTongs
+id	relics	148	Whetstone
+id	relics	149	White Beast Statue
+id	relics	150	WingedGreaves
+id	relics	151	Cables
+id	relics	152	CloakClasp
+id	relics	153	Cracked Core
+id	relics	154	Damaru
+id	relics	155	DataDisk
+id	relics	156	Emotion Chip
+id	relics	157	FrozenCore
+id	relics	158	GoldenEye
+id	relics	159	HolyWater
+id	relics	160	HoveringKite
+id	relics	161	Inserter
+id	relics	162	Melange
+id	relics	163	Ninja Scroll
+id	relics	164	Nuclear Battery
+id	relics	165	Paper Crane
+id	relics	166	PureWater
+id	relics	167	Ring of the Serpent
+id	relics	168	Ring of the Snake
+id	relics	169	Runic Capacitor
+id	relics	170	Snake Skull
+id	relics	171	Symbiotic Virus
+id	relics	172	TeardropLocket
+id	relics	173	The Specimen
+id	relics	174	Tingsha
+id	relics	175	Tough Bandages
+id	relics	176	TwistedFunnel
+id	relics	177	VioletLotus
+id	relics	178	WristBlade
+id	relics	179	Yang
+id	stances	0	Calm
+id	stances	1	Divinity
+id	stances	2	Neutral
+id	stances	3	Wrath

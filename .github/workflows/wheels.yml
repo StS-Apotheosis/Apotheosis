@@ -1,0 +1,146 @@
+# The engine's wheels (engine/: the package self-sts-engine, Rust, built by maturin), one per platform, attached to the
+# GitHub release they belong to. pyproject.toml's [tool.uv.sources] names each wheel's URL under the release's tag
+# (v<version>), so a player's `uv sync` installs the one for their platform without compiling anything.
+#
+# Runs when a release is published (its tag must be v<version>, pyproject.toml's version), or by hand (Actions >
+# wheels > Run workflow, with a tag). A test tag first (v<version>-rc1): the build jobs test the wheels, and the release
+# job refuses any tag but v<version>, so nothing is attached. Each wheel is tested on its
+# own platform before the upload (engine/smoke.py): on Python 3.11 the engine steps and the network passes its check
+# (sts_bridge.net models/pi3c10), on 3.13 the engine steps.
+# The release job fails if a wheel pyproject.toml names is missing (a wheel whose platform tags only come in another
+# order is renamed to pyproject.toml's name).
+#
+# Written by tools/release/make_public.py: a change belongs there (tools/release/files/wheels.yml), not here.
+name: wheels
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The release's tag (v<version>, pyproject.toml's version)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+jobs:
+  build:
+    name: build ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows-x86_64, os: windows-latest, target: x86_64-pc-windows-msvc, args: "" }
+          - { name: macos-arm64, os: macos-15, target: aarch64-apple-darwin, deployment: "11.0", args: "" }
+          - { name: macos-x86_64, os: macos-15-intel, target: x86_64-apple-darwin, deployment: "10.12", args: "" }
+          # manylinux2014 (glibc 2.17 and later) by zig, on the runner itself (no container).
+          - { name: linux-x86_64, os: ubuntu-latest, target: x86_64-unknown-linux-gnu, args: "--zig --compatibility manylinux2014" }
+    env:
+      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.deployment }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      # The interpreter maturin finds: 3.11, the abi3 floor (an older one would make a version-specific wheel).
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install zig
+        if: contains(matrix.args, '--zig')
+        run: python -m pip install ziglang
+      - name: Build the wheel
+        uses: PyO3/maturin-action@v1
+        with:
+          working-directory: engine
+          maturin-version: "1.16.0"
+          target: ${{ matrix.target }}
+          container: "off"
+          # rust-toolchain.toml's pin (the engine is checked with this compiler)
+          rust-toolchain: "1.98.1"
+          args: --release --out dist ${{ matrix.args }}
+      - name: Test the wheel (Python 3.11)
+        shell: bash
+        run: |
+          python -m venv "$RUNNER_TEMP/venv311"
+          if [ -x "$RUNNER_TEMP/venv311/Scripts/python.exe" ]; then py="$RUNNER_TEMP/venv311/Scripts/python.exe"; else py="$RUNNER_TEMP/venv311/bin/python"; fi
+          "$py" -m pip install --quiet engine/dist/*.whl
+          PYTHONPATH=python "$py" engine/smoke.py --net models/pi3c10
+      # The abi3 wheel on the newest Python the release's .python-version names (3.13): the engine alone.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Test the wheel (Python 3.13)
+        shell: bash
+        run: |
+          python -m venv "$RUNNER_TEMP/venv313"
+          if [ -x "$RUNNER_TEMP/venv313/Scripts/python.exe" ]; then py="$RUNNER_TEMP/venv313/Scripts/python.exe"; else py="$RUNNER_TEMP/venv313/bin/python"; fi
+          "$py" -m pip install --quiet engine/dist/*.whl
+          "$py" engine/smoke.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.name }}
+          path: engine/dist/*.whl
+          if-no-files-found: error
+
+  release:
+    name: attach to the release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheel-*
+          path: dist
+          merge-multiple: true
+      - name: Check the wheels against pyproject.toml
+        shell: python
+        run: |
+          import os, pathlib, sys, tomllib
+          def key(name):  # a wheel's name, version, python and abi tags, and its set of platform tags
+              dist, version, py, abi, plat = name[:-len(".whl")].split("-")
+              return dist, version, py, abi, frozenset(plat.split("."))
+          tag = os.environ["TAG"]
+          project = tomllib.loads(pathlib.Path("pyproject.toml").read_text())
+          version = project["project"]["version"]
+          if tag != f"v{version}":
+              sys.exit(f"the tag {tag} is not v{version} (pyproject.toml's version): nothing attached (a test tag's run "
+                       "ends here; its build jobs were the test)")
+          sources = project["tool"]["uv"]["sources"]["self-sts-engine"]
+          prefix = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/{tag}/"
+          urls = [s["url"] for s in sources if "url" in s]
+          wrong = [u for u in urls if not u.lower().startswith(prefix.lower())]  # (GitHub's names ignore case)
+          if wrong:
+              sys.exit(f"pyproject.toml names wheels outside this release ({prefix}): {wrong}")
+          want = {u[len(prefix):] for u in urls}
+          built = {key(p.name): p for p in pathlib.Path("dist").glob("*.whl")}
+          print("built:", *sorted(p.name for p in built.values()), sep="\n  ")
+          for name in sorted(want):
+              p = built.get(key(name))
+              if p is None:
+                  sys.exit(f"pyproject.toml names a wheel that was not built: {name}")
+              if p.name != name:
+                  print(f"renamed {p.name} -> {name} (the same platform tags)")
+                  p.rename(p.with_name(name))
+          have = {p.name for p in pathlib.Path("dist").glob("*.whl")}
+          extra = have - want
+          if extra:
+              print(f"built but not named by pyproject.toml (uploaded anyway): {sorted(extra)}")
+      # Never --clobber: once a uv.lock pinning these wheels' hashes is committed, replacing a wheel breaks every
+      # player's sync. A re-run against a release that already has them fails here: delete those assets by hand on the
+      # release's page first, and only for a release no uv.lock pins yet (otherwise make a new version).
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" dist/*.whl --repo "$GITHUB_REPOSITORY"

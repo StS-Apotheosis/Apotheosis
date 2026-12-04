@@ -1,0 +1,914 @@
+package selfsts.bridge;
+
+import basemod.ReflectionHacks;
+import basemod.interfaces.OnCardUseSubscriber;
+import basemod.interfaces.PostUpdateSubscriber;
+import com.badlogic.gdx.Gdx;
+import com.badlogic.gdx.Input;
+import com.badlogic.gdx.graphics.Color;
+import com.badlogic.gdx.graphics.g2d.BitmapFont;
+import com.badlogic.gdx.graphics.g2d.SpriteBatch;
+import com.badlogic.gdx.graphics.g2d.TextureAtlas;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.megacrit.cardcrawl.actions.GameActionManager;
+import com.megacrit.cardcrawl.cards.AbstractCard;
+import com.megacrit.cardcrawl.characters.AbstractPlayer;
+import com.megacrit.cardcrawl.core.CardCrawlGame;
+import com.megacrit.cardcrawl.core.Settings;
+import com.megacrit.cardcrawl.dungeons.AbstractDungeon;
+import com.megacrit.cardcrawl.helpers.FontHelper;
+import com.megacrit.cardcrawl.helpers.Hitbox;
+import com.megacrit.cardcrawl.helpers.ImageMaster;
+import com.megacrit.cardcrawl.map.MapRoomNode;
+import com.megacrit.cardcrawl.monsters.AbstractMonster;
+import com.megacrit.cardcrawl.potions.AbstractPotion;
+import com.megacrit.cardcrawl.rewards.chests.AbstractChest;
+import com.megacrit.cardcrawl.rooms.AbstractRoom;
+import com.megacrit.cardcrawl.rooms.CampfireUI;
+import com.megacrit.cardcrawl.rooms.RestRoom;
+import com.megacrit.cardcrawl.rooms.ShopRoom;
+import com.megacrit.cardcrawl.rooms.TreasureRoom;
+import com.megacrit.cardcrawl.rooms.TreasureRoomBoss;
+import com.megacrit.cardcrawl.screens.CardRewardScreen;
+import com.megacrit.cardcrawl.screens.select.BossRelicSelectScreen;
+import com.megacrit.cardcrawl.screens.select.GridCardSelectScreen;
+import com.megacrit.cardcrawl.screens.mainMenu.MenuCancelButton;
+import com.megacrit.cardcrawl.shop.ShopScreen;
+import com.megacrit.cardcrawl.shop.StorePotion;
+import com.megacrit.cardcrawl.shop.StoreRelic;
+import com.megacrit.cardcrawl.ui.buttons.EndTurnButton;
+import com.megacrit.cardcrawl.ui.buttons.LargeDialogOptionButton;
+import com.megacrit.cardcrawl.ui.buttons.ProceedButton;
+import com.megacrit.cardcrawl.ui.buttons.SingingBowlButton;
+import com.megacrit.cardcrawl.ui.buttons.SkipCardButton;
+import com.megacrit.cardcrawl.ui.campfire.AbstractCampfireOption;
+import com.megacrit.cardcrawl.ui.panels.EnergyPanel;
+import communicationmod.ChoiceScreenUtils;
+import java.util.ArrayList;
+import java.util.IdentityHashMap;
+import java.util.List;
+
+/**
+ * The advisor (version 13; the agent's side is python/sts_bridge/advisor.py): a hotkey that hands the run from the
+ * network to the human and back, and the network's recommendation drawn on the game's own UI while the human plays.
+ *
+ * <p><b>The toggle.</b> {@link #autoplay} says who plays; the hotkey ({@code -Dselfsts.advisor.key}, a libGDX key name,
+ * default {@code P}) flips it, {@code -Dselfsts.autoplay=off} starts a run with the human playing, and {@link
+ * RngStatePatch} reports it as {@code selfsts.autoplay} on every message. The mod only says so: the agent stops sending
+ * commands when it reads false, and follows the human's clicks from the states CommunicationMod reports. The key is
+ * read only in a run and only once the agent has sent an advisor payload (an agent that knows nothing of the advisor
+ * never sees the flag move).
+ *
+ * <p><b>The recommendation.</b> The agent sends, on the overlay's port ({@link HudOverlay}), {@code {"adv": {"seq",
+ * "auto", "lost", "screen", "floor", "hand", "marks": [{"cmd", "p", "uuid"}], "lines", "style"}}}: each mark is the
+ * CommunicationMod command autoplay would send for an action ({@code play 3 1}, {@code end}, {@code choose 2}, {@code
+ * proceed}, {@code return}, {@code potion use 0 1}) with the policy's probability {@code p}; the first is the
+ * network's choice. The mod resolves each command to the thing a click would hit, as CommunicationMod's {@code
+ * ChoiceScreenUtils} does to execute it (a hand card, a monster, the end-turn button, a map node, a reward, an event
+ * button, a shop item, ...), and draws: a soft glow behind a card (the game's own glow shape, in the advisor's
+ * colour: {@link CardGlowPatch}), a reticle around anything else and around a targeted monster, and the probability
+ * as a small label. Alternatives are drawn fainter.
+ *
+ * <p><b>Never a stale mark.</b> Marks are drawn only while the game stands where the payload was computed: the screen
+ * type and floor are the payload's, the hand's cards are the payload's (by uuid, in order), a fight is idle (waiting
+ * on the user, nothing queued), and a fingerprint of the visible state equals the one taken when the payload arrived.
+ * A click moves one of them, and the marks are gone until the agent's next payload.
+ *
+ * <p><b>The log panel</b> (version 14; {@link LogPanel}): the payload's {@code log}, the run's last rooms, drawn at
+ * the top left by {@link HudOverlay}; a second key ({@code -Dselfsts.log.key}, default {@code L}) hides and shows it.
+ *
+ * <p><b>The deck panel</b> (version 15; {@link DeckPanel}): the payload's {@code deck} says how to draw the player's
+ * cards by name, which {@link HudOverlay} reads from the game's piles; a third key ({@code -Dselfsts.deck.key},
+ * default {@code C}) hides and shows it.
+ *
+ * <p><b>Render- and input-only.</b> Nothing of the game's is written: the hotkey flips this class's flag, the
+ * drawing reads hitboxes and card positions. A failure turns the advisor's drawing off for the run.
+ */
+public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber {
+  public static final String AUTOPLAY_PROPERTY = "selfsts.autoplay";
+  public static final String KEY_PROPERTY = "selfsts.advisor.key";
+  static final long STALE_NANOS = 4_000_000_000L;
+  static final int MAX_MARKS = 8;
+  static final float FADE_SECONDS = 0.22F;
+
+  /** Who plays: the agent (true) or the human (false). Written by the hotkey alone, on the game's thread. */
+  public static volatile boolean autoplay = !"off".equalsIgnoreCase(System.getProperty(AUTOPLAY_PROPERTY, "on"));
+  private static int key = Input.Keys.P;
+  static String keyName = "P";
+  /** The log panel's key ({@link LogPanel}; {@code -Dselfsts.log.key}, default {@code L}) and whether it is shown. */
+  public static final String LOG_KEY_PROPERTY = "selfsts.log.key";
+  private static int logKey = Input.Keys.L;
+  static String logKeyName = "L";
+  static volatile boolean logShown = true;
+  /** The deck panel's key ({@link DeckPanel}; {@code -Dselfsts.deck.key}, default {@code C}) and whether it is shown. */
+  public static final String DECK_KEY_PROPERTY = "selfsts.deck.key";
+  private static int deckKey = Input.Keys.C;
+  static String deckKeyName = "C";
+  static volatile boolean deckShown = true;
+
+  /** One recommended action. */
+  static final class Mark {
+    String cmd;
+    float p = -1.0F;
+    String uuid;
+  }
+
+  /** The agent's payload ({@code adv}), immutable once parsed. */
+  static final class Payload {
+    long seq;
+    boolean auto;
+    /** The agent no longer follows the game: its lines are the panel, whoever the key says plays. */
+    boolean lost;
+    String screen = "";
+    int floor = -1;
+    List<String> hand;
+    final List<Mark> marks = new ArrayList<>();
+    List<HudOverlay.Line> lines;
+    /** The run's last rooms ({@link LogPanel}; version 14), or null. */
+    LogPanel log;
+    /** How to draw the deck panel ({@link DeckPanel}; version 15), or null: none. */
+    DeckPanel.Style deck;
+    final Color color = new Color(0.36F, 1.0F, 0.48F, 1.0F);
+    final Color alt = new Color(0.36F, 1.0F, 0.48F, 1.0F);
+    float glow = 1.0F;
+    float altGlow = 0.45F;
+    float pulse = 1.6F;
+    boolean labels = true;
+    boolean topLabel = true;
+  }
+
+  /** A resolved mark: a card (glow) or a box (reticle), with its label. */
+  static final class Spot {
+    AbstractCard card;
+    float cx, cy, w, h;
+    int rank;
+    boolean target;
+    float p;
+  }
+
+  /** The cards used so far ({@link #receiveCardUsed}): how many, and the uuids of the last {@link #USED_KEPT}. */
+  static final int USED_KEPT = 12;
+  private static int used;
+  private static final ArrayList<String> usedLast = new ArrayList<>();
+
+  private static volatile Payload latest;
+  private static volatile long receivedAt;
+  private static long shownSeq = -1;
+  private static long reference;
+  private static boolean referenceSet;
+  private static long visibleSince;
+  private static boolean visible;
+  private static boolean broken;
+  private static boolean warned;
+  private static final ArrayList<Spot> spots = new ArrayList<>();
+  private static final IdentityHashMap<AbstractCard, Spot> cardSpots = new IdentityHashMap<>();
+  private static final Color scratch = new Color();
+
+  static void initialize() {
+    String k = System.getProperty(KEY_PROPERTY);
+    if (k != null && !k.trim().isEmpty()) {
+      int code = Input.Keys.valueOf(k.trim());
+      if (code > 0) {
+        key = code;
+        keyName = k.trim();
+      } else {
+        System.err.println("selfsts advisor: unknown key " + k + ", using P");
+      }
+    }
+    k = System.getProperty(LOG_KEY_PROPERTY);
+    if (k != null && !k.trim().isEmpty()) {
+      int code = Input.Keys.valueOf(k.trim());
+      if (code > 0) {
+        logKey = code;
+        logKeyName = k.trim();
+      } else {
+        System.err.println("selfsts advisor: unknown key " + k + ", using L");
+      }
+    }
+    k = System.getProperty(DECK_KEY_PROPERTY);
+    if (k != null && !k.trim().isEmpty()) {
+      int code = Input.Keys.valueOf(k.trim());
+      if (code > 0) {
+        deckKey = code;
+        deckKeyName = k.trim();
+      } else {
+        System.err.println("selfsts advisor: unknown key " + k + ", using C");
+      }
+    }
+  }
+
+  /** How to draw the deck panel (the latest payload's {@code deck}), or null: none sent, hidden by its key, or no agent. */
+  static DeckPanel.Style deck() {
+    Payload p = latest;
+    return p == null || !deckShown || !live() ? null : p.deck;
+  }
+
+  /** The log panel to draw (the latest payload's {@code log}), or null: none sent, hidden by its key, or no agent. */
+  static LogPanel log() {
+    Payload p = latest;
+    return p == null || !logShown || !live() ? null : p.log;
+  }
+
+  /** A log payload as text ({@link LogPanel#parse}, {@link LogPanel#describe}), or null when it is not one (the check). */
+  public static String logText(String json) {
+    try {
+      LogPanel p = LogPanel.parse(new com.google.gson.JsonParser().parse(json));
+      return p == null ? null : p.describe();
+    } catch (Exception e) {
+      return null;
+    }
+  }
+
+  /** The latest payload's log as text ({@link LogPanel#describe}), or null (the check). */
+  public static String latestLogText() {
+    Payload p = latest;
+    return p == null || p.log == null ? null : p.log.describe();
+  }
+
+  /**
+   * The latest payload as text (the check): {@code seq auto|advise screen floor=F hand=N | cmd p [uuid]; ... | lines=N
+   * color=RRGGBBAA labels=B}.
+   */
+  public static String latestText() {
+    Payload p = latest;
+    if (p == null) {
+      return null;
+    }
+    StringBuilder b = new StringBuilder();
+    b.append(p.seq).append(' ').append(p.auto ? "auto" : "advise").append(' ').append(p.screen).append(" floor=").append(p.floor)
+        .append(" hand=").append(p.hand == null ? -1 : p.hand.size()).append(" |");
+    for (Mark m : p.marks) {
+      b.append(' ').append(m.cmd).append(' ').append(m.p).append(m.uuid == null ? "" : " " + m.uuid).append(';');
+    }
+    b.append(" | lines=").append(p.lines == null ? 0 : p.lines.size()).append(" color=").append(p.color.toString())
+        .append(" labels=").append(p.labels).append(p.lost ? " lost" : "")
+        .append(p.log == null ? "" : " log=" + p.log.rows.size())
+        .append(p.deck == null ? "" : " deck[" + p.deck.describe() + "]");
+    return b.toString();
+  }
+
+  /** One {@code adv} payload: kept as the latest when well-formed (false: malformed). */
+  static boolean accept(JsonElement e) {
+    try {
+      JsonObject o = e.getAsJsonObject();
+      Payload p = new Payload();
+      p.seq = o.get("seq").getAsLong();
+      p.auto = o.has("auto") && o.get("auto").getAsBoolean();
+      p.lost = o.has("lost") && o.get("lost").getAsBoolean();
+      if (o.has("screen")) {
+        p.screen = o.get("screen").getAsString();
+      }
+      if (o.has("floor")) {
+        p.floor = o.get("floor").getAsInt();
+      }
+      if (o.has("hand") && o.get("hand").isJsonArray()) {
+        p.hand = new ArrayList<>();
+        for (JsonElement h : o.getAsJsonArray("hand")) {
+          p.hand.add(h.getAsString());
+        }
+      }
+      if (o.has("marks")) {
+        for (JsonElement me : o.getAsJsonArray("marks")) {
+          if (p.marks.size() >= MAX_MARKS) {
+            break;
+          }
+          JsonObject mo = me.getAsJsonObject();
+          Mark m = new Mark();
+          m.cmd = mo.get("cmd").getAsString();
+          if (m.cmd.length() > 40) {
+            continue;
+          }
+          if (mo.has("p")) {
+            m.p = mo.get("p").getAsFloat();
+          }
+          if (mo.has("uuid")) {
+            m.uuid = mo.get("uuid").getAsString();
+          }
+          p.marks.add(m);
+        }
+      }
+      if (o.has("lines")) {
+        p.lines = HudOverlay.parse(o);
+      }
+      if (o.has("log")) {
+        p.log = LogPanel.parse(o.get("log"));
+      }
+      if (o.has("deck")) {
+        p.deck = DeckPanel.Style.parse(o.get("deck"));
+      }
+      if (o.has("style")) {
+        JsonObject s = o.getAsJsonObject("style");
+        if (s.has("color")) {
+          p.color.set(Color.valueOf(s.get("color").getAsString()));
+        }
+        p.alt.set(s.has("alt") ? Color.valueOf(s.get("alt").getAsString()) : p.color);
+        if (s.has("glow")) {
+          p.glow = clamp(s.get("glow").getAsFloat(), 0.0F, 3.0F);
+        }
+        if (s.has("alt_glow")) {
+          p.altGlow = clamp(s.get("alt_glow").getAsFloat(), 0.0F, 3.0F);
+        }
+        if (s.has("pulse")) {
+          p.pulse = clamp(s.get("pulse").getAsFloat(), 0.2F, 20.0F);
+        }
+        if (s.has("labels")) {
+          p.labels = s.get("labels").getAsBoolean();
+        }
+        if (s.has("top_label")) {
+          p.topLabel = s.get("top_label").getAsBoolean();
+        }
+      }
+      latest = p;
+      receivedAt = System.nanoTime();
+      return true;
+    } catch (Exception ex) {
+      return false;
+    }
+  }
+
+  private static float clamp(float v, float lo, float hi) {
+    return Math.max(lo, Math.min(hi, v));
+  }
+
+  /** The advisor's colour (the panel's {@code adv} segments). */
+  static Color color() {
+    Payload p = latest;
+    return p == null ? Settings.GREEN_TEXT_COLOR : p.color;
+  }
+
+  /** Whether an agent that knows the advisor is feeding the overlay (a payload within {@link #STALE_NANOS}). */
+  static boolean live() {
+    return latest != null && System.nanoTime() - receivedAt <= STALE_NANOS;
+  }
+
+  /**
+   * The advisor panel's lines: the mode (this class's own flag, so the key answers at once), then the agent's lines
+   * while its payload is of the same mode; once the agent has lost track, its lines alone. Null when no agent feeds
+   * the advisor.
+   */
+  static List<HudOverlay.Line> panel() {
+    Payload p = latest;
+    if (p == null || !live()) {
+      return null;
+    }
+    if (p.lost && p.lines != null) {
+      return p.lines;  // (the key still flips the flag, but nothing plays: the panel must not say autoplay)
+    }
+    List<HudOverlay.Line> out = new ArrayList<>();
+    HudOverlay.Line title = new HudOverlay.Line();
+    title.texts.add(autoplay ? "Autoplay" : "You play");
+    title.colors.add(autoplay ? "title" : "adv");
+    title.texts.add("   " + keyName + (autoplay ? ": take over" : ": autoplay"));
+    title.colors.add("dim");
+    out.add(title);
+    if (p.lines != null && p.auto == autoplay) {
+      out.addAll(p.lines);
+    }
+    return out;
+  }
+
+  /**
+   * Every card the game uses ({@code AbstractPlayer.useCard}: a click's, a command's, and the cards another card
+   * plays), in order: {@code selfsts.played} is their count and the last few uuids, so the agent reads which hand card
+   * a click played from the cards used since the message before (the first of them). The state alone does not say
+   * once the play ended the fight, or between identical cards.
+   */
+  @Override
+  public void receiveCardUsed(AbstractCard c) {
+    used++;
+    usedLast.add(c == null ? "" : c.uuid.toString());
+    if (usedLast.size() > USED_KEPT) {
+      usedLast.remove(0);
+    }
+  }
+
+  /** {@code selfsts.played}: {@code {"n": the cards used so far, "last": the uuids of the last few, oldest first}}. */
+  static java.util.Map<String, Object> played() {
+    java.util.LinkedHashMap<String, Object> m = new java.util.LinkedHashMap<>();
+    m.put("n", used);
+    m.put("last", new ArrayList<>(usedLast));
+    return m;
+  }
+
+  /** The hotkey, and this frame's marks (resolved here, drawn by {@link #cardGlow} and {@link #render}). */
+  @Override
+  public void receivePostUpdate() {
+    spots.clear();
+    cardSpots.clear();
+    if (broken) {
+      return;
+    }
+    try {
+      boolean inRun = CardCrawlGame.mode == CardCrawlGame.GameMode.GAMEPLAY && AbstractDungeon.player != null
+          && CardCrawlGame.dungeon != null && AbstractDungeon.currMapNode != null;
+      if (inRun && live() && Gdx.input.isKeyJustPressed(key)) {
+        autoplay = !autoplay;
+      }
+      if (inRun && live() && Gdx.input.isKeyJustPressed(logKey)) {
+        logShown = !logShown;
+      }
+      if (inRun && live() && Gdx.input.isKeyJustPressed(deckKey)) {
+        deckShown = !deckShown;
+      }
+      Payload p = latest;
+      if (!inRun || p == null || !live() || p.marks.isEmpty() || p.auto || autoplay) {
+        visible = false;
+        return;
+      }
+      long print = fingerprint();
+      if (p.seq != shownSeq) {
+        shownSeq = p.seq;
+        reference = print;
+        referenceSet = true;
+        visible = false;
+      }
+      if (!referenceSet || print != reference || !stands(p)) {
+        visible = false;
+        return;
+      }
+      resolve(p);
+      if (!visible) {
+        visible = true;
+        visibleSince = System.nanoTime();
+      }
+    } catch (Throwable e) {
+      spots.clear();
+      cardSpots.clear();
+      visible = false;
+      if (!warned) {  // (once: a state this frame's reads do not expect hides the marks, never the game)
+        warned = true;
+        System.err.println("selfsts advisor: no marks this frame after " + e);
+        e.printStackTrace();
+      }
+    }
+  }
+
+  /** What the overlay shows of the latest payload ({@code selfsts.marks}: the agent's log, tests): its seq, whether the marks are drawn, how many. */
+  static String shown() {
+    Payload p = latest;
+    if (p == null) {
+      return null;
+    }
+    return "seq=" + p.seq + " visible=" + visible + " spots=" + spots.size() + " cards=" + cardSpots.size()
+        + " log=" + HudOverlay.logDrawn + " deck=" + HudOverlay.deckDrawn + (broken ? " broken" : "");
+  }
+
+  /**
+   * Whether the game stood still when CommunicationMod built its message ({@code selfsts.idle}): no fade, and in a
+   * fight with no screen up the action manager waiting on the user with nothing queued. A state reported while a
+   * click still resolves explains nothing to the agent yet.
+   */
+  static boolean idle() {
+    try {
+      if (AbstractDungeon.isFadingOut || AbstractDungeon.isFadingIn) {
+        return false;
+      }
+      AbstractRoom room = AbstractDungeon.currMapNode == null ? null : AbstractDungeon.getCurrRoom();
+      if (room == null || room.phase != AbstractRoom.RoomPhase.COMBAT || AbstractDungeon.isScreenUp) {
+        return true;
+      }
+      GameActionManager am = AbstractDungeon.actionManager;
+      return am.phase == GameActionManager.Phase.WAITING_ON_USER && am.actions.isEmpty() && am.cardQueue.isEmpty()
+          && am.preTurnActions.isEmpty();
+    } catch (Throwable e) {
+      return true;
+    }
+  }
+
+  /**
+   * At a card grid's confirm step (an upgrade's or a transform's preview, a removal's), the grid index of the card
+   * picked ({@code selfsts.grid_pick}; the screen's {@code hoveredCard}, which stays the picked card while the
+   * confirm is up: J:screens/select/GridCardSelectScreen.java:148-178); null elsewhere. Among identical cards the
+   * state does not say which copy was clicked, and an upgrade changes that copy in place.
+   */
+  static Integer gridPick() {
+    try {
+      if (!AbstractDungeon.isScreenUp || AbstractDungeon.screen != AbstractDungeon.CurrentScreen.GRID
+          || !AbstractDungeon.gridSelectScreen.confirmScreenUp) {
+        return null;
+      }
+      Object hovered = ReflectionHacks.getPrivate(AbstractDungeon.gridSelectScreen, GridCardSelectScreen.class, "hoveredCard");
+      int i = hovered == null ? -1 : ChoiceScreenUtils.getGridScreenCards().indexOf(hovered);
+      return i < 0 ? null : i;
+    } catch (Throwable e) {
+      return null;
+    }
+  }
+
+  /** Whether the game stands where the payload was computed (class docs). */
+  private static boolean stands(Payload p) {
+    if (AbstractDungeon.isFadingOut || AbstractDungeon.isFadingIn) {
+      return false;
+    }
+    if (!ChoiceScreenUtils.getCurrentChoiceType().name().equals(p.screen)) {
+      return false;
+    }
+    if (p.floor >= 0 && p.floor != AbstractDungeon.floorNum) {
+      return false;
+    }
+    AbstractPlayer pl = AbstractDungeon.player;
+    AbstractRoom room = AbstractDungeon.getCurrRoom();
+    boolean combat = room != null && room.phase == AbstractRoom.RoomPhase.COMBAT;
+    if (combat && p.hand != null) {
+      ArrayList<AbstractCard> hand = pl.hand.group;
+      if (hand.size() != p.hand.size()) {
+        return false;
+      }
+      for (int i = 0; i < hand.size(); i++) {
+        if (!hand.get(i).uuid.toString().equals(p.hand.get(i))) {
+          return false;
+        }
+      }
+    }
+    if (combat && !AbstractDungeon.isScreenUp) {
+      GameActionManager am = AbstractDungeon.actionManager;
+      if (am.phase != GameActionManager.Phase.WAITING_ON_USER || !am.actions.isEmpty() || !am.cardQueue.isEmpty()
+          || am.turnHasEnded || pl.endTurnQueued || pl.isEndingTurn) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** A hash of what a click changes: the marks hide while it differs from the one taken at the payload's arrival. */
+  private static long fingerprint() {
+    long h = 17;
+    AbstractPlayer pl = AbstractDungeon.player;
+    h = h * 31 + AbstractDungeon.floorNum;
+    h = h * 31 + ChoiceScreenUtils.getCurrentChoiceType().ordinal();
+    h = h * 31 + pl.gold;
+    h = h * 31 + pl.currentHealth;
+    for (AbstractPotion po : pl.potions) {
+      h = h * 31 + po.ID.hashCode();
+    }
+    MapRoomNode node = AbstractDungeon.getCurrMapNode();
+    if (node != null) {
+      h = h * 31 + node.x * 64 + node.y;
+    }
+    AbstractRoom room = AbstractDungeon.getCurrRoom();
+    if (room != null && room.phase == AbstractRoom.RoomPhase.COMBAT) {
+      h = h * 31 + GameActionManager.turn;
+      h = h * 31 + AbstractDungeon.actionManager.cardsPlayedThisTurn.size();
+      h = h * 31 + EnergyPanel.totalCount;
+      for (AbstractCard c : pl.hand.group) {
+        h = h * 31 + c.uuid.hashCode();
+      }
+      if (room.monsters != null) {
+        for (AbstractMonster m : room.monsters.monsters) {
+          h = h * 31 + m.currentHealth;
+        }
+      }
+      h = h * 31 + AbstractDungeon.handCardSelectScreen.selectedCards.group.size();
+    }
+    h = h * 31 + AbstractDungeon.combatRewardScreen.rewards.size();
+    h = h * 31 + AbstractDungeon.gridSelectScreen.selectedCards.size();
+    if (ChoiceScreenUtils.getCurrentChoiceType() == ChoiceScreenUtils.ChoiceType.EVENT) {
+      for (LargeDialogOptionButton b : ChoiceScreenUtils.getActiveEventButtons()) {
+        h = h * 31 + (b.msg == null ? 0 : b.msg.hashCode());
+      }
+    }
+    return h;
+  }
+
+  private static void resolve(Payload p) {
+    ChoiceScreenUtils.ChoiceType type = ChoiceScreenUtils.getCurrentChoiceType();
+    for (int i = 0; i < p.marks.size(); i++) {
+      try {
+        resolveOne(p.marks.get(i), i, type);
+      } catch (RuntimeException e) {
+        // An index past the screen's list, a slot gone: nothing to mark.
+      }
+    }
+  }
+
+  private static void card(AbstractCard c, Mark m, int rank) {
+    Spot s = new Spot();
+    s.card = c;
+    s.rank = rank;
+    s.p = m.p;
+    spots.add(s);
+    Spot had = cardSpots.get(c);
+    if (had == null || rank < had.rank) {
+      cardSpots.put(c, s);
+    }
+  }
+
+  private static void box(float cx, float cy, float w, float h, Mark m, int rank, boolean target) {
+    Spot s = new Spot();
+    s.cx = cx;
+    s.cy = cy;
+    s.w = w;
+    s.h = h;
+    s.rank = rank;
+    s.target = target;
+    s.p = m.p;
+    spots.add(s);
+  }
+
+  private static void box(Hitbox hb, Mark m, int rank) {
+    if (hb != null) {
+      box(hb.cX, hb.cY, hb.width, hb.height, m, rank, false);
+    }
+  }
+
+  private static void monster(int index, Mark m, int rank) {
+    AbstractMonster mo = AbstractDungeon.getCurrRoom().monsters.monsters.get(index);
+    box(mo.hb.cX, mo.hb.cY, mo.hb.width, mo.hb.height, m, rank, true);
+  }
+
+  @SuppressWarnings("unchecked")
+  private static void resolveOne(Mark m, int rank, ChoiceScreenUtils.ChoiceType type) {
+    String[] t = m.cmd.trim().split("\\s+");
+    AbstractPlayer pl = AbstractDungeon.player;
+    switch (t[0]) {
+      case "play": {
+        ArrayList<AbstractCard> hand = pl.hand.group;
+        int h = Integer.parseInt(t[1]) - 1;
+        AbstractCard c = h >= 0 && h < hand.size() ? hand.get(h) : null;
+        if (m.uuid != null && (c == null || !m.uuid.equals(c.uuid.toString()))) {
+          c = null;
+          for (AbstractCard x : hand) {
+            if (m.uuid.equals(x.uuid.toString())) {
+              c = x;
+            }
+          }
+        }
+        if (c == null) {
+          return;
+        }
+        card(c, m, rank);
+        if (t.length > 2) {
+          monster(Integer.parseInt(t[2]), m, rank);
+        }
+        return;
+      }
+      case "end":
+        box((Hitbox) ReflectionHacks.getPrivate(AbstractDungeon.overlayMenu.endTurnButton, EndTurnButton.class, "hb"), m, rank);
+        return;
+      case "potion": {
+        AbstractPotion po = pl.potions.get(Integer.parseInt(t[2]));
+        box(po.hb, m, rank);
+        if (t.length > 3) {
+          monster(Integer.parseInt(t[3]), m, rank);
+        }
+        return;
+      }
+      case "proceed":
+      case "confirm":
+        if (type == ChoiceScreenUtils.ChoiceType.GRID) {
+          box(AbstractDungeon.gridSelectScreen.confirmButton.hb, m, rank);
+        } else if (type == ChoiceScreenUtils.ChoiceType.HAND_SELECT) {
+          box(AbstractDungeon.handCardSelectScreen.button.hb, m, rank);
+        } else {
+          box((Hitbox) ReflectionHacks.getPrivate(AbstractDungeon.overlayMenu.proceedButton, ProceedButton.class, "hb"), m, rank);
+        }
+        return;
+      case "return":
+      case "skip":
+      case "cancel":
+      case "leave":
+        if (type == ChoiceScreenUtils.ChoiceType.CARD_REWARD) {
+          SkipCardButton b = (SkipCardButton) ReflectionHacks.getPrivate(AbstractDungeon.cardRewardScreen, CardRewardScreen.class, "skipButton");
+          box(b.hb, m, rank);
+        } else if (type == ChoiceScreenUtils.ChoiceType.BOSS_REWARD) {
+          MenuCancelButton b = (MenuCancelButton) ReflectionHacks.getPrivate(AbstractDungeon.bossRelicScreen, BossRelicSelectScreen.class, "cancelButton");
+          box(b.hb, m, rank);
+        } else {
+          box(AbstractDungeon.overlayMenu.cancelButton.hb, m, rank);
+        }
+        return;
+      case "choose":
+        break;
+      default:
+        return;
+    }
+    int i = Integer.parseInt(t[1]);
+    AbstractRoom room = AbstractDungeon.getCurrRoom();
+    switch (type) {
+      case EVENT: {
+        ArrayList<LargeDialogOptionButton> buttons = ChoiceScreenUtils.getActiveEventButtons();
+        if (i < buttons.size()) {
+          box(buttons.get(i).hb, m, rank);
+        }
+        return;
+      }
+      case CHEST: {
+        AbstractChest chest = room instanceof TreasureRoomBoss ? ((TreasureRoomBoss) room).chest
+            : room instanceof TreasureRoom ? ((TreasureRoom) room).chest : null;
+        if (chest != null) {
+          box((Hitbox) ReflectionHacks.getPrivate(chest, AbstractChest.class, "hb"), m, rank);
+        }
+        return;
+      }
+      case SHOP_ROOM:
+        box(((ShopRoom) room).merchant.hb, m, rank);
+        return;
+      case REST: {
+        ArrayList<AbstractCampfireOption> buttons = (ArrayList<AbstractCampfireOption>) ReflectionHacks.getPrivate(
+            ((RestRoom) room).campfireUI, CampfireUI.class, "buttons");
+        int k = 0;
+        for (AbstractCampfireOption b : buttons) {
+          if (b.usable && k++ == i) {
+            box(b.hb, m, rank);
+          }
+        }
+        return;
+      }
+      case CARD_REWARD: {
+        ArrayList<AbstractCard> cards = AbstractDungeon.cardRewardScreen.rewardGroup;
+        if (i < cards.size()) {
+          card(cards.get(i), m, rank);
+        } else {
+          SingingBowlButton b = (SingingBowlButton) ReflectionHacks.getPrivate(AbstractDungeon.cardRewardScreen, CardRewardScreen.class, "bowlButton");
+          box(b.hb, m, rank);
+        }
+        return;
+      }
+      case COMBAT_REWARD:
+        box(AbstractDungeon.combatRewardScreen.rewards.get(i).hb, m, rank);
+        return;
+      case MAP:
+        if (ChoiceScreenUtils.bossNodeAvailable()) {
+          box(AbstractDungeon.dungeonMapScreen.map.bossHb, m, rank);
+        } else {
+          box(ChoiceScreenUtils.getMapScreenNodeChoices().get(i).hb, m, rank);
+        }
+        return;
+      case BOSS_REWARD:
+        box(AbstractDungeon.bossRelicScreen.relics.get(i).hb, m, rank);
+        return;
+      case SHOP_SCREEN: {
+        // CommunicationMod's getAvailableShopItems: the purge, then every affordable card, relic and potion.
+        ShopScreen screen = AbstractDungeon.shopScreen;
+        int k = 0;
+        if (screen.purgeAvailable && pl.gold >= ShopScreen.actualPurgeCost) {
+          if (k++ == i) {
+            float x = (Float) ReflectionHacks.getPrivate(screen, ShopScreen.class, "purgeCardX");
+            float y = (Float) ReflectionHacks.getPrivate(screen, ShopScreen.class, "purgeCardY");
+            box(x, y, AbstractCard.IMG_WIDTH * 0.75F, AbstractCard.IMG_HEIGHT * 0.75F, m, rank, false);
+            return;
+          }
+        }
+        for (AbstractCard c : ChoiceScreenUtils.getShopScreenCards()) {
+          if (c.price <= pl.gold && k++ == i) {
+            card(c, m, rank);
+            return;
+          }
+        }
+        for (StoreRelic r : ChoiceScreenUtils.getShopScreenRelics()) {
+          if (r.price <= pl.gold && k++ == i) {
+            box(r.relic.hb, m, rank);
+            return;
+          }
+        }
+        for (StorePotion po : ChoiceScreenUtils.getShopScreenPotions()) {
+          if (po.price <= pl.gold && k++ == i) {
+            box(po.potion.hb, m, rank);
+            return;
+          }
+        }
+        return;
+      }
+      case GRID:
+        card(ChoiceScreenUtils.getGridScreenCards().get(i), m, rank);
+        return;
+      case HAND_SELECT:
+        card(pl.hand.group.get(i), m, rank);
+        return;
+      default:
+    }
+  }
+
+  /** The marks' fade-in since they last became visible, 0 to 1. */
+  private static float fade() {
+    float t = (System.nanoTime() - visibleSince) / 1e9F / FADE_SECONDS;
+    t = clamp(t, 0.0F, 1.0F);
+    return t * t * (3.0F - 2.0F * t);
+  }
+
+  /** The pulse's phase in [0, 1). */
+  private static float phase(Payload p) {
+    double period = p.pulse * 1e9;
+    return (float) ((System.nanoTime() % (long) period) / period);
+  }
+
+  /**
+   * The glow behind a marked card ({@link CardGlowPatch}: before the card's own glow and image): the card's
+   * silhouette, additive, in the advisor's colour, as a steady rim, a wider soft one and a ring that expands and
+   * fades once a pulse. The batch's blend function and colour are restored.
+   */
+  static void cardGlow(AbstractCard c, SpriteBatch sb) {
+    if (broken || !visible || cardSpots.isEmpty()) {
+      return;
+    }
+    Spot s = cardSpots.get(c);
+    Payload p = latest;
+    if (s == null || p == null) {
+      return;
+    }
+    float before = sb.getPackedColor();
+    try {
+      TextureAtlas.AtlasRegion img = c.type == AbstractCard.CardType.ATTACK ? ImageMaster.CARD_ATTACK_BG_SILHOUETTE
+          : c.type == AbstractCard.CardType.POWER ? ImageMaster.CARD_POWER_BG_SILHOUETTE : ImageMaster.CARD_SKILL_BG_SILHOUETTE;
+      Color col = s.rank == 0 ? p.color : p.alt;
+      float strength = (s.rank == 0 ? p.glow : p.altGlow) * fade();
+      sb.setBlendFunction(770, 1);
+      float ph = phase(p);
+      float breathe = 0.85F + 0.15F * (float) Math.sin(ph * 2.0 * Math.PI);
+      silhouette(sb, img, c, 1.045F, col, 0.55F * strength * breathe);
+      silhouette(sb, img, c, 1.085F, col, 0.22F * strength * breathe);
+      if (s.rank == 0) {
+        float grow = 1.0F - (1.0F - ph) * (1.0F - ph);
+        silhouette(sb, img, c, 1.05F + 0.11F * grow, col, 0.40F * strength * (1.0F - ph));
+      }
+      sb.setBlendFunction(770, 771);
+      sb.setColor(before);
+    } catch (Throwable e) {
+      broken = true;
+      sb.setBlendFunction(770, 771);
+      sb.setColor(before);
+      System.err.println("selfsts advisor: the drawing is off after " + e);
+    }
+  }
+
+  private static void silhouette(SpriteBatch sb, TextureAtlas.AtlasRegion img, AbstractCard c, float scale, Color col, float alpha) {
+    sb.setColor(col.r, col.g, col.b, clamp(alpha, 0.0F, 1.0F));
+    float k = c.drawScale * Settings.scale * scale;
+    sb.draw(img, c.current_x + img.offsetX - img.originalWidth / 2.0F, c.current_y + img.offsetY - img.originalHeight / 2.0F,
+        img.originalWidth / 2.0F - img.offsetX, img.originalHeight / 2.0F - img.offsetY, img.packedWidth, img.packedHeight,
+        k, k, c.angle);
+  }
+
+  /** The reticles and labels, over the game ({@link HudOverlay}'s render hook; the fonts are the panel's). */
+  static void render(SpriteBatch sb, BitmapFont header, BitmapFont text) {
+    if (broken || !visible || spots.isEmpty()) {
+      return;
+    }
+    Payload p = latest;
+    if (p == null) {
+      return;
+    }
+    try {
+      float a = fade();
+      float s = Settings.scale;
+      float breathe = (float) Math.sin(phase(p) * 2.0 * Math.PI);
+      for (Spot sp : spots) {
+        Color col = sp.rank == 0 ? p.color : p.alt;
+        float strength = clamp((sp.rank == 0 ? p.glow : p.altGlow) * a, 0.0F, 1.0F);
+        if (sp.card == null) {
+          float off = (sp.rank == 0 ? 3.0F * breathe : 0.0F) * s - 4.0F * s;
+          reticle(sb, sp.cx, sp.cy, sp.w, sp.h, off, col, strength);
+        }
+        if (sp.target || !p.labels || sp.p < 0.0F || (sp.rank == 0 && !p.topLabel)) {
+          continue;
+        }
+        String label = Math.round(sp.p * 100.0F) + "%";
+        BitmapFont font = sp.rank == 0 ? header : text;
+        float lx, ly;
+        if (sp.card != null) {
+          float up = AbstractCard.IMG_HEIGHT * sp.card.drawScale / 2.0F + 18.0F * s;
+          double rad = Math.toRadians(sp.card.angle);
+          lx = sp.card.current_x - (float) Math.sin(rad) * up;
+          ly = sp.card.current_y + (float) Math.cos(rad) * up;
+        } else {
+          lx = sp.cx;
+          ly = sp.cy + sp.h / 2.0F + 20.0F * s;
+        }
+        label(sb, font, label, lx, ly, col, sp.rank == 0 ? a : 0.8F * a);
+      }
+    } catch (Throwable e) {
+      broken = true;
+      System.err.println("selfsts advisor: the drawing is off after " + e);
+    }
+  }
+
+  private static void label(SpriteBatch sb, BitmapFont font, String msg, float x, float y, Color col, float alpha) {
+    float s = Settings.scale;
+    float w = FontHelper.getWidth(font, msg, 1.0F) + 16.0F * s;
+    float h = font.getCapHeight() + 14.0F * s;
+    sb.setColor(0.0F, 0.0F, 0.0F, 0.55F * alpha);
+    sb.draw(ImageMaster.WHITE_SQUARE_IMG, x - w / 2.0F, y - h / 2.0F, w, h);
+    scratch.set(col);
+    scratch.a = alpha;
+    FontHelper.renderFontCentered(sb, font, msg, x, y, scratch);
+  }
+
+  /** The game's targeting reticle (J:core/AbstractCreature.java:881-887, 1131-1170) around a box, in {@code col}. */
+  private static void reticle(SpriteBatch sb, float cx, float cy, float w, float h, float off, Color col, float alpha) {
+    corner(sb, cx - w / 2.0F + off, cy + h / 2.0F - off, false, false, col, alpha);
+    corner(sb, cx + w / 2.0F - off, cy + h / 2.0F - off, true, false, col, alpha);
+    corner(sb, cx - w / 2.0F + off, cy - h / 2.0F + off, false, true, col, alpha);
+    corner(sb, cx + w / 2.0F - off, cy - h / 2.0F + off, true, true, col, alpha);
+  }
+
+  private static void corner(SpriteBatch sb, float x, float y, boolean flipX, boolean flipY, Color col, float alpha) {
+    float s = Settings.scale;
+    sb.setColor(0.0F, 0.0F, 0.0F, alpha / 4.0F);
+    sb.draw(ImageMaster.RETICLE_CORNER, x - 18.0F + 4.0F * s, y - 18.0F - 4.0F * s, 18.0F, 18.0F, 36.0F, 36.0F, s, s, 0.0F, 0, 0,
+        36, 36, flipX, flipY);
+    sb.setColor(col.r, col.g, col.b, alpha);
+    sb.draw(ImageMaster.RETICLE_CORNER, x - 18.0F, y - 18.0F, 18.0F, 18.0F, 36.0F, 36.0F, s, s, 0.0F, 0, 0, 36, 36, flipX, flipY);
+  }
+}

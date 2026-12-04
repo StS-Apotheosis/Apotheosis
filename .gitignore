@@ -1,0 +1,18 @@
+# Built and local files (setup_game.py writes game.json; ./play runs the game from bridge-game/; every run writes
+# runs/bridge/).
+/.venv/
+/.venv-torch/
+/target/
+/ext-tools
+/game.json
+/bridge-game/
+/runs/
+__pycache__/
+*.pyc
+# The engine's builds from source (README.md, "Building from source").
+engine/python/sts_env/_native*.so
+engine/python/sts_env/_native*.pyd
+/dist/
+/engine/dist/
+# The search's checkpoints, downloaded from the Releases page (README.md).
+/models/torch/*.pt

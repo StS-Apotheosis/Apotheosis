@@ -1,0 +1,42 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+mimalloc = "0.1"
+sts-engine = { path = "crates/sts-engine" }
+sts-generated = { path = "crates/sts-generated" }
+sts-env = { path = "crates/sts-env" }
+rayon = "1.12"
+serde_json = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+pyo3 = { version = "0.29", features = ["abi3-py311"] }
+numpy = "0.29"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+# Tests keep overflow checks on in every profile: Java only wraps where we say so (wrapping_*).
+[profile.test]
+overflow-checks = true
+
+# `cargo test --release` builds with [profile.release] (overflow checks off), not [profile.test]:
+# test with `--profile opt` instead (`cargo xtask ci` does).
+
+# Optimized build for day-to-day development and CI: tests, simulations, lockstep and fuzz runs.
+# Much faster to run than the debug profile, and much faster to (re)build than release (no LTO,
+# parallel codegen, incremental). Keeps the safety nets: overflow checks and debug assertions
+# stay on.   Usage: cargo test --profile opt / cargo run --profile opt
+[profile.opt]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+debug-assertions = true
+overflow-checks = true

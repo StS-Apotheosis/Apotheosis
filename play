@@ -1,0 +1,4 @@
+#!/bin/bash
+# ./play [options]: the network plays a whole Ascension 20 run in the real game on a random seed (README.md "Playing";
+# ./play --help lists the options). Windows: play.cmd. Needs `uv run python setup_game.py` first.
+exec uv run --project "$(cd "$(dirname "$0")" && pwd)" python -m sts_bridge.play "$@"

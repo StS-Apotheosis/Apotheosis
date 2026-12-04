@@ -1,0 +1,33 @@
+[package]
+name = "sts-generated"
+version = "0.1.0"
+description = "Static game tables dumped from the jar by `cargo xtask gen-data` (ids, card/relic/potion data, pool orders, act lists, vocabulary sizes); sts-engine re-exports them as `generated`"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Every file under src/ is written by `cargo xtask gen-data` (src/lib.rs is the tables' root
+# module; `--check` flags any other .rs file there as stale), so this crate's attributes live
+# here rather than in the code. It is a crate of its own only for build speed: an edit to engine
+# logic no longer re-parses and re-checks about 16k lines of tables (docs/DESIGN.md §3.3;
+# notes/design.md "Development speed policies").
+
+[lib]
+# The generated code has no unit tests and no doc examples: no empty lib test binary to build.
+# Its tables are tested through the re-export by sts-engine's `generated_*` tests.
+test = false
+doctest = false
+
+[dependencies]
+
+# The engine's lints and bans apply unchanged: `#![forbid(unsafe_code)]` of sts-engine's lib.rs,
+# its [lints.clippy], and clippy.toml (a byte-identical copy of crates/sts-engine/clippy.toml;
+# this crate's tests/clippy_bans.rs checks when it compiles that the two agree and that clippy
+# applies the copy).
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+iter_over_hash_type = "warn"
+# Its suggestion, f32::clamp, is banned: ported code keeps Java's explicit comparisons.
+manual_clamp = "allow"

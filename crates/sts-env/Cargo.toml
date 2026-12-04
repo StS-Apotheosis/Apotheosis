@@ -1,0 +1,29 @@
+[package]
+name = "sts-env"
+version = "0.1.0"
+description = "RL layer over the simulator: flat action layout, observation schema, batched VecEnvCore (no PyO3)"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+sts-engine.workspace = true
+rayon.workspace = true
+# Scenario files: a line's keys are a derived struct (unknown and repeated keys refused), its
+# values raw JSON text (`raw_value`) for the engine's strict parser.
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+# `sts-poolbench` only: the extension module's allocator, so the bench times what training runs.
+mimalloc = { workspace = true, optional = true }
+
+[features]
+# Section timers in the step (`sts_env::prof`; `sts-stepbench`'s profile). Off: no cost.
+prof = []
+
+[[bin]]
+name = "sts-poolbench"
+required-features = ["mimalloc"]
+
+[[bin]]
+name = "sts-stepbench"
+required-features = ["mimalloc"]

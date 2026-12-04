@@ -1,0 +1,30 @@
+# The engine as its own Python package: `sts_env` (python/sts_env) and its compiled core `sts_env._native`, built by
+# maturin from the Rust crates at the folder's root (crates/sts-py; Cargo.toml, Cargo.lock, rust-toolchain.toml and
+# .cargo/config.toml there too). One abi3 wheel per platform serves Python 3.11 and later.
+#
+# Players never build it: the bridge's pyproject.toml (the folder's root) installs the prebuilt wheel for their platform
+# from the repository's GitHub release (.github/workflows/wheels.yml builds and attaches them). Building it from source
+# (Rust and a C compiler; README.md, "Building from source"):
+#
+#   uv build --wheel engine --out-dir dist     # or: cd engine && maturin build --release
+[project]
+name = "self-sts-engine"
+version = "1.0.0"
+description = "The Slay the Spire engine (Rust) behind self-sts's bridge, with its Python binding sts_env"
+requires-python = ">=3.11"
+license = "MIT"
+# (copied here from the folder's root by make_public: the wheels carry them in their .dist-info/licenses/)
+license-files = ["LICENSE", "NOTICE.md"]
+dependencies = [
+    "numpy>=2.0",
+]
+
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[tool.maturin]
+manifest-path = "../crates/sts-py/Cargo.toml"
+python-source = "python"
+module-name = "sts_env._native"
+profile = "release"

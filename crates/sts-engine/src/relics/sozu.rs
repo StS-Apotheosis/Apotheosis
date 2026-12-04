@@ -1,0 +1,43 @@
+//! Java: com/megacrit/cardcrawl/relics/Sozu.java
+
+use crate::canonical::fields::NoFields;
+use crate::game::Game;
+use crate::generated::ids::RelicId;
+use crate::relics::RelicClass;
+
+/// `Sozu`.
+pub struct Sozu;
+
+/// The generated id the class registers under (`RelicId::Sozu`).
+pub const ID: RelicId = RelicId::Sozu;
+
+// `new Sozu()` (:10-12): `Relic::make_copy` builds the object from the jar dump.
+
+// Private helpers (text only, not ported):
+//   setDescription(AbstractPlayer.PlayerClass c) (:19-21)
+
+impl RelicClass for Sozu {
+    /// It has no logic in combat; its out-of-combat hooks are ported (track E).
+    const PORTED: bool = true;
+    type Fields = NoFields;
+
+    /// `onEquip()` (:32-34): `energy.energyMaster++`. A combat spec obtains its relics without
+    /// `onEquip` (`instantObtain(p, slot, false)`, DESIGN §7.8 step 3, on both sides) and sets
+    /// `energy_master` itself.
+    fn on_equip(g: &mut Game, _i: usize) {
+        g.player.energy_master = g.player.energy_master.wrapping_add(1);
+    }
+
+    /// `onUnequip()` (:37-39): `energy.energyMaster--`.
+    fn on_unequip(g: &mut Game, _i: usize) {
+        g.player.energy_master = g.player.energy_master.wrapping_sub(1);
+    }
+
+    // Overrides with no logic to port:
+    //   getUpdatedDescription (:15-17): text
+    //   updateDescription (:24-29): text
+    //   makeCopy (:42-44): the constructor (`new`)
+    // Its other effect, no potion obtained, is `hasRelic("Sozu")` in `ObtainPotionAction`
+    // (J:actions/common/ObtainPotionAction.java:24; in combat only Entropic Brew queues it), in
+    // Entropic Brew's out-of-combat branch, and in the rewards, shop and events.
+}

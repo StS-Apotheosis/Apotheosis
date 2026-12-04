@@ -1,0 +1,99 @@
+//! Java: com/megacrit/cardcrawl/events/shrines/WomanInBlue.java (`The Woman in Blue`) — buy one,
+//! two or three potions (20, 30, 40 gold; `potionRng`) through the COMBAT_REWARD screen, or leave
+//! (at A15+ for 5% of the max HP as HP loss).
+
+use crate::cards::damage_info::DamageInfo;
+use crate::characters::abstract_player;
+use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::game::Game;
+use crate::generated::enums::{DamageType, RoomPhase};
+use crate::generated::ids::EventId;
+use crate::helpers::potion_helper;
+use crate::num::jceil;
+use crate::rooms::abstract_room;
+use crate::screens::combat_reward_screen;
+
+/// `WomanInBlue` (`The Woman in Blue`).
+pub struct WomanInBlue;
+
+/// The generated id the class registers under (`EventId::TheWomanInBlue`).
+pub const ID: EventId = EventId::TheWomanInBlue;
+
+crate::java_enum! {
+    /// `WomanInBlue.CurScreen` (:108-111).
+    pub enum CurScreen { Intro = "INTRO", Result = "RESULT" }
+}
+
+crate::java_fields! {
+    /// The instance field (:26); the costs and the punch percentage are static.
+    pub struct Fields {
+        screen: CurScreen = "screen",
+    }
+}
+
+/// `MathUtils.ceil(maxHealth * 0.05F)` (javap: i2f, fmul 0.05f, MathUtils.ceil).
+fn punch(g: &Game) -> i32 {
+    jceil(g.player.c.max_hp as f32 * 0.05)
+}
+
+impl EventClass for WomanInBlue {
+    const PORTED: bool = true;
+    const TYPE: EventType = EventType::Image;
+    type Fields = Fields;
+
+    fn new_data() -> EventData {
+        EventData::TheWomanInBlue(Fields {
+            screen: CurScreen::Intro,
+        })
+    }
+
+    /// `WomanInBlue()` (:28-39): `noCardsInRewards = true`; the three buys (OPTIONS 0, 1, 2 with
+    /// 20, 30, 40) and leave (4; at A15+ 5 with the HP loss).
+    fn construct(g: &mut Game) {
+        let punch = punch(g);
+        let a15 = g.ascension_level >= 15;
+        let e = ev_mut(g);
+        e.no_cards_in_rewards = true;
+        e.dialog.add_option(0, &[20], false);
+        e.dialog.add_option(1, &[30], false);
+        e.dialog.add_option(2, &[40], false);
+        if a15 {
+            e.dialog.add_option(5, &[punch], false);
+        } else {
+            e.dialog.add_option(4, &[], false);
+        }
+    }
+
+    /// `buttonEffect(buttonPressed)` (:42-95).
+    fn button_effect(g: &mut Game, button_pressed: i32) {
+        match Self::f(g).screen {
+            CurScreen::Intro => {
+                match button_pressed {
+                    0..=2 => {
+                        let n = button_pressed + 1;
+                        abstract_player::lose_gold(g, 10 + 10 * n);
+                        g.room.rewards.clear();
+                        for _ in 0..n {
+                            let p = potion_helper::get_random_potion(g);
+                            abstract_room::add_potion_object_to_rewards(g, p);
+                        }
+                        g.room.phase = RoomPhase::Complete;
+                        combat_reward_screen::open(g);
+                    }
+                    // case 3: screen shake and sound (cosmetic); at A15+ the HP loss.
+                    3 if g.ascension_level >= 15 => {
+                        let amt = punch(g);
+                        let mut info = DamageInfo::new(None, amt, DamageType::HpLoss);
+                        abstract_player::damage(g, &mut info);
+                    }
+                    _ => {}
+                }
+                let e = ev_mut(g);
+                e.dialog.clear_all_dialogs();
+                e.dialog.add_option(4, &[], false);
+                Self::f_mut(g).screen = CurScreen::Result;
+            }
+            CurScreen::Result => events::open_map(g),
+        }
+    }
+}

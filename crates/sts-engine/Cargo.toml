@@ -1,0 +1,40 @@
+[package]
+name = "sts-engine"
+version = "0.1.0"
+description = "Slay the Spire game logic (Ironclad, A0): a faithful port of the decompiled Java, no I/O, no RL notions"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Call-site RNG records and dequeue records for the lockstep driver (docs/contracts/traces.md).
+# Without it the recording compiles away.
+trace = []
+# Lockstep coverage counters (`coverage::Coverage` in `Game::coverage`, M1 plan §3 and Decision
+# 16): which rare mechanics, monster moves and getMove leaves a campaign reached. Observation
+# only, never read by engine logic; without it the `cov!` macros compile away.
+coverage = []
+
+[dependencies]
+# The jar-generated static tables (`cargo xtask gen-data`), re-exported as `sts_engine::generated`.
+sts-generated.workspace = true
+
+[dev-dependencies]
+# No self dev-dependency with `trace`: `cargo test` tests the untraced build (what training
+# runs), and CI runs the suite again with `--features trace` (the lockstep build, whose trace
+# tests skip themselves without the feature). Behaviour must not differ between them.
+# Cross-checks of the canonical writer against an independent JSON implementation.
+serde_json.workspace = true
+
+# Lints for every target of the package (an inner attribute in lib.rs would miss the integration
+# tests). clippy.toml has the float and hash-map bans.
+[lints.rust]
+# A stub's constructor is `#[deprecated]` (tools/scaffold/scaffold.py, `UNPORTED_CTOR`): a call
+# from any class or test of the engine is an error in every build, and an `#[allow(deprecated)]`
+# on the caller is E0453 (docs/PORTING.md step 7).
+deprecated = "forbid"
+
+[lints.clippy]
+iter_over_hash_type = "warn"
+# Its suggestion, f32::clamp, is banned: ported code keeps Java's explicit comparisons.
+manual_clamp = "allow"
