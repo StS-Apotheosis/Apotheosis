@@ -1,8 +1,8 @@
 {
   "made_by": "tools/release/make_public.py",
-  "commit": "43561fe8f29f4b4b3a0189e6773f55db88db4c12",
+  "commit": "7ce4ffb48accd8b1343c2e99564dc63f8373b14f",
   "dirty": [],
-  "made_at": "2026-12-04T18:46:15Z",
+  "made_at": "2026-12-04T20:23:46Z",
   "version": "1.0.0",
   "github": "StS-Apotheosis/Apotheosis",
   "placeholder": false,
@@ -48,7 +48,7 @@
     "Cargo.toml": "57da3fceb9d6c63e304beaad7ef1e23efe2e2de36594ce1c8cd7449b572bdcfd",
     "LICENSE": "313cd36de797a944be0f504ab654c2f461b7484d72dec9233fcf63f51df51e93",
     "NOTICE.md": "a70ed636b10fc932c2286107d9fe2442d0b4a76aa30bb498a7b36b906e08afa6",
-    "README.md": "8c16733c64c01ae61100a0474f7dd01e555aef383dbb2978f052ba31ecd73157",
+    "README.md": "7ab880c276db2c48ca53875b4ad1664561244e248cd74bd8e2ac5147f7cbcd41",
     "crates/sts-engine/Cargo.toml": "1f0abe4d062e9b7c037d6e9995343c423ad507e204d4ed473cba8a57a1659674",
     "crates/sts-engine/clippy.toml": "f882d39be7d68edcbea52dfb35e8785fc3efd8153d56bbefe7caf4002e70c920",
     "crates/sts-engine/src/actions/clear_card_queue_action.rs": "de4b809554afa3464b0110e6836e7b252337d258f8a69c0ebc9a91897683d451",
@@ -1335,8 +1335,8 @@
     "java/bridge-mod/src/selfsts/bridge/SurroundedFacingPatch.java": "1d09121a10bb3be9465a0730672fc07c9c230cc5ab60a32734ce50595ba49999",
     "java/bridge-mod/src/selfsts/bridge/WPanel.java": "4b8c80464eb470b1bd6b60707282f7e4d5cad94c071bef3ea23246e9b9d33ad3",
     "java/bridge-mod/src/selfsts/launch/Launch.java": "58a28f8c2808cf4fecba96095f39e3cb1263355bc0ef950a0ebc34c07b9a41fa",
-    "mod/SelfStsBridge.jar": "0fb6308d9d74b32af8db5b0530f38c0d1ba64a73d332dea4970f8ac495ef1a24",
-    "mod/SelfStsLaunch.jar": "cc7a894d6ce99aaab7973904a533eec2d2b5314c2539c56f59d833b4a5e57988",
+    "mod/SelfStsBridge.jar": "b8a787bfd2eb133709104530e7a22f30acb791af1a1672e3a5378130b280921c",
+    "mod/SelfStsLaunch.jar": "dcd5149090f4ff378ab1feaa83927d106173a97adbd3dc7d59bf8fd1300e49f6",
     "models/pi3c10/agent.json": "226ba17115712bf5419be34117cd9790858f21f42f86ebe576f33b794f029cfd",
     "models/pi3c10/agent.npz": "c2013b6a9f78f9ae303b4f5d781064c20a7915caa0cbe88c8f6d22eff7f91a65",
     "models/pi3c10/parity.npz": "0a9140e0a1e6bdc475ca85feab4c08a307e6730406556a5c9475b71a8c207d80",
@@ -1405,6 +1405,7 @@
     "python/sts_train/valuedist.py": "297ee9c06bc4f65aa79368f0de0d51a6521222d0ed854366fc5d7bccb373da48",
     "python/sts_train/wnet.py": "47d50ffbc9bf21cf9d7e48d1ae2ded29ad28e0eaee5dd1402b513027883a23eb",
     "rust-toolchain.toml": "0281bec260b4ac722236e7a93269ddef40fadace29781731865514aa445f47b0",
-    "setup_game.py": "c077e2c54da9cc9802caf9c7710edd62a8d63f07c596a3b649fbe09ec2830ae6"
+    "setup_game.py": "c077e2c54da9cc9802caf9c7710edd62a8d63f07c596a3b649fbe09ec2830ae6",
+    "uv.lock": "958467bc9d99fbc3876180a93fa9f5aa22e079c7e54594f85a5c0237d288a2c2"
   }
 }
