@@ -597,6 +597,13 @@ impl PyEnvEpisode {
         self.slot.game.in_match_and_keep()
     }
 
+    /// The run's floor (`AbstractDungeon.floorNum`, counted across acts): the floor a
+    /// `set_match_values` table is stamped with, so one table per event room.
+    #[getter]
+    fn floor(&self) -> i32 {
+        self.slot.game.game().floor_num
+    }
+
     /// Sets the Match and Keep value table for the current floor, `{java_id: value}` (the value
     /// of the card as obtained; `StsConfig::match_game_solver` refuses without it). `ValueError`
     /// for an unknown id or a non-finite value; `RuntimeError` after the episode's end.

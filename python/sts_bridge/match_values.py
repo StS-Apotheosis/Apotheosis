@@ -42,23 +42,24 @@ def match_values(map_ep, wnet) -> dict[str, float]:
 
 class MatchValues:
     """Keeps a copy of the episode at every map screen and, at the first decision inside Match and Keep, sets the
-    table built from that copy (``EnvEpisode.set_match_values``)."""
+    table built from that copy (``EnvEpisode.set_match_values``). Keyed by the event's floor, not by a map screen
+    seen in between: a single-path map move is auto-applied, so two Match and Keep rooms can follow with no map
+    screen between them, and the second needs its own table (the solver refuses one stamped for another floor)."""
 
     def __init__(self, wnet):
         self.wnet = wnet
         self.map_ep = None
-        self.set_for_room = False
+        self.set_floor: int | None = None
         self.tables: list[dict[str, float]] = []
 
     def before_step(self, env, obs, mask) -> None:
         if self.wnet.map_screen(obs, mask):
             self.map_ep = env.copy()
-            self.set_for_room = False
             return
-        if env.in_match_and_keep and not self.set_for_room:
+        if env.in_match_and_keep and env.floor != self.set_floor:
             if self.map_ep is None:
                 raise RuntimeError("Match and Keep before any map screen: no state to value its cards at")
             table = match_values(self.map_ep, self.wnet)
             env.set_match_values(table)
             self.tables.append(table)
-            self.set_for_room = True
+            self.set_floor = env.floor

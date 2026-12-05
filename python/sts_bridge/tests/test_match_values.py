@@ -53,6 +53,7 @@ def test_w_is_read_at_map_screens_only():
 def test_tracker_refuses_match_and_keep_before_a_map_screen():
     class Env:
         in_match_and_keep = True
+        floor = 3
 
     w = SimpleValues()
     ep, _ = at_map(7)
@@ -60,3 +61,38 @@ def test_tracker_refuses_match_and_keep_before_a_map_screen():
     obs = ep.observation()
     with pytest.raises(RuntimeError, match="before any map screen"):
         MatchValues(w).before_step(Env(), obs, obs["mask"])
+
+
+def test_back_to_back_events_each_get_their_floors_table():
+    # Match and Keep on floor 19, then again on floor 20 with the single-path map move between them auto-applied:
+    # the tracker sees no map screen, yet the floor-20 board needs a table stamped for floor 20.
+    class Env:
+        in_match_and_keep = True
+
+        def __init__(self):
+            self.floor = 19
+            self.stamped = []
+
+        def set_match_values(self, table):
+            self.stamped.append(self.floor)
+
+    ep, w = at_map(7)
+    tracker = MatchValues(w)
+    obs = ep.observation()
+    tracker.before_step(ep, obs, obs["mask"])
+    ep.step(int(np.flatnonzero(obs["mask"].reshape(-1))[0]))
+    obs = ep.observation()
+    env = Env()
+    for floor in (19, 19, 20, 20):
+        env.floor = floor
+        tracker.before_step(env, obs, obs["mask"])
+    assert env.stamped == [19, 20]
+    assert len(tracker.tables) == 2
+
+
+def test_floor_counts_the_room_a_map_move_enters():
+    ep, _ = at_map(7)
+    before = ep.floor
+    obs = ep.observation()
+    ep.step(int(np.flatnonzero(obs["mask"].reshape(-1))[0]))
+    assert ep.floor == before + 1
