@@ -5,6 +5,7 @@
 pub mod dump;
 pub mod fields;
 pub mod json;
+pub mod load;
 
 pub use dump::{OrphanRegistry, dump, dump_fresh};
 pub use fields::{fields_digest, fields_json};

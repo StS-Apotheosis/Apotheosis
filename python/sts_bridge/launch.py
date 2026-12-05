@@ -100,6 +100,17 @@ decision. The simulator's prediction of the run (its own play of the seed before
 real run at its end) is off unless ``--predict`` (the user, 2026-11-19; until then it was on without the search);
 ``--predict-auto`` is that older rule, which `sts_bridge.batch` asks for.
 
+**The recovery after losing track** (the user, 2026-12-05; `sts_bridge.recover`, `agent._play`'s docs; the bridge mod's
+version 20): when the agent loses track of a run a human plays, it asks the game for its state in the canonical format
+and the shadow adopts it, then follows on. On by default with the advisor (it acts only while a human holds the run);
+``--recover`` also at a divergence under autoplay (which is otherwise reported, ``divergence.json``, and ends the run);
+``--no-recover`` off everywhere. Launch writes the engine's field list (`sts_env._native.canonical_fields_json`) to
+``canonical_fields.json`` in the run's folder and names it to the game's JVM (``-Dselfsts.canon.fields``), and opens
+the overlay's port whenever recovery is on. **For verifying the mod's state writer** (off by default; under autoplay,
+the game and the shadow in step): ``--recover-check N`` compares the mod's state with the shadow's at every Nth
+decision without adopting anything (``recover_check.ndjson``; the result's ``canon_checks`` and ``canon_diffs``),
+``--recover-adopt-every N`` adopts it.
+
 Outputs go to
 ``runs/bridge/<name>_<unix seconds>/``: ``job.json``, ``result.json``, the agent's ``agent.log`` (also
 printed as it grows, ``[agent]``: Secret Portal's hold on the map, Calling Bell's tip, resyncs) and
@@ -610,6 +621,27 @@ def jvm_command(files: gamedir.GameFiles, game: Path, hud_port: int | None, open
     ]
 
 
+# The engine's field list for the bridge mod's state writer (the recovery: `sts_bridge.recover`), in the run's folder.
+CANON_FIELDS = "canonical_fields.json"
+
+
+def with_canon_fields(cmd: list[str], path: Path) -> list[str]:
+    """The game's JVM command ``cmd`` (`jvm_command`'s) with ``-Dselfsts.canon.fields=PATH`` (the field list the bridge
+    mod's state writer writes: the engine's, `CANON_FIELDS`) among the JVM's options, before its class path."""
+    k = cmd.index("-cp")
+    return [*cmd[:k], f"-Dselfsts.canon.fields={jvm_path(path)}", *cmd[k:]]
+
+
+def recover_mode(args: argparse.Namespace) -> str | None:
+    """The job's ``recover`` (`agent._play`'s docs): ``always`` with ``--recover``, None (off) with ``--no-recover``,
+    else ``human`` when the advisor is on (a human can take the run: the user's default) and None without it."""
+    if args.recover is False or args.mode != "shadow":
+        return None
+    if args.recover:
+        return "always"
+    return "human" if args.advisor else None
+
+
 def popen_kwargs() -> dict:
     """How the game's process starts so that `stop_game` can end it with its children (the agent, its workers): a
     session of its own on macOS and Linux, a process group of its own on Windows."""
@@ -805,6 +837,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--advise", action="store_true",
                     help="start the run with you playing (the advisor's key, P, gives it to the network); raises the "
                          f"default --timeout to {ADVISE_TIMEOUT:.0f} s")
+    ap.add_argument("--recover", action=argparse.BooleanOptionalAction, default=None,
+                    help="the recovery after losing track (sts_bridge.recover; the bridge mod's version 20): the agent asks "
+                         "the game for its state and follows on from it. Default: on while you play (with the advisor), "
+                         "off under autoplay, where a divergence ends the run with its report; --recover: under autoplay "
+                         "too; --no-recover: off everywhere")
+    ap.add_argument("--recover-check", type=int, default=0, metavar="EVERY",
+                    help="for verifying the bridge mod's state writer: under autoplay, at every EVERY-th decision, ask the "
+                         "game for its state and compare it with the shadow's without adopting it (recover_check.ndjson; "
+                         "the result's canon_checks and canon_diffs). The play is unchanged. Default 0: off")
+    ap.add_argument("--recover-adopt-every", type=int, default=0, metavar="EVERY",
+                    help="for verifying the bridge mod's state writer: under autoplay, at every EVERY-th decision, ask the "
+                         "game for its state and adopt it though the shadow is in step (a state outside the reader's scope "
+                         "is recorded and play goes on). Default 0: off")
     ap.add_argument("--hud-procs", type=int, default=4,
                     help="worker processes for the HUD's win estimates (default 4, at low priority; lower it if the "
                          "game stutters; 0: no estimates)")
@@ -813,6 +858,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args.final_act = not args.act3_only
     if args.advise and not args.advisor:
         ap.error("--advise needs the advisor (not --no-advisor)")
+    if args.recover_check < 0 or args.recover_adopt_every < 0:
+        ap.error("--recover-check and --recover-adopt-every take a count of decisions (0: off)")
     if args.timeout is None:
         args.timeout = ADVISE_TIMEOUT if args.advise else TIMEOUT["act" if args.act1 else "run"]
         if args.search == "full":  # (a search run lasts hours on a slow device: fake_game's cap for it, 24 h)
@@ -917,8 +964,12 @@ def main(argv: list[str] | None = None) -> int:
         # seed says nothing of a run a human plays). --predict-auto leaves the choice to the agent (`run_shadow`).
         job["predict"] = False
     advisor = args.advisor and args.mode == "shadow"
-    # The overlay's one port (the JVM's -Dselfsts.hud.port): the HUD's packets, the W display's and the advisor's go there.
-    port = free_udp_port() if (args.hud or w_model or advisor) and args.mode == "shadow" else None
+    # The recovery and the state checks (`sts_bridge.recover`): their requests go to the overlay's port too.
+    recovery = recover_mode(args)
+    canon = args.mode == "shadow" and bool(recovery or args.recover_check or args.recover_adopt_every)
+    # The overlay's one port (the JVM's -Dselfsts.hud.port): the HUD's packets, the W display's, the advisor's and the
+    # recovery's requests go there.
+    port = free_udp_port() if (args.hud or w_model or advisor or canon) and args.mode == "shadow" else None
     if advisor:
         job["advisor"] = True  # sts_bridge.advisor; left out under --no-advisor, the bridge as before
         job["advisor_port"] = port
@@ -932,6 +983,25 @@ def main(argv: list[str] | None = None) -> int:
         job["w_port"] = port
         if v_model:
             job["v_model"] = v_model  # its points inside a fight (--v-model, or the default display's)
+    if canon:
+        if recovery:
+            job["recover"] = recovery  # agent._play's recovery; left out under --no-recover (and without the advisor)
+        if args.recover_check:
+            job["recover_check"] = args.recover_check
+        if args.recover_adopt_every:
+            job["recover_adopt_every"] = args.recover_adopt_every
+        job["canon_port"] = port
+        try:
+            from sts_env._native import canonical_fields_json
+
+            (out / CANON_FIELDS).write_text(canonical_fields_json()[0])  # (the mod's writer reads it: -Dselfsts.canon.fields)
+        except (ImportError, AttributeError) as e:  # (a native build older than the reader's: the run plays without)
+            print(f"[launch] the engine's build has no canonical_fields_json ({type(e).__name__}): the recovery and the "
+                  "state checks are off (rebuild: uv sync)", flush=True)
+            canon, recovery = False, None
+            args.recover_check = args.recover_adopt_every = 0
+            for k in ("recover", "recover_check", "recover_adopt_every", "canon_port"):
+                job.pop(k, None)
     (out / "job.json").write_text(json.dumps(job, indent=2) + "\n")
 
     # Where the game's files are (`gamedir.game_files`: game.json, else a development checkout's ext-tools/), with a
@@ -960,6 +1030,8 @@ def main(argv: list[str] | None = None) -> int:
     env["PYTHONPATH"] = str(root / "python") + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     try:
         cmd = jvm_command(files, game, port, args.open_portal, autoplay=not args.advise)
+        if canon:
+            cmd = with_canon_fields(cmd, out / CANON_FIELDS)
     except ValueError as e:
         print(f"[launch] {e}", flush=True)
         return 2
@@ -979,6 +1051,9 @@ def main(argv: list[str] | None = None) -> int:
           f"{search_line(search) if search else ''}"
           f"{', the advisor on (keys in the game window: P you play / the network plays, L the last rooms, C the deck)' if advisor else ''}"
           f"{', starting with you playing' if args.advise else ''}"
+          f"{', the recovery after losing track on' + (' under autoplay too' if recovery == 'always' else '') if recovery else ''}"
+          f"{f', the mod state checked every {args.recover_check} decisions' if args.recover_check else ''}"
+          f"{f', the mod state adopted every {args.recover_adopt_every} decisions' if args.recover_adopt_every else ''}"
           + (f", window {sized[0][0]}x{sized[0][1]}" + {"kept": " (kept from the last launch; --window WxH changes it)",
                                                         "asked": " (remembered for the next launches)"}.get(sized[1], "")
              if sized and (sized[1] != "pinned" or args.window) else ""),

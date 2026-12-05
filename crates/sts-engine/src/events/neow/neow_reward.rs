@@ -68,6 +68,35 @@ impl crate::canonical::fields::CanonField for Vec<NeowReward> {
     fn perturb(&mut self) {
         self.clear();
     }
+    /// The label's numbers (`params`, not Java) are not in the record: they start at 0.
+    fn load(
+        v: &crate::canonical::json::Value,
+        _cx: &crate::canonical::load::LoadCx<'_>,
+    ) -> Result<Self, crate::canonical::load::LoadError> {
+        use crate::canonical::load::{self, LoadError};
+        if v.is_null() {
+            return Ok(Vec::new());
+        }
+        load::as_arr(v)?
+            .iter()
+            .map(|r| {
+                let ty = load::as_str(load::key(r, "type")?)?;
+                let drawback = load::as_str(load::key(r, "drawback")?)?;
+                Ok(NeowReward {
+                    ty: NeowRewardType::from_java_name(ty)
+                        .ok_or_else(|| LoadError::bad(format!("no NeowRewardType {ty:?}")))?,
+                    drawback: NeowRewardDrawback::from_java_name(drawback).ok_or_else(|| {
+                        LoadError::bad(format!("no NeowRewardDrawback {drawback:?}"))
+                    })?,
+                    activated: load::as_bool(load::key(r, "activated")?)?,
+                    hp_bonus: load::as_i32(load::key(r, "hp_bonus")?)?,
+                    cursed: load::as_bool(load::key(r, "cursed")?)?,
+                    drawback_def: load::as_bool(load::key(r, "drawback_def")?)?,
+                    params: [0; 2],
+                })
+            })
+            .collect()
+    }
 }
 
 impl NeowReward {

@@ -29,6 +29,14 @@ bridge knows the game's value it adds an override (``unseeded_overrides``: draw 
 actions from its seed with every override and every ``set_rng`` and ``set_card_cost`` at the point
 it was taken: the episode the policy would have played on a game that drew those values.
 
+**Adopting the game's state** (the recovery, notes/communication-mod-notes.md "Recovering after losing
+track"; `Shadow.adopt`): when the bridge has lost track of the real game, the mod writes the game's
+state in the canonical format and the env and the replica both load it (``EnvEpisode.adopt``,
+``EngineEpisode.adopt``). From then on the shadow is an episode that starts at that state: ``base``
+holds what was loaded (the state, the side values and the hints, three JSON texts that describe the
+adopted env completely), ``actions`` and every recorded set start again from there, ``offset`` counts
+the agent actions before it, and `rebuild_env` replays from the base instead of from Neow.
+
 **Where the shadow stops** (``stop``, the engine's protocol name): ``"act_end"`` (the default)
 plays an act episode, Act 1 from Neow to the boss relic (the engine's ``ACT_END``) or a death;
 ``"none"`` (M5, ``launch --full-run``) a run episode, from Neow through the act transitions to the
@@ -57,6 +65,8 @@ import json
 import numpy as np
 
 from sts_env._native import EngineEpisode, EnvEpisode
+
+from .recover import decision_index, input_index  # noqa: F401 - the run's indexes across adoptions (re-exported)
 
 _MASK64 = (1 << 64) - 1
 
@@ -173,6 +183,12 @@ class Shadow:
         # The steps taken as a human's move (`step`'s ``unmasked`` and ``input``; `sts_bridge.advisor`), by index in
         # ``actions``: (unmasked, the input in place of the action's own or None). `rebuild_env` replays them the same way.
         self.unmasked: dict[int, tuple[bool, str | None]] = {}
+        # The state the shadow last adopted (`adopt`): (state, extras, hints) as JSON texts, None while it has
+        # followed the game from Neow; the agent actions taken before it; one record per adoption.
+        self.base: tuple[str, str, str] | None = None
+        self.offset = 0
+        self.inputs_offset = 0  # the engine inputs the replica had applied before the last adoption, summed (`input_index`)
+        self.adoptions: list[dict] = []
 
     @property
     def done(self) -> bool:
@@ -251,6 +267,55 @@ class Shadow:
                                is_cost_modified_for_turn))
         self._obs = self.env.observation()
 
+    def adopt(self, state_json: str, extras_json: str, unsent: int = 0) -> list[str]:
+        """The env and the replica become the game ``state_json`` describes (a canonical state, the real game's,
+        with ``extras_json`` the values it leaves out), at its decision: the bridge's recovery after it lost
+        track. What the env still knew and the state does not hold (the monsters' seen moves, the known
+        draw-pile cards: `EnvEpisode.hints_json`) is carried over where it provably still applies. Raises
+        ``ValueError`` and changes nothing when the state is refused (``unsupported ...``: outside the reader's
+        scope, e.g. a screen up, so try a later moment; ``malformed ...``); a state the replica takes and the env
+        does not (a refusal, or an engine error in the env's auto chain after its game was replaced) raises
+        ``RuntimeError`` with the replica and the env both put back: nothing changed. Afterwards ``take_inputs()`` are the
+        inputs of the env's auto chain at the adopted decision, if any (as after a step), ``actions`` and the
+        recorded sets start again and ``offset`` counts the actions before, but for the last ``unsent`` of them (the
+        agent's own action whose input never reached the game: the bridge's recovery after it failed there); the
+        replica's own dump
+        (``replica.state_json()``) is the state adopted when the load is exact, which the caller compares.
+        Returns what could not be carried over or rebuilt (the env's bookkeeping, by name)."""
+        hints = self.env.hints_json(state_json)
+        before, inputs_before = self.replica.copy(), list(self.env.inputs())
+        applied = self.replica.step
+        approximate = set(self.replica.adopt(state_json, extras_json, hints))
+        try:
+            ended, more = self.env.adopt(state_json, extras_json, hints)
+        except BaseException as e:
+            # Both halves go back to where they stood: nothing changed. The env is unchanged after a refusal (a
+            # ValueError: more potion slots than its layout holds); after an engine error in its auto chain (a
+            # RuntimeError) its game was replaced and its episode is over, so it is replayed as `rebuild_env` replays it
+            # (its input log, its config and an ended episode included: a copy has none of the three) and checked.
+            self.replica = before
+            if not isinstance(e, ValueError):
+                env = self._replay(self.unseeded_overrides)
+                if env.inputs() != inputs_before:
+                    raise RuntimeError(f"the env could not be put back after a failed adoption ({e})") from e
+                self.env = env
+            if isinstance(e, ValueError):
+                raise RuntimeError(f"the env refused a state the replica took: {e}") from e
+            raise
+        self.base = (state_json, extras_json, hints)
+        self.offset += len(self.actions) - unsent
+        self.inputs_offset += applied
+        self.actions = []
+        self.unmasked = {}
+        self.rng_sets, self.card_sets, self.cut_sets = [], [], []
+        self.unseeded_overrides = []
+        self.taken = 0
+        if not ended:
+            self._obs = self.env.observation()
+        approximate |= set(more)
+        self.adoptions.append({"at": self.offset, "inputs": self.inputs_offset, "approximate": sorted(approximate)})
+        return sorted(approximate)
+
     def sets(self) -> list[tuple]:
         """Every `set_rng`, `set_card_cost` and tail cut in the order to replay them, each with the
         agent action count it came after (``rng_sets``', ``card_sets``' and ``cut_sets``' entries; at
@@ -261,15 +326,27 @@ class Shadow:
                       + [("cut", *c) for c in self.cut_sets], key=lambda e: (e[1], order[e[0]]))
 
     def rebuild_env(self, overrides: list[tuple[int, int]]) -> EnvEpisode:
-        """A new env of this seed and config with the unseeded ``overrides`` (`EnvEpisode.
-        set_unseeded_overrides`) set from its start, then this env's actions replayed with every
+        """A new env of this seed and config, at the adopted state if there is one (``base``), with the
+        unseeded ``overrides`` (`EnvEpisode.set_unseeded_overrides`) set from its start, then this env's actions
+        (those since the base) replayed with every
         `set_rng`, `set_card_cost` and tail cut at the point it was taken (`sets`): exactly the
         episode a game that drew those values and cut those fight ends would have given the same
         actions (each override changes only its own draw). The inputs
         the replica has applied must come out the same (a ``RuntimeError`` otherwise; an action
         the rebuilt env refuses raises too, and so does a tail cut whose action ended no fight with
         its queue still busy). Changes nothing here: `use_env` adopts it."""
+        env = self._replay(overrides)
+        applied = self.replica.step
+        if env.inputs()[:applied] != self.env.inputs()[:applied]:
+            raise RuntimeError(f"the rebuilt env's first {applied} inputs differ from the env's")
+        return env
+
+    def _replay(self, overrides: list[tuple[int, int]]) -> EnvEpisode:
+        """`rebuild_env`'s env before its check against the replica: this seed and config, the base, ``overrides``, the
+        actions since the base with every set where it was taken."""
         env = EnvEpisode(self.cfg, self.seed_u64)
+        if self.base is not None:
+            env.adopt(*self.base)  # the episode starts at the adopted state (module docs)
         env.set_unseeded_overrides(overrides)
         apply = {"rng": env.set_rng, "card": env.set_card_cost, "cut": env.set_tail_cut}
         sets = iter(self.sets())
@@ -290,9 +367,6 @@ class Shadow:
                 env.step(a)
             if armed and env.tail_cut() != {"left": None, "cut": True}:
                 raise RuntimeError(f"the rebuilt env's action {j} did not end a fight under its tail cut")
-        applied = self.replica.step
-        if env.inputs()[:applied] != self.env.inputs()[:applied]:
-            raise RuntimeError(f"the rebuilt env's first {applied} inputs differ from the env's")
         return env
 
     def use_env(self, env: EnvEpisode, overrides: list[tuple[int, int]]) -> None:

@@ -210,6 +210,74 @@ impl Episode {
         Self::scenario_in(&spec, content, trace)
     }
 
+    /// An episode at the state `state` of the run `run` is a game of
+    /// ([`crate::canonical::load::load`]: its scope, and what a loaded game does not carry
+    /// over), `extra` the values the state leaves out (`load::extras`). The episode stands at
+    /// the state's decision with step 0; its step result's hash is the hash of `state` when the
+    /// load is exact, which the caller checks.
+    pub fn adopt(
+        run: &Game,
+        state: &Value,
+        extra: &Value,
+    ) -> Result<Episode, crate::canonical::load::LoadError> {
+        Self::adopted(crate::canonical::load::load(run, state, extra)?)
+    }
+
+    /// [`Episode::adopt`] with the hints of a replica ([`crate::canonical::load::load_with`]; null
+    /// for none). With the episode, what could not be carried or rebuilt
+    /// (`Loaded::approximate`).
+    pub fn adopt_with(
+        run: &Game,
+        state: &Value,
+        extra: &Value,
+        hints: &Value,
+    ) -> Result<(Episode, Vec<&'static str>), crate::canonical::load::LoadError> {
+        let loaded = crate::canonical::load::load_with(run, state, extra, hints)?;
+        let approximate = loaded.approximate.clone();
+        Ok((Self::adopted(loaded)?, approximate))
+    }
+
+    fn adopted(
+        loaded: crate::canonical::load::Loaded,
+    ) -> Result<Episode, crate::canonical::load::LoadError> {
+        let registry = OrphanRegistry::seeded(&loaded.game, &loaded.orphans);
+        let mut e = Episode {
+            game: loaded.game,
+            registry,
+            step: 0,
+            last: StepResult {
+                step: 0,
+                kind: DecisionKind::Terminal,
+                outcome: None,
+                legal: Vec::new(),
+                hash: 0,
+                state: Value::Null,
+                trace: Vec::new(),
+                rng: Vec::new(),
+            },
+        };
+        let passes = e.game.passes;
+        e.settle().map_err(|err| {
+            crate::canonical::load::LoadError::unsupported(format!(
+                "the loaded game does not settle: {err}"
+            ))
+        })?;
+        // A state the reader takes stands at a decision: the loaded game must be at one as it
+        // is (a pass would mean something was pending: a death, a relic's fly-in, a turn's end),
+        // and of the two kinds in scope.
+        if e.game.passes != passes
+            || !matches!(e.last.kind, DecisionKind::Map | DecisionKind::CombatTurn)
+        {
+            return Err(crate::canonical::load::LoadError::unsupported(format!(
+                "the state is not at a decision the reader takes (the loaded game went on {} \
+                 passes to {})",
+                e.game.passes - passes,
+                e.last.kind.protocol_name()
+            )));
+        }
+        Ok(e)
+    }
+
     /// Settles a game fresh out of [`crate::spec::start_combat`] (e.g. after adjusting its `cfg`) to its
     /// first decision.
     pub fn start(game: Game) -> Result<Episode, EpisodeError> {

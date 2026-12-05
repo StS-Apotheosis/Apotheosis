@@ -133,8 +133,8 @@ noise (up to 5.7e-5 on ts_map 104.9M's 30,890 recorded roots), so an argmax whos
 above `TIE` in numpy can be a tie in torch (one line of ts_map's recording, a margin of 1.011e-4).
 
 **Workers.** `Pool` runs a root's actions round-robin in worker processes, each with its own mirror
-of the shadow (`estimate.Mirror`: the RNG resyncs, the soul-race repairs and the Courier's overrides,
-checked against the shadow before every job) and its own pool; every line is the one this process would run, so the
+of the shadow (`estimate.Mirror`: the adopted state after a recovery, the RNG resyncs, the soul-race repairs and the
+Courier's overrides, checked against the shadow before every job) and its own pool; every line is the one this process would run, so the
 choices are the same, only sooner. A worker failure turns the pool off for the run.
 
 **Failures.** `Player` falls back to the network's greedy action for that decision when the search
@@ -979,6 +979,7 @@ class Pool:
         self.replies: queue.Queue = queue.Queue()
         self.next_id = 1
         self.failure: str | None = None
+        self.sent: dict = {}  # worker pid -> the snapshot base it has the texts of (`estimate.for_worker`)
         env = dict(os.environ)
         for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
             env[k] = "1"
@@ -1022,6 +1023,8 @@ class Pool:
         caller turns the pool off: `fail`)."""
         import queue
 
+        from .estimate import for_worker
+
         jid, self.next_id = self.next_id, self.next_id + 1
         live = [p for p in self.procs if p.poll() is None]
         if len(live) < len(self.procs):
@@ -1029,9 +1032,11 @@ class Pool:
         n_sh = min(len(live), len(actions))
         shares = [(w, np.arange(len(actions))[w::n_sh]) for w in range(n_sh)]
         for w, pos in shares:
-            self._write(live[w], {"op": "job", "id": jid, **snap, "kind": int(kind), "turn": int(root_turn), "v": float(v_root),
-                                  "seeds": [int(x) for x in seeds], "root_actions": [int(a) for a in actions[pos]], "share": w,
-                                  "exit": exit})
+            # (After an adoption the base's texts go to each worker once: `estimate.for_worker`.)
+            self._write(live[w], for_worker({"op": "job", "id": jid, **snap, "kind": int(kind), "turn": int(root_turn),
+                                             "v": float(v_root), "seeds": [int(x) for x in seeds],
+                                             "root_actions": [int(a) for a in actions[pos]], "share": w, "exit": exit},
+                                            self.sent, live[w].pid))
         got: dict[int, dict] = {}
         deadline = time.monotonic() + self.TIMEOUT
         while len(got) < len(shares):

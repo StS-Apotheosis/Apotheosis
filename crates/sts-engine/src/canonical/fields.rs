@@ -9,6 +9,7 @@
 
 use crate::canonical::dump::DumpCx;
 use crate::canonical::json::{Value, fnv1a64};
+use crate::canonical::load::{self, LoadCx, LoadError};
 use crate::cards::CardRef;
 use crate::creature::Creature;
 use crate::monsters::MonRef;
@@ -224,12 +225,21 @@ pub trait CanonField {
     /// action fields, canonical_state.md §5.1). Nothing for the other types. The relics'
     /// master-deck cards and the events' cards are steps 1, 8 and 9b, which do not use it.
     fn visit_cards(&self, _v: &mut dyn FnMut(CardRef)) {}
+    /// The value whose canonical form is `v`: the inverse of [`CanonField::canon`], for the
+    /// state reader ([`crate::canonical::load`]). A reference (a card ordinal, a creature) is
+    /// resolved against the objects `cx` has loaded.
+    fn load(v: &Value, cx: &LoadCx<'_>) -> Result<Self, LoadError>
+    where
+        Self: Sized;
 }
 
 impl CanonField for bool {
     const TY: FieldType = FieldType::Bool;
     fn canon(&self, _cx: &DumpCx<'_>) -> Value {
         Value::Bool(*self)
+    }
+    fn load(v: &Value, _cx: &LoadCx<'_>) -> Result<Self, LoadError> {
+        load::as_bool(v)
     }
     fn perturb(&mut self) {
         *self = !*self;
@@ -241,6 +251,9 @@ impl CanonField for i32 {
     fn canon(&self, _cx: &DumpCx<'_>) -> Value {
         Value::Int(i64::from(*self))
     }
+    fn load(v: &Value, _cx: &LoadCx<'_>) -> Result<Self, LoadError> {
+        load::as_i32(v)
+    }
     fn perturb(&mut self) {
         *self = self.wrapping_add(3);
     }
@@ -251,6 +264,9 @@ impl CanonField for f32 {
     fn canon(&self, _cx: &DumpCx<'_>) -> Value {
         Value::f32(*self)
     }
+    fn load(v: &Value, _cx: &LoadCx<'_>) -> Result<Self, LoadError> {
+        load::as_f32(v)
+    }
     fn perturb(&mut self) {
         *self += 1.0;
     }
@@ -260,6 +276,9 @@ impl CanonField for Option<Creature> {
     const TY: FieldType = FieldType::Creature;
     fn canon(&self, cx: &DumpCx<'_>) -> Value {
         cx.creature(*self)
+    }
+    fn load(v: &Value, cx: &LoadCx<'_>) -> Result<Self, LoadError> {
+        cx.creature(v)
     }
     fn perturb(&mut self) {
         *self = match *self {
@@ -280,6 +299,20 @@ impl<const N: usize> CanonField for [Option<MonRef>; N] {
                 .map(|m| cx.creature(m.map(Creature::Monster)))
                 .collect(),
         )
+    }
+    fn load(v: &Value, cx: &LoadCx<'_>) -> Result<Self, LoadError> {
+        let a = load::as_arr(v)?;
+        if a.len() != N {
+            return Err(LoadError::bad(format!(
+                "{} creature slots where the field holds {N}",
+                a.len()
+            )));
+        }
+        let mut out = [None; N];
+        for (slot, e) in out.iter_mut().zip(a) {
+            *slot = cx.monster(e)?;
+        }
+        Ok(out)
     }
     /// The first slot changes (empty becomes the episode's first monster, a held one empty).
     fn perturb(&mut self) {
@@ -346,6 +379,26 @@ impl CanonField for CreatureMap {
                 .collect(),
         )
     }
+    fn load(v: &Value, cx: &LoadCx<'_>) -> Result<Self, LoadError> {
+        let mut out = CreatureMap::default();
+        for e in load::as_arr(v)? {
+            let pair = load::as_arr(e)?;
+            let [k, m] = pair else {
+                return Err(LoadError::bad(
+                    "a creature map entry that is no [key, creature]",
+                ));
+            };
+            let k = load::as_i32(k)?;
+            if usize::try_from(k).map_or(true, |k| k >= CREATURE_MAP_KEYS) {
+                return Err(LoadError::bad(format!("creature map key {k}")));
+            }
+            let m = cx
+                .monster(m)?
+                .ok_or_else(|| LoadError::bad("a creature map entry without a monster"))?;
+            out.put(k, m);
+        }
+        Ok(out)
+    }
     /// Key 1's entry changes (an empty one becomes the episode's first monster, a held one
     /// none).
     fn perturb(&mut self) {
@@ -360,6 +413,9 @@ impl CanonField for Option<CardRef> {
     const TY: FieldType = FieldType::Card;
     fn canon(&self, cx: &DumpCx<'_>) -> Value {
         cx.card_opt(*self)
+    }
+    fn load(v: &Value, cx: &LoadCx<'_>) -> Result<Self, LoadError> {
+        cx.card_opt(v)
     }
     fn visit_cards(&self, v: &mut dyn FnMut(CardRef)) {
         if let Some(c) = *self {
@@ -386,6 +442,13 @@ impl CanonField for Option<crate::generated::ids::RelicId> {
             Some(id) => cx.relic_by_id(id),
             None => Value::Null,
         }
+    }
+    /// The record's id: the object itself is the held relic's or a reward item's.
+    fn load(v: &Value, _cx: &LoadCx<'_>) -> Result<Self, LoadError> {
+        if v.is_null() {
+            return Ok(None);
+        }
+        load::relic_id(load::key(v, "id")?).map(Some)
     }
     fn perturb(&mut self) {
         *self = match *self {
@@ -447,6 +510,27 @@ impl CanonField for EventRelic {
             EventRelic::Object(r) => cx.relic(r),
         }
     }
+    /// A held relic when the player holds one of the record's id with the record's counter and
+    /// flags (the first such copy), else an object of its own with the record's values.
+    fn load(v: &Value, cx: &LoadCx<'_>) -> Result<Self, LoadError> {
+        if v.is_null() {
+            return Ok(EventRelic::None);
+        }
+        let r = cx.relic(v)?;
+        let held = cx.relics.iter().filter(|h| h.id == r.id).position(|h| {
+            h.counter == r.counter
+                && h.grayscale == r.grayscale
+                && h.used_up == r.used_up
+                && h.data == r.data
+        });
+        Ok(match held {
+            Some(copy) => EventRelic::Held {
+                id: r.id,
+                copy: copy as u8,
+            },
+            None => EventRelic::Object(Box::new(r)),
+        })
+    }
     fn perturb(&mut self) {
         *self = match self {
             EventRelic::None => EventRelic::Held {
@@ -466,6 +550,12 @@ impl CanonField for Option<crate::generated::ids::PotionId> {
     fn canon(&self, _cx: &DumpCx<'_>) -> Value {
         Value::opt(*self, |p| Value::obj([("id", Value::str(p.java_id()))]))
     }
+    fn load(v: &Value, _cx: &LoadCx<'_>) -> Result<Self, LoadError> {
+        if v.is_null() {
+            return Ok(None);
+        }
+        load::potion_id(load::key(v, "id")?).map(Some)
+    }
     fn perturb(&mut self) {
         *self = match *self {
             None => Some(crate::generated::ids::PotionId::BloodPotion),
@@ -483,6 +573,12 @@ impl CanonField for Option<crate::orbs::Orb> {
     fn canon(&self, cx: &DumpCx<'_>) -> Value {
         Value::opt(self.as_ref(), |o| cx.orb(o))
     }
+    fn load(v: &Value, _cx: &LoadCx<'_>) -> Result<Self, LoadError> {
+        if v.is_null() {
+            return Ok(None);
+        }
+        load::orb(v).map(Some)
+    }
     fn perturb(&mut self) {
         *self = match *self {
             None => Some(crate::orbs::Orb::EMPTY),
@@ -496,6 +592,9 @@ impl CanonField for crate::orbs::OrbSlots {
     const TY: FieldType = FieldType::Orbs;
     fn canon(&self, cx: &DumpCx<'_>) -> Value {
         cx.orbs(self.as_slice())
+    }
+    fn load(v: &Value, _cx: &LoadCx<'_>) -> Result<Self, LoadError> {
+        load::orbs(v)
     }
     /// One more empty slot, or one fewer at the cap.
     fn perturb(&mut self) {
@@ -513,6 +612,9 @@ impl CanonField for crate::generated::ids::StanceId {
     fn canon(&self, cx: &DumpCx<'_>) -> Value {
         cx.stance(*self)
     }
+    fn load(v: &Value, _cx: &LoadCx<'_>) -> Result<Self, LoadError> {
+        load::stance(v)
+    }
     /// The next stance id.
     fn perturb(&mut self) {
         use crate::generated::ids::StanceId;
@@ -527,6 +629,12 @@ impl CanonField for Option<crate::generated::ids::StanceId> {
     fn canon(&self, cx: &DumpCx<'_>) -> Value {
         Value::opt(*self, |s| cx.stance(s))
     }
+    fn load(v: &Value, _cx: &LoadCx<'_>) -> Result<Self, LoadError> {
+        if v.is_null() {
+            return Ok(None);
+        }
+        load::stance(v).map(Some)
+    }
     fn perturb(&mut self) {
         *self = match *self {
             None => Some(crate::generated::ids::StanceId::Neutral),
@@ -540,6 +648,17 @@ impl CanonField for Vec<&'static str> {
     fn canon(&self, _cx: &DumpCx<'_>) -> Value {
         Value::Arr(self.iter().map(|s| Value::str(s)).collect())
     }
+    /// The strings are ids (cards, relics, potions) in every class that declares such a list:
+    /// each becomes the id's own static name ([`load::intern`]).
+    fn load(v: &Value, _cx: &LoadCx<'_>) -> Result<Self, LoadError> {
+        if v.is_null() {
+            return Ok(Vec::new());
+        }
+        load::as_arr(v)?
+            .iter()
+            .map(|s| load::as_str(s).map(load::intern))
+            .collect()
+    }
     fn perturb(&mut self) {
         self.push("perturbed");
     }
@@ -549,6 +668,12 @@ impl CanonField for Vec<CardRef> {
     const TY: FieldType = FieldType::Cards;
     fn canon(&self, cx: &DumpCx<'_>) -> Value {
         cx.cards(self)
+    }
+    fn load(v: &Value, cx: &LoadCx<'_>) -> Result<Self, LoadError> {
+        if v.is_null() {
+            return Ok(Vec::new());
+        }
+        cx.cards(v)
     }
     fn visit_cards(&self, v: &mut dyn FnMut(CardRef)) {
         for &c in self {
@@ -571,6 +696,9 @@ impl CanonField for MasterCard {
     const TY: FieldType = FieldType::Card;
     fn canon(&self, cx: &DumpCx<'_>) -> Value {
         cx.master_card_opt(self.0)
+    }
+    fn load(v: &Value, cx: &LoadCx<'_>) -> Result<Self, LoadError> {
+        cx.master_uid_opt(v).map(MasterCard)
     }
     fn perturb(&mut self) {
         self.0 = None;
@@ -622,6 +750,9 @@ impl CanonField for DeckCard {
             DeckCard::Held(c) => cx.card(c),
         }
     }
+    fn load(v: &Value, cx: &LoadCx<'_>) -> Result<Self, LoadError> {
+        cx.deck_card(v)
+    }
     fn perturb(&mut self) {
         *self = DeckCard::None;
     }
@@ -672,6 +803,22 @@ macro_rules! java_enum {
                 let i = Self::ALL.iter().position(|v| v == self).unwrap_or(0);
                 *self = Self::ALL[(i + 1) % Self::ALL.len()];
             }
+            fn load(
+                v: &$crate::canonical::json::Value,
+                _cx: &$crate::canonical::load::LoadCx<'_>,
+            ) -> Result<Self, $crate::canonical::load::LoadError> {
+                let s = $crate::canonical::load::as_str(v)?;
+                Self::ALL
+                    .iter()
+                    .copied()
+                    .find(|e| e.java_name() == s)
+                    .ok_or_else(|| {
+                        $crate::canonical::load::LoadError::bad(format!(
+                            concat!("no ", stringify!($name), " constant {:?}"),
+                            s
+                        ))
+                    })
+            }
         }
 
         /// A Java enum field that starts null.
@@ -693,6 +840,15 @@ macro_rules! java_enum {
                     Some(_) => None,
                 };
             }
+            fn load(
+                v: &$crate::canonical::json::Value,
+                cx: &$crate::canonical::load::LoadCx<'_>,
+            ) -> Result<Self, $crate::canonical::load::LoadError> {
+                if v.is_null() {
+                    return Ok(None);
+                }
+                <$name as $crate::canonical::fields::CanonField>::load(v, cx).map(Some)
+            }
         }
     };
 }
@@ -710,6 +866,12 @@ pub trait JavaFields {
     /// ([`CanonField::visit_cards`]): what the canonical traversal meets in a power's or a
     /// monster's `f` (step 7) before it dumps it.
     fn visit_cards(&self, _v: &mut dyn FnMut(CardRef)) {}
+    /// The fields an `f` object holds: the inverse of [`JavaFields::dump`], for the state
+    /// reader ([`crate::canonical::load`]). A field outside the declaration (`[undeclared]`,
+    /// `[rust_only]`) is not in `f` and starts at its type's default.
+    fn load(f: &Value, cx: &LoadCx<'_>) -> Result<Self, LoadError>
+    where
+        Self: Sized;
 }
 
 /// `java_fields! { pub struct Fields { rust_name: Type = "javaName", … } }`: the private
@@ -773,7 +935,31 @@ macro_rules! java_fields {
             ) {
                 $( $crate::java_fields!(@visit self.$f, v $(, $flag)?); )*
             }
+
+            fn load(
+                #[allow(unused_variables)] f: &$crate::canonical::json::Value,
+                #[allow(unused_variables)] cx: &$crate::canonical::load::LoadCx<'_>,
+            ) -> Result<Self, $crate::canonical::load::LoadError> {
+                Ok($name {
+                    $( $f: $crate::java_fields!(@load f, cx, $t, $java $(, $flag)?), )*
+                })
+            }
         }
+    };
+    (@load $fv:ident, $cx:ident, $t:ty, $java:literal) => {
+        $crate::canonical::load::field::<$t>($fv, $java, $cx)?
+    };
+    (@load $fv:ident, $cx:ident, $t:ty, $java:literal, countdown) => {
+        $crate::canonical::load::field::<$t>($fv, $java, $cx)?
+    };
+    (@load $fv:ident, $cx:ident, $t:ty, $java:literal, fast_dependent) => {
+        $crate::canonical::load::field::<$t>($fv, $java, $cx)?
+    };
+    (@load $fv:ident, $cx:ident, $t:ty, $java:literal, undeclared) => {
+        <$t as Default>::default()
+    };
+    (@load $fv:ident, $cx:ident, $t:ty, $java:literal, rust_only) => {
+        <$t as Default>::default()
     };
     (@decl $java:literal, $t:ty) => {
         Some($crate::canonical::fields::FieldDecl::new(

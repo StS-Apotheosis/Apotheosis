@@ -32,10 +32,18 @@
 #   wrapped so a failure drops its key (python/sts_bridge/compare.py mod_fields compares them). Observation only.
 # - Advisor's version 19: the win rate if an option is taken (python/sts_bridge/winif.py): a mark's `win` text drawn as
 #   a second label above its probability's, in the style's `win` colour (blue); the panel's `win` segments in it too.
+# - CanonReply (version 20): the game's canonical state on the agent's request (a datagram's `canon`, on the overlay's
+#   port): at the first state message built at a moment selfsts.canon.Dumpable allows, `selfsts.canon` holds the state
+#   (the shared writer below, on the game's state), selfsts.canon.Extras' side values, the field list's digest
+#   (-Dselfsts.canon.fields names the file) and the window's size. Reads only. AnchorCheck checks every game field the
+#   two shared classes read by reflection, and every effect class they match by name, against the game jar.
 # - The launcher (2026-12-02): `selfsts.launch.Launch` (src/selfsts/launch), in a jar of its own, SelfStsLaunch.jar
 #   (installed as ext-tools/lib/SelfStsLaunch.jar): it points ModTheSpire at the game's jar and the mods' folder where
 #   they are and calls its Loader, so the bridge links nothing (python/sts_bridge/launch.py jvm_command). Not a mod and
 #   no part of the mod's version: check/LaunchCheck.java checks its arguments and what it sets.
+# - The canonical state writer (2026-12-05): java/canon/src (selfsts.canon: Canon, Fields, Json, R, CanonError), the
+#   oracle's own writer, which the oracle compiles with itself so that lockstep verifies the code the mod ships. Built
+#   here as Java 8 against the game's jar alone into the mod's jar (selfsts/canon/); CanonReply (version 20) uses it.
 # Needs a javac of JDK 9 or later on PATH (`--release 8`; the JDK 8 the other mods build with has no
 # --release). Usage: java/bridge-mod/build.sh [--launcher-only] [EXT_TOOLS]
 # Where the game's jar and the mods are: EXT_TOOLS when given; else the checkout's game.json when it has one (a
@@ -90,7 +98,10 @@ mkdir -p "$(dirname "$launch_jar")"
 (cd "$out/launch" && jar cf "$out/SelfStsLaunch.jar.tmp" . && mv "$out/SelfStsLaunch.jar.tmp" "$launch_jar")
 echo "installed $launch_jar"
 [ -z "$launcher_only" ] || exit 0
-javac --release 8 -nowarn -cp "$cp" -d "$out/classes" "$here"/src/selfsts/bridge/*.java
+# (Every source of the tree, as the oracle's build collects them, read as UTF-8: the sources hold "§".)
+find "$root/java/canon/src" -name '*.java' | sort > "$out/canon-sources.txt"
+javac --release 8 -encoding UTF-8 -nowarn -cp "$sts_jar" -d "$out/classes" @"$out/canon-sources.txt"
+javac --release 8 -nowarn -cp "$cp:$out/classes" -d "$out/classes" "$here"/src/selfsts/bridge/*.java
 # The facing patch's anchors against this CommunicationMod.jar (as ModTheSpire would run them).
 javac -nowarn -cp "$cp:$out/classes" -d "$out/check" "$here/check/AnchorCheck.java"
 java -cp "$cp:$out/classes:$out/check" AnchorCheck "$sts_jar" "$out/classes" "$commod_jar"

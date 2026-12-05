@@ -2382,6 +2382,96 @@ impl StsGame {
         self.g.tail_cut.arm(updates);
     }
 
+    /// The golden test's bridge only (its recovery): what this episode's game still knows that
+    /// the canonical state `state` does not hold (`sts_engine::canonical::load::hints`: the
+    /// monsters' seen moves and order while it stands in the same fight and turn, the known
+    /// draw-pile cards while the pile is the same, the hidden rolls' records), plus the env's
+    /// own `hp_lost_combat` for the state while the fight is the same (the count so far and the
+    /// HP difference), else null. A value [`StsGame::adopt`] takes, so that every copy of the
+    /// adopted episode loads alike.
+    pub fn hints(&self, state: &sts_engine::canonical::Value) -> sts_engine::canonical::Value {
+        use sts_engine::canonical::Value;
+        let mut h = sts_engine::canonical::load::hints(&self.g, state);
+        let hp = state
+            .get("player")
+            .and_then(|p| p.get("hp"))
+            .and_then(Value::as_i64);
+        let lost = match hp {
+            Some(hp) if sts_engine::canonical::load::same_fight(&self.g, state) => {
+                Value::Int(self.hp_lost_combat as i64 + (self.g.player.c.hp as i64 - hp).max(0))
+            }
+            _ => Value::Null,
+        };
+        if let Value::Obj(m) = &mut h {
+            // (With the HP changed since, the count is short of any healing in between.)
+            m.insert(
+                "hp_changed".to_string(),
+                Value::Bool(hp != Some(self.g.player.c.hp as i64)),
+            );
+            m.insert("hp_lost_combat".to_string(), lost);
+        }
+        h
+    }
+
+    /// The golden test's bridge only (its recovery, notes/communication-mod-notes.md "Recovering
+    /// after losing track"): the episode's game becomes the one a canonical state holds
+    /// (`sts_engine::canonical::load::load_with`: `state` is the real game's, written by the
+    /// bridge mod, `extra` the values the state leaves out, `hints` what a replica still knew,
+    /// [`StsGame::hints`]' value or null), at the state's decision. The episode goes on from
+    /// there: its input log starts empty (the inputs since the state; an export line of "seed +
+    /// inputs" no longer describes it), the room's skip memory is forgotten (it names cards of
+    /// the game replaced), HP lost this combat is the hints' or Java's own count
+    /// (`damageReceivedThisCombat`). Nothing changes on a refusal (`Err`: a state outside the
+    /// reader's scope, or malformed). Returns what could not be carried over or rebuilt
+    /// (`Loaded::approximate`).
+    pub fn adopt(
+        &mut self,
+        state: &sts_engine::canonical::Value,
+        extra: &sts_engine::canonical::Value,
+        hints: &sts_engine::canonical::Value,
+    ) -> Result<Vec<&'static str>, sts_engine::canonical::load::LoadError> {
+        use sts_engine::canonical::load::{self, LoadError};
+        if self.in_exam {
+            return Err(LoadError::unsupported("an episode in its exam"));
+        }
+        let loaded = load::load_with(&self.g, state, extra, hints)?;
+        let mut g = loaded.game;
+        if g.player.potions.len() > MAX_POTIONS {
+            return Err(LoadError::unsupported(format!(
+                "{} potion slots; the env layout addresses at most {MAX_POTIONS}",
+                g.player.potions.len()
+            )));
+        }
+        // (The episode's marks go on in the game that takes its place: `sts_engine::world`.)
+        g.world.add(&self.g.world);
+        let mut approximate = loaded.approximate;
+        let in_combat = g.room.phase == RoomPhase::Combat;
+        self.hp_lost_combat = match hints.get("hp_lost_combat").and_then(|v| v.as_i64()) {
+            Some(n) => {
+                if in_combat && hints.get("hp_changed").and_then(|v| v.as_bool()) != Some(false) {
+                    approximate.push("hp_lost_combat");
+                }
+                i32::try_from(n).unwrap_or(i32::MAX)
+            }
+            None if in_combat => {
+                approximate.push("hp_lost_combat");
+                g.am.damage_received_this_combat
+            }
+            None => 0,
+        };
+        self.g = g;
+        self.inputs.clear();
+        self.reopens = Reopens::NONE;
+        self.input_override = None;
+        self.forfeit_keys = 0;
+        // The bags' cache names its lists' contents within one game only.
+        self.enc.clear_bags();
+        let d = run_until_decision(&mut self.g);
+        let mut scratch = [0i32; crate::schema::EVENTS];
+        self.settled(d, &mut scratch);
+        Ok(approximate)
+    }
+
     /// The TERMINAL decision's outcome as the protocol names it (`"DEATH"`, `"COMBAT_WON"`,
     /// `"ACT_END"`, `"VICTORY"`), once the episode's game has ended; `None` while it runs or
     /// after a truncation.

@@ -535,6 +535,25 @@ macro_rules! event_classes {
             }
         }
 
+        /// The private fields of an event of class `id` from its canonical `f` object
+        /// ([`JavaFields::load`]; the state reader, `crate::canonical::load`). The fields the
+        /// port keeps beside the Java ones (`[rust_only]`, `[undeclared]`) start at their
+        /// defaults: enough for an event that is over, not for one in progress.
+        pub fn load_f(
+            id: EventId,
+            f: &Value,
+            cx: &crate::canonical::load::LoadCx<'_>,
+        ) -> Result<EventData, crate::canonical::load::LoadError> {
+            match id {
+                $( EventId::$id => Ok(EventData::$id(
+                    <<$t as EventClass>::Fields as JavaFields>::load(f, cx)?,
+                )), )*
+                // Every `EventId` has a class (SpireHeart, the last, since the final act).
+                #[allow(unreachable_patterns)]
+                _ => Ok(EventData::None),
+            }
+        }
+
         /// Changes every private field ([`JavaFields::perturb`]; for the env's
         /// non-interference tests).
         pub fn perturb_f(d: &mut EventData) {

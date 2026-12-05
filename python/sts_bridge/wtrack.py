@@ -87,6 +87,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .recover import decision_index
+
 PAYLOAD_VERSION = 1
 KEEPALIVE = 1.5  # seconds between two sends of the same series (the overlay greys a panel after 4 s of silence)
 MIN_SPAN = 0.10  # the y-range's least height, in probability (module docs)
@@ -256,12 +258,12 @@ class WTrack:
                 kind, net = "turn", self.vnet
             else:
                 return None
-            if len(sh.actions) == self.last_decision:
+            if decision_index(sh) == self.last_decision:
                 return None
             t0 = time.perf_counter()
             _, z = net.forward(obs, mask, stack="macro")
             ms = 1000.0 * (time.perf_counter() - t0)
-            point = {"i": len(self.points), "kind": kind, "decision": len(sh.actions),
+            point = {"i": len(self.points), "kind": kind, "decision": decision_index(sh),
                      "floor": int(sc[self.col_floor]) if self.col_floor is not None else 0,
                      "act": int(sc[self.col_act]) if self.col_act is not None else 0,
                      # (`_turn_start` left this decision's turn in ``prev_turn`` and its fight's number in ``fight``)
