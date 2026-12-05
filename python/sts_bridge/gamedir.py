@@ -336,6 +336,24 @@ def copy_mods(game: Path, jars: dict[str, Path]) -> list[str]:
     return copied
 
 
+def pinned_profile(profile_dir: Path) -> dict:
+    """The pinned profile, ``profile.json`` of ``profile_dir`` checked against ``profile.sha256`` and parsed. The pin is
+    of the file as committed, with LF line endings; a checkout whose git rewrote them as CRLF (Git for Windows'
+    default, ``core.autocrlf``) holds the same profile, so CRLF counts as LF (a player's ``./play`` was refused over
+    it, 2026-12-05). The profile is the agent's own, written into the game folder it runs the game in, never one of
+    the player's: the refusal says so and how to put the file back."""
+    raw = (profile_dir / "profile.json").read_bytes().replace(b"\r\n", b"\n")
+    want = (profile_dir / "profile.sha256").read_text().split()[0]
+    if hashlib.sha256(raw).hexdigest() != want:
+        raise SystemExit("refusing to run: data/profile/profile.json does not match profile.sha256. It is the agent's "
+                         "own game profile, not one of yours, and has to stay as it came: put it back with "
+                         "`git checkout -- data/profile/profile.json`, or download the folder again")
+    profile = json.loads(raw)
+    if profile["format"] != 1:
+        raise SystemExit(f"unsupported profile format {profile['format']}")
+    return profile
+
+
 def profile_prefs(profile: dict, final_act: bool) -> dict[str, dict[str, str]]:
     """The pref files to write (name -> entries, as strings): the pinned profile's, with the final
     act's overlay on ``STSPlayer`` when ``final_act`` (module docs)."""
@@ -404,13 +422,7 @@ def prepare(game: Path, files: GameFiles, agent_command: str, *, check_jar: bool
             raise SystemExit(f"refusing to run: {note}")
         if note:
             print(f"[launch] {note}", flush=True)
-    profile_bytes = (profile_dir / "profile.json").read_bytes()
-    want = (profile_dir / "profile.sha256").read_text().split()[0]
-    if hashlib.sha256(profile_bytes).hexdigest() != want:
-        raise SystemExit("refusing to run: data/profile/profile.json does not match profile.sha256")
-    profile = json.loads(profile_bytes)
-    if profile["format"] != 1:
-        raise SystemExit(f"unsupported profile format {profile['format']}")
+    profile = pinned_profile(profile_dir)
     if mod_jar is not None:
         files = dataclasses.replace(files, bridge_mod=Path(mod_jar))
     for need in files.needed():
