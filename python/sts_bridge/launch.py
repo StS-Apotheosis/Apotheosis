@@ -585,7 +585,7 @@ LAUNCH_CLASS = "selfsts.launch.Launch"
 
 
 def jvm_command(files: gamedir.GameFiles, game: Path, hud_port: int | None, open_portal: bool = False,
-                autoplay: bool = True) -> list[str]:
+                autoplay: bool = True, rng_fix: bool = False) -> list[str]:
     """The game's JVM command: the game's own Java by its path, ModTheSpire's jar and the launcher's on the class path,
     and the launcher (`LAUNCH_CLASS`) told where the game's jar and the game folder's ``mods/`` are: it sets
     ModTheSpire's ``Loader.STS_JAR`` and ``Loader.MOD_DIR`` and calls ``Loader.main`` with the arguments after
@@ -617,7 +617,7 @@ def jvm_command(files: gamedir.GameFiles, game: Path, hud_port: int | None, open
         "--",
         "--skip-intro",
         "--mods",
-        "basemod,CommunicationMod,selfstsbridge",
+        "basemod,CommunicationMod,selfstsbridge" + (",rngFix" if rng_fix else ""),  # (--rng-fix: the RNG Fix mod)
     ]
 
 
@@ -765,6 +765,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                     help="open Secret Portal's 800 s playtime gate in the game, as the simulator assumes (the bridge "
                          "mod's version 8; no hold on the Act-3 map); --no-open-portal keeps the game's gate and "
                          "the hold")
+    ap.add_argument("--rng-fix", action=argparse.BooleanOptionalAction, default=False,
+                    help="play with the RNG Fix mod (game.json's \"rngfix\": its rngFix.jar): the game loads it, and "
+                         "the shadow engine seeds its random streams as the mod does (sts_engine::rng::fix)")
     ap.add_argument("--take-free-kills", action=argparse.BooleanOptionalAction, default=True,
                     help="with --policy net: play a free kill where the network's action would draw the training's "
                          "free-kill penalty (sts_bridge.take); --no-take-free-kills: the network's own play")
@@ -869,6 +872,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.rng_fix:
+        # The engine reads it when it first seeds a game: this process's (the summary), the game's and so the agent's
+        # (`gamedir.game_env` copies this environment), and the agent's workers'.
+        os.environ["SELF_STS_RNG_FIX"] = "1"
+        import sts_env._native as native
+
+        if not hasattr(native, "set_rng_fix"):
+            print("[launch] --rng-fix: this engine build is older than the option and cannot seed as the mod does "
+                  "(build the engine from source: README.md)", flush=True)
+            return 2
     seed_str = args.seed.upper() if args.seed else seeds.get_string(args.seed_long)
     if not seed_str:
         # Seed 0's string is empty: `start` would get no seed and the game would pick one.
@@ -953,6 +966,8 @@ def main(argv: list[str] | None = None) -> int:
         job["final_act"] = True  # a heart run (agent.run_shadow); left out under --act3-only, as before
     if args.open_portal:
         job["open_portal"] = True  # the JVM opens Secret Portal's gate (agent.run_shadow logs an older jar)
+    if args.rng_fix:
+        job["rng_fix"] = True  # the game runs the RNG Fix mod and the shadow seeds as it does (agent.main)
     if args.policy == "net" and args.take_free_kills:
         job["take_free_kills"] = True  # sts_bridge.take; left out under --no-take-free-kills, the network alone
     if search is not None:
@@ -1024,12 +1039,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.window == "default" else None
     sized = gamedir.prepare(game, files, agent, check_jar=args.check_jar, fps=args.fps, final_act=final_act,
                             mod_jar=mod_jar, window=pinned if args.window == "default" else args.window,
-                            verbose=args.verbose_game_log)
+                            verbose=args.verbose_game_log, rng_fix=args.rng_fix)
 
     env = gamedir.game_env(game)
     env["PYTHONPATH"] = str(root / "python") + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     try:
-        cmd = jvm_command(files, game, port, args.open_portal, autoplay=not args.advise)
+        cmd = jvm_command(files, game, port, args.open_portal, autoplay=not args.advise, rng_fix=args.rng_fix)
         if canon:
             cmd = with_canon_fields(cmd, out / CANON_FIELDS)
     except ValueError as e:
@@ -1042,6 +1057,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"[launch] {out.name}: seed {seed_str} ({seed_long}), A{args.ascension}, mode {args.mode}"
           f"{f', the {character}' if character != 'ironclad' else ''}"
           f"{', full run' if args.stop == 'none' else ''}{', heart run (the final act on)' if final_act else ''}"
+          f"{', the RNG Fix mod on' if args.rng_fix else ''}"
           f"{f', network {Path(model).name}' if args.policy == 'net' else ''}"
           f"{f', HUD on port {hud_port}' if hud_port else ''}"
           f"{f', win probability from {Path(w_model).name} at each map screen' if w_model else ''}"

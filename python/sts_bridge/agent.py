@@ -3070,8 +3070,23 @@ def main() -> int:
     job_path = Path(sys.argv[1])
     job = json.loads(job_path.read_text())
     out = Path(job["out"])
+    rng_fix = None
+    if job.get("rng_fix"):
+        # The game runs the RNG Fix mod: the shadow seeds its streams as the mod does. (An engine built without it has
+        # no such function, and the run stops here rather than at the first comparison. Before `Link` starts its
+        # thread on stdin: the engine's library is loaded here, and a Windows build of it with the GNU toolchain does
+        # not load while another thread waits in a read of a pipe.)
+        import os
+
+        import sts_env._native as native
+
+        os.environ["SELF_STS_RNG_FIX"] = "1"  # the search's worker processes
+        native.set_rng_fix(True)
+        rng_fix = native.rng_fix()
     link = Link(out)
     link.log(f"agent up: {job}")
+    if rng_fix is not None:
+        link.log(f"the RNG Fix mod's seeding: {rng_fix}")
     sys.stdout.write("ready\n")
     sys.stdout.flush()
     try:
