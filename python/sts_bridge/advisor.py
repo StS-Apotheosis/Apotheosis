@@ -22,7 +22,8 @@ nothing.
 **The style file** (``job["advisor_style"]``, by default ``runs/bridge/advisor_style.json`` in the checkout; optional):
 a JSON object overriding `STYLE`'s keys, read again whenever it changes, so the look can be tuned while the game runs:
 ``color`` and ``alt`` (hex RRGGBB: the choice's and the alternatives' marks), ``glow`` and ``alt_glow`` (strength, 0 to
-3), ``pulse`` (seconds), ``labels`` and ``top_label`` (the percent labels, the choice's own), ``min_p`` and
+3), ``pulse`` (seconds), ``labels`` and ``top_label`` (the percent labels, the choice's own), ``prob_labels`` (the
+policy's probability on the marks: off, a mark carries the win rate alone), ``min_p`` and
 ``max_marks`` (which alternatives are marked), ``lines`` (the panel's text lines), the log panel's ``log``,
 ``log_title``, ``log_lines``, ``log_width``, ``log_y`` and ``log_on_screens``, and the deck panel's ``deck``,
 ``deck_scale``, ``deck_min_scale``, ``deck_sort``, ``deck_upgraded``, ``deck_rare``, ``deck_uncommon``, ``deck_title``,
@@ -75,6 +76,10 @@ THOUGHT = 0.3  # seconds of the agent's own choice past which it asks whether th
 KEEPALIVE = 1.0
 STYLE = {"color": "5cff7a", "alt": "5cff7a", "glow": 1.0, "alt_glow": 0.45, "pulse": 1.6, "labels": True,
          "top_label": True, "min_p": 0.10, "max_marks": 4, "lines": True,
+         # The policy's probability on each mark (the green label). Off (the user, 2026-12-05: with many options
+         # marked the two numbers are "quite busy"): a mark is sent without its ``p``, so the mod draws the win rate
+         # alone (any version: a mark without ``p`` has no probability label); the panel's lines keep the percent.
+         "prob_labels": True,
          # The log panel (`sts_bridge.recent`; the mod's LogPanel, version 14): shown at all, its title (none: no title
          # line), the most lines drawn, its width in the text's measures, its top as a fraction of the window's height
          # (none: below the relic row), and whether it also shows over a full screen (the map, a reward, the shop).
@@ -98,7 +103,8 @@ STYLE = {"color": "5cff7a", "alt": "5cff7a", "glow": 1.0, "alt_glow": 0.45, "pul
 MOD_STYLE = ("color", "alt", "glow", "alt_glow", "pulse", "labels", "top_label")
 # What each style key takes (`Advisor._style` keeps the default for anything else: the file is edited by hand while
 # the game runs, and neither a typo nor a null may stop the display, let alone the run).
-_KINDS = {**{k: ("bool", "true or false") for k in ("labels", "top_label", "lines", "log", "log_on_screens", "deck", "win")},
+_KINDS = {**{k: ("bool", "true or false") for k in ("labels", "top_label", "prob_labels", "lines", "log", "log_on_screens",
+                                                    "deck", "win")},
           **{k: ("number", "a number") for k in ("glow", "alt_glow", "pulse", "min_p", "max_marks", "log_lines", "log_width",
                                                  "deck_scale", "deck_min_scale", "deck_rows", "win_worlds")},
           **{k: ("hex", "six hex digits (RRGGBB)") for k in ("color", "alt", "deck_rare", "deck_uncommon", "win_color")},
@@ -608,7 +614,7 @@ class Advisor:
             shown.append((rank, pct(p[a])))
             cmd = command(x)
             if cmd:
-                mark = {"cmd": cmd, "p": round(float(p[a]), 3)}
+                mark = {"cmd": cmd, **({"p": round(float(p[a]), 3)} if self.style["prob_labels"] else {})}
                 tok = x.split()
                 if tok[0] == "play" and int(tok[1]) < len(hand) and hand[int(tok[1])].get("uuid"):
                     mark["uuid"] = hand[int(tok[1])]["uuid"]

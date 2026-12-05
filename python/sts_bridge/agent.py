@@ -101,13 +101,71 @@ def soul_bound(gs: dict) -> set[str]:
     return souls - unplayable
 
 
+# The commands that only ask what the game shows (`Record`).
+POLLS = ("wait", "state")
+
+
+class Record:
+    """``messages.ndjson``: every command sent and every message received, in order (``{"t", "to_game"}``, ``{"t",
+    "from_game"}``), but for **a poll that showed nothing new** (the user, 2026-12-05): a ``wait`` or ``state``
+    command whose reply is the last message recorded, apart from its ``game_state.playtime``, is left out together
+    with that reply. While a human plays the agent polls ten times a second (the advisor's pause loop) and each reply
+    is the whole state, 9 to 20 KB: about 160 MB an hour of a record that says one thing; one such run of 2026-11-18
+    shrinks from 50 MB to 5. Nothing the game showed is lost: a reply that differs in anything but the playtime is
+    recorded with its command, and so is every message that answers another command or comes by itself. The next
+    record written says how many polls were left out before it (``skipped``), and every `BEAT` of them in a row
+    leave a record of their own (``{"t", "skipped"}``: about one a minute, so a run that ends while nothing moves
+    still shows the agent polled to the end). The run's table reads the same from it (`summary.phases` takes nothing
+    from a poll, and a state seen twice tells it nothing new)."""
+
+    BEAT = 600  # polls left out in a row before a record says so by itself
+
+    def __init__(self, path: Path):
+        self.f = open(path, "a", buffering=1)
+        self.poll: dict | None = None  # a poll's record, held until its reply says whether it showed anything new
+        self.last: str | None = None  # the last message recorded, as JSON without its playtime
+        self.skipped = 0
+
+    def _write(self, rec: dict) -> None:
+        if self.skipped:
+            rec, self.skipped = {**rec, "skipped": self.skipped}, 0
+        self.f.write(json.dumps(rec) + "\n")
+
+    def flush(self) -> None:
+        """A poll still held is written (its reply never came, or another command follows it)."""
+        if self.poll is not None:
+            rec, self.poll = self.poll, None
+            self._write(rec)
+
+    def command(self, t: float, command: str) -> None:
+        self.flush()
+        rec = {"t": t, "to_game": command}
+        if command.split()[:1] and command.split()[0] in POLLS:
+            self.poll = rec
+        else:
+            self._write(rec)
+
+    def message(self, t: float, msg) -> None:
+        gs = msg.get("game_state") if isinstance(msg, dict) else None
+        key = json.dumps({**msg, "game_state": {k: v for k, v in gs.items() if k != "playtime"}} if isinstance(gs, dict) else msg)
+        if self.poll is not None and key == self.last:
+            self.poll, self.skipped = None, self.skipped + 1
+            if self.skipped >= self.BEAT:
+                self._write({"t": t})
+            return
+        self.flush()
+        self._write({"t": t, "from_game": msg})
+        self.last = key
+
+
 class Link:
-    """CommunicationMod's stdin/stdout, every message logged to ``messages.ndjson``. A thread reads stdin into a queue:
+    """CommunicationMod's stdin/stdout, logged to ``messages.ndjson`` (`Record`: every command and message but a poll
+    that showed nothing new). A thread reads stdin into a queue:
     `recv` takes the oldest message as before, and `drain` the newest of those already there (the advisor's pause
     loop: CommunicationMod also reports a state the human's click settles into, beside the answers to commands)."""
 
     def __init__(self, out: Path):
-        self.messages = open(out / "messages.ndjson", "a", buffering=1)
+        self.messages = Record(out / "messages.ndjson")
         self.log_file = open(out / "agent.log", "a", buffering=1)
         self.t0 = time.monotonic()
         self.t_recv: float | None = None  # the wall clock when the last message arrived (`SoulRace`)
@@ -128,7 +186,7 @@ class Link:
         self.log_file.write(f"[{time.monotonic() - self.t0:8.2f}] {msg}\n")
 
     def send(self, command: str) -> None:
-        self.messages.write(json.dumps({"t": round(time.monotonic() - self.t0, 3), "to_game": command}) + "\n")
+        self.messages.command(round(time.monotonic() - self.t0, 3), command)
         sys.stdout.write(command + "\n")
         sys.stdout.flush()
 
@@ -136,16 +194,18 @@ class Link:
         t, line = item
         if not line:
             self.inbox.put(item)  # the game closed stdin: every later `recv` says so too
+            self.messages.flush()
             return None
         self.t_recv = t
-        self.messages.write(json.dumps({"t": round(t - self.t0, 3), "from_game": json.loads(line)}) + "\n")
-        return json.loads(line)
+        msg = json.loads(line)
+        self.messages.message(round(t - self.t0, 3), msg)
+        return msg
 
     def recv(self) -> dict | None:
         return self._take(self.inbox.get())
 
     def drain(self, msg: dict | None = None) -> dict | None:
-        """The newest message already received, or ``msg`` when none waits (each one read is logged)."""
+        """The newest message already received, or ``msg`` when none waits (each one read goes to the record)."""
         while True:
             try:
                 item = self.inbox.get_nowait()
@@ -2627,6 +2687,7 @@ def main() -> int:
         link.log(traceback.format_exc())
         result = {"ok": False, "why": "agent exception", "trace": traceback.format_exc()}
     link.log(f"result: {result}")
+    link.messages.flush()
     tmp = out / "result.json.tmp"
     tmp.write_text(json.dumps(result, indent=2) + "\n")
     tmp.rename(out / "result.json")

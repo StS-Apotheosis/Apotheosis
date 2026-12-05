@@ -103,8 +103,8 @@ real run at its end) is off unless ``--predict`` (the user, 2026-11-19; until th
 Outputs go to
 ``runs/bridge/<name>_<unix seconds>/``: ``job.json``, ``result.json``, the agent's ``agent.log`` (also
 printed as it grows, ``[agent]``: Secret Portal's hold on the map, Calling Bell's tip, resyncs) and
-``messages.ndjson`` (every message exchanged), ``game.log`` (the game's and ModTheSpire's
-output), ``hud.ndjson`` (each panel sent and each win estimate), ``w.ndjson`` (the win-probability series) and ``summary.txt`` (``sts_bridge.summary``'s table of the run, also printed when the game
+``messages.ndjson`` (every command and message, but a poll that showed nothing new: `agent.Record`), ``game.log`` (the
+game's and ModTheSpire's output), ``hud.ndjson`` (each panel sent and each win estimate), ``w.ndjson`` (the win-probability series) and ``summary.txt`` (``sts_bridge.summary``'s table of the run, also printed when the game
 has closed; ``--no-summary`` skips it). Exit 0 when the agent's result says ok, 1 otherwise, 2 on
 a timeout or a launch failure.
 """
@@ -705,6 +705,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--timeout", type=float, default=None,
                     help=f"seconds before the game is closed (default {TIMEOUT['run']:.0f}, {TIMEOUT['act']:.0f} with --act1)")
     ap.add_argument("--keep-open", action="store_true", help="leave the game running after the result")
+    ap.add_argument("--verbose-game-log", action="store_true",
+                    help="CommunicationMod logs every message it sends and receives into game.log (its 'verbose' option; "
+                         "off by default since 2026-12-05). For a short diagnosis only: the mod loader keeps the whole "
+                         "log in the game's memory, and about 168 MB of it exhausts the game's 1 GB. A run you play "
+                         "yourself (--advise, P) gets there in under half an hour, then the game freezes or dies. "
+                         "messages.ndjson in the run's folder holds every message without it")
     ap.add_argument("--no-check-jar", dest="check_jar", action="store_false",
                     help="play on any game jar (desktop-1.0.jar). Without it a build other than the one the engine was "
                          "checked against (V2.2, data/profile/jar.sha256) plays with a note when it is V2.2 or newer, and "
@@ -947,7 +953,8 @@ def main(argv: list[str] | None = None) -> int:
     pinned = tuple(int(x) for x in json.loads((root / "data/profile/profile.json").read_text())["display_config"][:2]) \
         if args.window == "default" else None
     sized = gamedir.prepare(game, files, agent, check_jar=args.check_jar, fps=args.fps, final_act=final_act,
-                            mod_jar=mod_jar, window=pinned if args.window == "default" else args.window)
+                            mod_jar=mod_jar, window=pinned if args.window == "default" else args.window,
+                            verbose=args.verbose_game_log)
 
     env = gamedir.game_env(game)
     env["PYTHONPATH"] = str(root / "python") + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")

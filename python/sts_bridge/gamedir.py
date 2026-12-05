@@ -374,7 +374,7 @@ def window_size(game: Path, asked: tuple[int, int] | None, pinned: tuple[int, in
 
 def prepare(game: Path, files: GameFiles, agent_command: str, *, check_jar: bool = True, fps: int | None = None,
             final_act: bool = False, mod_jar: Path | None = None,
-            window: tuple[int, int] | None = None) -> tuple[tuple[int, int], str]:
+            window: tuple[int, int] | None = None, verbose: bool = False) -> tuple[tuple[int, int], str]:
     """Materializes ``game`` (creating it, or reusing one marked by ``MARKER``) for one launch with ``files``
     (`game_files`: the game's jar and Java stay where they are; the three mods' jars are copied in, `copy_mods`).
     ``fps`` overrides the profile's frame cap (and turns vsync off): at 10 fps the game's frame
@@ -384,7 +384,17 @@ def prepare(game: Path, files: GameFiles, agent_command: str, *, check_jar: bool
     installed ``SelfStsBridge.jar`` (a development build: `launch`'s SELFSTS_MOD_JAR). ``window``: the game window's
     size (`window_size`: asked for here, else the one this directory holds, else the pinned profile's 1280 x 720);
     the rest of the display config (the frame cap, windowed, vsync) is the profile's at every launch. Returns the
-    window's size and where it came from."""
+    window's size and where it came from.
+
+    ``verbose`` (CommunicationMod's own option; off since 2026-12-05, ``launch --verbose-game-log`` on): the mod logs
+    every message it sends and receives, the whole game state each time. **It must stay off for a run a human plays.**
+    ModTheSpire started with ``--mods`` presses its own Play button, which redirects the game's output into a text
+    area that is never trimmed (``ModSelectWindow``, ``MessageConsole``: its line limit is commented out), so every
+    log line stays in the game's memory. That buffer doubles as it fills, and at 10 x 2^24 characters (about 168
+    MB of log) the next doubling needs 671 MB beside the 336 MB it holds: more than ``-Xmx1G``. While a human plays
+    the agent polls ten times a second and each reply is a state of about 9 KB, so the log reached that in 26 to 29
+    minutes and the game froze or died of OutOfMemoryError (a streamer's four runs, each at 168-169 MB of
+    ``game.log``; notes/communication-mod-notes.md). ``messages.ndjson`` holds every message anyway."""
     root = repo_root()
     profile_dir = root / "data/profile"
     jar = files.game_jar
@@ -443,7 +453,7 @@ def prepare(game: Path, files: GameFiles, agent_command: str, *, check_jar: bool
             [
                 f"command={properties_escape(agent_command)}",
                 "runAtGameStart=true",
-                "verbose=true",
+                f"verbose={'true' if verbose else 'false'}",
                 # Seconds the game waits for the agent's "ready" (the agent loads the engine first).
                 "maxInitializationTimeout=60",
                 "",
