@@ -388,6 +388,7 @@ const STS_KEYS: &[&str] = &[
     "discard_only_for_waiting_potion",
     "run_ends_at_kill",
     "secret_portal_decline",
+    "secret_portal_by_value",
     "deck_extra",
     "relics_extra",
     "potions",
@@ -667,6 +668,11 @@ fn parse_config(cfg: Option<&Bound<'_, PyDict>>) -> PyResult<(EnvConfig, GameCon
             // clicks leave at the Secret Portal's first page. `StsConfig::secret_portal_decline`.
             if let Some(v) = get(&t, "secret_portal_decline")? {
                 sts.secret_portal_decline = v;
+            }
+            // The Secret Portal by value (off by default; read only with the rule on): the first
+            // page is left to the caller. `StsConfig::secret_portal_by_value`.
+            if let Some(v) = get(&t, "secret_portal_by_value")? {
+                sts.secret_portal_by_value = v;
             }
             if let Some(v) = get::<Vec<String>>(&t, "encounters")? {
                 sts.encounters = v
