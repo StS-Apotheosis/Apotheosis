@@ -578,6 +578,43 @@ impl PyEnvEpisode {
         })
     }
 
+    /// The cards each Match and Keep category can hold on this run, `{kind: [java_id, ...]}`
+    /// (`sts_env::sts::match_game::pools`): the cards a `set_match_values` table must price. The
+    /// pools are public (the run's class, ascension and card pools), never the board's deal.
+    fn match_game_pools<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let d = PyDict::new(py);
+        for (kind, pool) in self.slot.game.match_game_pools() {
+            let ids: Vec<&str> = pool.iter().map(|c| c.java_id()).collect();
+            d.set_item(format!("{kind:?}"), ids)?;
+        }
+        Ok(d)
+    }
+
+    /// Whether the room's event is Match and Keep (public once the room is entered): where
+    /// `set_match_values` must run before the board's first flip.
+    #[getter]
+    fn in_match_and_keep(&self) -> bool {
+        self.slot.game.in_match_and_keep()
+    }
+
+    /// Sets the Match and Keep value table for the current floor, `{java_id: value}` (the value
+    /// of the card as obtained; `StsConfig::match_game_solver` refuses without it). `ValueError`
+    /// for an unknown id or a non-finite value; `RuntimeError` after the episode's end.
+    fn set_match_values(&mut self, values: std::collections::HashMap<String, f64>) -> PyResult<()> {
+        self.live()?;
+        let mut cards = std::collections::HashMap::with_capacity(values.len());
+        for (j, v) in values {
+            let id = CardId::from_java_id(&j)
+                .ok_or_else(|| PyValueError::new_err(format!("no card with the Java id {j:?}")))?;
+            if !v.is_finite() {
+                return Err(PyValueError::new_err(format!("{j:?} is valued {v}")));
+            }
+            cards.insert(id, v);
+        }
+        self.slot.game.set_match_values(cards);
+        Ok(())
+    }
+
     /// Removes the master deck's card at `index` (`masterDeck.removeCard`: Parasite's max HP, the
     /// relics' `onMasterDeckChange`, a bottled card kept by its relic), then re-reads the decision;
     /// returns the removed card's id. Any card (the caller picks among `deck()`'s; Necronomicurse's

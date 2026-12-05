@@ -285,6 +285,24 @@ impl Kind {
         }
     }
 
+    /// The cards a category of this kind can hold on `g`'s board, before the relics'
+    /// `onPreviewObtainCard` (`initializeCards`, :52-89; the draws of [`initialize_cards`]).
+    pub fn pool(self, g: &Game) -> Vec<CardId> {
+        let of = |p| abstract_dungeon::card_pool(g, p).collect();
+        match self {
+            Kind::Rare => of(abstract_dungeon::CardPool::Rare),
+            Kind::Uncommon => of(abstract_dungeon::CardPool::Uncommon),
+            Kind::Common => of(abstract_dungeon::CardPool::Common),
+            Kind::Colorless => {
+                abstract_dungeon::card_pool(g, abstract_dungeon::CardPool::Colorless)
+                    .filter(|id| id.def().rarity == CardRarity::Uncommon)
+                    .collect()
+            }
+            Kind::Curse => card_library::curses().collect(),
+            Kind::Bash => vec![g.player.class.def().start_card_for_event],
+        }
+    }
+
     /// How many categories of this kind the constructor draws at `ascension`.
     pub fn categories(self, ascension: i32) -> u32 {
         match self {

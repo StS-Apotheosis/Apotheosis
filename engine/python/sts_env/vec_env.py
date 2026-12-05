@@ -199,8 +199,11 @@ on a mismatch, a checkpoint from before the default, whose configs leave the key
 recorded before 2026-10-31 that leaves the key out played the agent's picks: it replays under ``false`` alone.
 ``match_game_solver`` (**false** by default; read only with ``match_game_auto`` on): the same auto-steps pick by an exact
 expectimax over the public belief of the board (the face-down mask, the cards seen face up, the matched pairs, the attempts
-left, the ascension; never a hidden card's identity) instead of the lowest position: hidden cards first, known good pairs
-matched, a known curse pair never completed while another card is legal (`sts::match_game`). The agent still never sees
+left, the ascension, the run's pools; never a hidden card's identity) instead of the lowest position, a kept set worth
+the sum of its cards' values. The values are the caller's: ``EnvEpisode.set_match_values({java_id: value})`` once per
+event, pricing every card of ``EnvEpisode.match_game_pools()`` (the bridge's ``sts_bridge.match_values``: the W delta of
+the card obtained at the last map screen); a hidden card takes its pool's mean. It REFUSES (an engine error) at a board
+without a table for its floor or with a card the table does not price (`sts::match_game`). The agent still never sees
 MATCH_GAME; off, the env is unchanged.
 ``discard_only_for_waiting_potion`` (**true** since 2026-11-02, the day it was built, the env's default, "one set of
 defaults"; ``false`` is the env of before: a held potion's DISCARD_POTION legal at every decision; the user's rule of

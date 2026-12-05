@@ -160,9 +160,12 @@
 //!   compose without a special case. The potion verbs (legal at MATCH_GAME as at every decision)
 //!   wait for the next decision, as at a single-legal step.
 //!   With [`StsConfig::match_game_solver`] (off by default) the same auto-steps pick by an
-//!   exact expectimax over the public belief of the board instead ([`match_game`]: hidden cards
-//!   first, known good pairs matched, known curse pairs never completed when another card is
-//!   legal); the agent still never sees MATCH_GAME, and the env is unchanged with it off.
+//!   exact expectimax over the public belief of the board instead ([`match_game`]), valuing a
+//!   kept set as the sum of its cards' values from a table the caller sets per event
+//!   ([`StsGame::set_match_values`]: one value per card of the run's category pools, the win-net
+//!   delta of the card as obtained; a hidden card takes its pool's mean). It refuses loud without
+//!   a table for the floor or with a card the table does not price; the agent still never sees
+//!   MATCH_GAME, and the env is unchanged with it off.
 //! - **Discards only for a waiting potion** ([`StsConfig::discard_only_for_waiting_potion`], the
 //!   user's rule of 2026-10-29; **on by default** since 2026-11-02, the day it was built (a bug
 //!   fix), `false` keeps a held potion's discard legal at every decision as before; no schema
@@ -441,9 +444,10 @@ pub struct StsConfig {
     /// Match and Keep's picks by an expectimax over the public belief of the board instead of the
     /// lowest-position rule (module docs "Match and Keep by rule"; [`match_game::Board::pick`]):
     /// **default `false`**, read only with [`StsConfig::match_game_auto`] on, so the agent still
-    /// never sees a MATCH_GAME decision. Like the rule, it reads public facts alone (the face-down
-    /// mask, the cards seen face up, the matched pairs, the attempts left, the ascension), never a
-    /// hidden card's identity. Written into the config's `Debug` text only when on, so the bytes of
+    /// never sees a MATCH_GAME decision. It REQUIRES the floor's value table
+    /// ([`StsGame::set_match_values`]) and panics without it. Like the rule, it reads public facts
+    /// alone (the face-down mask, the cards seen face up, the matched pairs, the attempts left,
+    /// the ascension, the run's pools), never a hidden card's identity. Written into the config's `Debug` text only when on, so the bytes of
     /// every config without it are unchanged. Inert in combat episodes (no event).
     pub match_game_solver: bool,
     /// Discards only for a waiting potion (a mask convention like the reopens, DESIGN §6; the
@@ -2197,6 +2201,9 @@ pub struct StsGame {
     fk: Option<Box<free_kill::Detector>>,
     fk_words: FreeKillWords,
     fk_fresh: bool,
+    /// The Match and Keep value table ([`StsGame::set_match_values`]; read by
+    /// [`StsConfig::match_game_solver`]): copied with the episode, cleared at `reset`.
+    match_values: Option<match_game::MatchValues>,
 }
 
 /// `scalars` 53-56 (schema 1.17): the free-kill set as packed PLAY-slot bits and the flags word
@@ -2289,6 +2296,26 @@ impl StsGame {
         self.legal_fresh = false;
         self.fk_fresh = false;
         &mut self.g
+    }
+
+    /// Sets the Match and Keep value table for the current floor
+    /// ([`StsConfig::match_game_solver`]; module docs of [`match_game`]).
+    pub fn set_match_values(&mut self, cards: std::collections::HashMap<CardId, f64>) {
+        self.match_values = Some(match_game::MatchValues {
+            floor: self.g.floor_num,
+            cards,
+        });
+    }
+
+    /// The cards each Match and Keep category can hold on the current run
+    /// ([`match_game::pools`]): what a value table must price.
+    pub fn match_game_pools(&self) -> Vec<(match_game::Kind, Vec<CardId>)> {
+        match_game::pools(&self.g)
+    }
+
+    /// Whether the room's event is Match and Keep ([`match_game::in_event`]).
+    pub fn in_match_and_keep(&self) -> bool {
+        match_game::in_event(&self.g)
     }
 
     /// The `hand_dmg` guard (its check count).
@@ -3411,6 +3438,7 @@ impl EnvGame for StsGame {
             fk: cfg.free_kill.then(|| Box::new(free_kill::Detector::new())),
             fk_words: FreeKillWords::default(),
             fk_fresh: false,
+            match_values: None,
         }
     }
 
@@ -3418,6 +3446,7 @@ impl EnvGame for StsGame {
         let mut lap = Lap::start();
         // The bags' cache names its lists' contents within an episode only (schema 1.19).
         self.enc.clear_bags();
+        self.match_values = None;
         self.scenario = Self::fill_spec(
             &self.cfg,
             &self.sampler,
@@ -3530,6 +3559,7 @@ impl EnvGame for StsGame {
         self.exam_hp = src.exam_hp;
         self.exam_max_hp = src.exam_max_hp;
         self.forfeit_keys = src.forfeit_keys;
+        self.match_values.clone_from(&src.match_values);
         // The bags' cache is the episode's (schema 1.19): a leaf starts from its root's bags.
         self.enc.copy_bags_from(&src.enc);
     }
@@ -3772,9 +3802,14 @@ impl EnvGame for StsGame {
             Phase::At(DecisionKind::MatchGame) if self.cfg.match_game_auto => {
                 self.refresh_legal();
                 let pick = if self.cfg.match_game_solver {
-                    match_game::solver_pick(&self.g)
-                        .filter(|&i| self.option_enabled.get(i).is_some_and(|&e| e))
-                        .or_else(|| match_game_pick(&self.option_enabled))
+                    let pick = match_game::solver_pick(&self.g, self.match_values.as_ref());
+                    if let Some(i) = pick {
+                        assert!(
+                            self.option_enabled.get(i).is_some_and(|&e| e),
+                            "match_game_solver picked position {i}, not a legal flip"
+                        );
+                    }
+                    pick
                 } else {
                     match_game_pick(&self.option_enabled)
                 };
