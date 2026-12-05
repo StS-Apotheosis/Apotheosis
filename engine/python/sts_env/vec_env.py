@@ -197,6 +197,11 @@ identity. The event's one-button pages (INTRO, RULE_EXPLANATION, COMPLETE) are E
 rows under ``afterstate_nodes``). A rule of play (the bridge plays by the checkpoint's; `eval.warn_auto_claim_potions` warns
 on a mismatch, a checkpoint from before the default, whose configs leave the key out, included). A trace set or a config
 recorded before 2026-10-31 that leaves the key out played the agent's picks: it replays under ``false`` alone.
+``match_game_solver`` (**false** by default; read only with ``match_game_auto`` on): the same auto-steps pick by an exact
+expectimax over the public belief of the board (the face-down mask, the cards seen face up, the matched pairs, the attempts
+left, the ascension; never a hidden card's identity) instead of the lowest position: hidden cards first, known good pairs
+matched, a known curse pair never completed while another card is legal (`sts::match_game`). The agent still never sees
+MATCH_GAME; off, the env is unchanged.
 ``discard_only_for_waiting_potion`` (**true** since 2026-11-02, the day it was built, the env's default, "one set of
 defaults"; ``false`` is the env of before: a held potion's DISCARD_POTION legal at every decision; the user's rule of
 2026-10-29; no schema change; `sts::mod`'s docs "Discards only for a waiting potion"; a trace set or a config recorded before

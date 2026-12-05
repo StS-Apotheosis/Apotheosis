@@ -159,6 +159,10 @@
 //!   room shows; COMPLETE the outcome's, the deck after the matches), so the two conventions
 //!   compose without a special case. The potion verbs (legal at MATCH_GAME as at every decision)
 //!   wait for the next decision, as at a single-legal step.
+//!   With [`StsConfig::match_game_solver`] (off by default) the same auto-steps pick by an
+//!   exact expectimax over the public belief of the board instead ([`match_game`]: hidden cards
+//!   first, known good pairs matched, known curse pairs never completed when another card is
+//!   legal); the agent still never sees MATCH_GAME, and the env is unchanged with it off.
 //! - **Discards only for a waiting potion** ([`StsConfig::discard_only_for_waiting_potion`], the
 //!   user's rule of 2026-10-29; **on by default** since 2026-11-02, the day it was built (a bug
 //!   fix), `false` keeps a held potion's discard legal at every decision as before; no schema
@@ -258,6 +262,7 @@ pub mod export;
 pub mod forfeit;
 pub mod guard;
 pub mod mask;
+pub mod match_game;
 pub mod meta;
 pub mod paths;
 pub mod refresh;
@@ -433,6 +438,14 @@ pub struct StsConfig {
     /// the episode's log like the gold claim (the export replays them, the oracle driver and the
     /// bridge send them). Inert in combat episodes (no event).
     pub match_game_auto: bool,
+    /// Match and Keep's picks by an expectimax over the public belief of the board instead of the
+    /// lowest-position rule (module docs "Match and Keep by rule"; [`match_game::Board::pick`]):
+    /// **default `false`**, read only with [`StsConfig::match_game_auto`] on, so the agent still
+    /// never sees a MATCH_GAME decision. Like the rule, it reads public facts alone (the face-down
+    /// mask, the cards seen face up, the matched pairs, the attempts left, the ascension), never a
+    /// hidden card's identity. Written into the config's `Debug` text only when on, so the bytes of
+    /// every config without it are unchanged. Inert in combat episodes (no event).
+    pub match_game_solver: bool,
     /// Discards only for a waiting potion (a mask convention like the reopens, DESIGN §6; the
     /// user's rule of 2026-10-29, notes/research.ideas.md "DISCARD_POTION legal only where a
     /// discard can pay"; module docs of that name; **default `true`** since 2026-11-02, the day
@@ -573,6 +586,7 @@ impl Default for StsConfig {
             deck_select_no_potions: true,
             afterstate_nodes: true,
             match_game_auto: true,
+            match_game_solver: false,
             discard_only_for_waiting_potion: true,
             run_ends_at_kill: true,
             secret_portal_decline: true,
@@ -613,6 +627,7 @@ impl fmt::Debug for StsConfig {
             deck_select_no_potions,
             afterstate_nodes,
             match_game_auto,
+            match_game_solver,
             discard_only_for_waiting_potion,
             run_ends_at_kill,
             secret_portal_decline,
@@ -659,8 +674,11 @@ impl fmt::Debug for StsConfig {
             .field("ascension", ascension)
             .field("scenarios", scenarios)
             .field("exam", exam)
-            .field("final_act", final_act)
-            .finish()
+            .field("final_act", final_act);
+        if *match_game_solver {
+            d.field("match_game_solver", match_game_solver);
+        }
+        d.finish()
     }
 }
 
@@ -3735,7 +3753,8 @@ impl EnvGame for StsGame {
     ///   reopen convention masks, [`reopen`]: its Proceed is then the one action);
     /// - with [`StsConfig::match_game_auto`] (on by default), at MATCH_GAME the face-down card
     ///   of the lowest board position ([`match_game_pick`]: the rule of module docs "Match and
-    ///   Keep by rule");
+    ///   Keep by rule"), or with [`StsConfig::match_game_solver`] the solver's pick
+    ///   ([`match_game::solver_pick`]);
     /// - with [`StsConfig::secret_portal_decline`] (on by default), at the Secret Portal's first
     ///   page the leave button ([`SECRET_PORTAL_LEAVE`]: the rule of module docs "The Secret
     ///   Portal by rule"; [`StsGame::at_secret_portal_choice`]).
@@ -3752,7 +3771,14 @@ impl EnvGame for StsGame {
             }
             Phase::At(DecisionKind::MatchGame) if self.cfg.match_game_auto => {
                 self.refresh_legal();
-                match_game_pick(&self.option_enabled).map(|i| Action::ChooseOption { row: i as u8 })
+                let pick = if self.cfg.match_game_solver {
+                    match_game::solver_pick(&self.g)
+                        .filter(|&i| self.option_enabled.get(i).is_some_and(|&e| e))
+                        .or_else(|| match_game_pick(&self.option_enabled))
+                } else {
+                    match_game_pick(&self.option_enabled)
+                };
+                pick.map(|i| Action::ChooseOption { row: i as u8 })
             }
             Phase::At(DecisionKind::CombatReward) => {
                 self.refresh_legal();
