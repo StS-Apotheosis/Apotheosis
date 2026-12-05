@@ -29,6 +29,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from .recover import decision_index
+
 from .estimate import TURN, recoverable
 from .net import TIE
 
@@ -121,19 +123,19 @@ class Taker:
         if took is None:
             return a
         _, floor, turn = _at(sh)
-        self.taken.append({"decision": len(sh.actions), "floor": floor, "turn": turn, "chosen": a, "took": took,
+        self.taken.append({"decision": decision_index(sh), "floor": floor, "turn": turn, "chosen": a, "took": took,
                            "ended": None})
         return took
 
     def last(self, sh) -> dict | None:
         """The take at the shadow's current decision, if `__call__` just made one."""
         t = self.taken[-1] if self.taken else None
-        return t if t is not None and t["decision"] == len(sh.actions) and t["ended"] is None else None
+        return t if t is not None and t["decision"] == decision_index(sh) and t["ended"] is None else None
 
     def _settle(self, sh) -> None:
         """Checks the last take once the env moved past it: its kill must have ended the fight."""
         t = self.taken[-1] if self.taken else None
-        if t is None or t["ended"] is not None or len(sh.actions) <= t["decision"]:
+        if t is None or t["ended"] is not None or decision_index(sh) <= t["decision"]:
             return
         if sh.done:
             t["ended"] = True  # the run's end (the Heart's death, or the env's own end)

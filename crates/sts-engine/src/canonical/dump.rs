@@ -86,6 +86,26 @@ impl OrphanRegistry {
         Self::default()
     }
 
+    /// The registry of a game loaded from a state ([`crate::canonical::load`]): the state's
+    /// orphans, in its order, are the members the loaded game's next dump finds orphaned again
+    /// (the cards in its piles join at that dump, as at any). The order of the members that were
+    /// in a pile when the state was written is not in the state: a card orphaned later in the
+    /// same combat can take another place among the orphans than in the game that wrote it.
+    pub fn seeded(g: &Game, orphans: &[CardRef]) -> Self {
+        let mut r = OrphanRegistry {
+            epoch: Some(g.mons.combat_epoch),
+            members: orphans.to_vec(),
+            is_member: vec![false; g.cards.len()],
+            arena_base: g.cards.base,
+        };
+        for &c in orphans {
+            if let Some(i) = arena_slot(g, c) {
+                r.is_member[i] = true;
+            }
+        }
+        r
+    }
+
     /// A dump point without the dump: updates the registry exactly as [`dump`] does. A caller
     /// that dumps only some decisions and calls this at the others (the determinism set) gets
     /// the states at the dumped ones that a caller dumping every decision gets.

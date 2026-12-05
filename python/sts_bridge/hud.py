@@ -51,6 +51,7 @@ from pathlib import Path
 import numpy as np
 
 from .estimate import COPIES, FIGHT, GOALS, RUN, RUNIC_DOME, TURN, Client, det_seeds, goal_of, recoverable, snapshot
+from .recover import decision_index
 from .take import detect, free_kill, passed_up  # noqa: F401 - also this module's names (tests, tools)
 
 FLOOR, DECISION_KIND = 3, 0
@@ -447,7 +448,7 @@ class Hud:
             if names:
                 self._log({"t": round(now, 3), "free_kill": names, "played": label(action), "passed_up": bool(missed),
                            **({"network": label(int(chosen))} if chosen is not None else {}),
-                           "floor": int(sc[FLOOR]), "decision": len(sh.actions)})
+                           "floor": int(sc[FLOOR]), "decision": decision_index(sh)})
         in_combat = int(sc[TURN]) > 0
         if in_combat and not self.in_combat:
             self.combat_index += 1

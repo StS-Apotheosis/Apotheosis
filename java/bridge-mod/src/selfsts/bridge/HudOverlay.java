@@ -214,7 +214,9 @@ public class HudOverlay implements RenderSubscriber {
 
   /**
    * One datagram: its {@code lines} (the HUD's panel) and its {@code w} (the win-probability panel, version 10), each
-   * kept as the latest of its kind when well-formed; false (malformed) when it holds neither well-formed.
+   * kept as the latest of its kind when well-formed; its {@code adv} (the advisor, version 13); its {@code canon} (a
+   * request for the game's canonical state, version 20: {@link #acceptCanon} keeps the latest {@code seq}, which
+   * {@code CanonReply} answers); false (malformed) when it holds none of them well-formed.
    */
   static boolean accept(String json) {
     JsonObject o;
@@ -223,6 +225,7 @@ public class HudOverlay implements RenderSubscriber {
     } catch (Exception e) {
       return false;
     }
+    boolean canon = o.has("canon") && acceptCanon(o.get("canon"));
     List<Line> lines = o.has("lines") ? parse(o) : null;
     WPanel w = o.has("w") ? WPanel.parse(o.get("w")) : null;
     boolean adv = o.has("adv") && Advisor.accept(o.get("adv"));
@@ -235,7 +238,38 @@ public class HudOverlay implements RenderSubscriber {
       latestW = w;
       receivedWAt = now;
     }
-    return lines != null || w != null || adv;
+    return lines != null || w != null || adv || canon;
+  }
+
+  /**
+   * The latest request for the game's canonical state (version 20): a datagram's {@code canon}, {@code {"seq": N}};
+   * the listener writes it, the game thread reads it ({@code CanonReply}); null before the first. A newer request
+   * replaces a pending one.
+   */
+  private static volatile Long canonRequested;
+
+  /** {@link #canonRequested}, or null. */
+  public static Long canonRequested() {
+    return canonRequested;
+  }
+
+  /** A datagram's {@code canon}: well-formed (an object with an integer {@code seq}, then kept) or not. */
+  static boolean acceptCanon(JsonElement e) {
+    try {
+      JsonElement s = e.getAsJsonObject().get("seq");
+      if (s == null || !s.isJsonPrimitive() || !s.getAsJsonPrimitive().isNumber()) {
+        return false;
+      }
+      canonRequested = s.getAsBigDecimal().longValueExact();
+    } catch (Exception ex) {
+      return false;
+    }
+    try {
+      CanonReply.prepare(); // the field list's one parse, off the game thread (returns at once)
+    } catch (Throwable t) {
+      // the game thread starts it at its next state message
+    }
+    return true;
   }
 
   /** The payload's lines, or null when it is not one (any exception: malformed). */

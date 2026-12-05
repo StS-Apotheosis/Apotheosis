@@ -650,6 +650,26 @@ macro_rules! power_classes {
             }
         }
 
+        /// The private fields of a power of class `id` from its canonical `f` object
+        /// ([`JavaFields::load`]; the state reader, `crate::canonical::load`): `None` for a
+        /// class that declares none, as [`Power::base`] leaves it.
+        pub fn load_f(
+            id: PowerId,
+            f: &Value,
+            cx: &crate::canonical::load::LoadCx<'_>,
+        ) -> Result<PowerData, crate::canonical::load::LoadError> {
+            match id {
+                $( PowerId::$id => Ok(
+                    if <<$t as PowerClass>::Fields as JavaFields>::DECLS.is_empty() {
+                        PowerData::None
+                    } else {
+                        PowerData::$id(<<$t as PowerClass>::Fields as JavaFields>::load(f, cx)?)
+                    }
+                ), )*
+                _ => Ok(PowerData::None),
+            }
+        }
+
         /// The card objects a power's private fields hold ([`JavaFields::visit_cards`];
         /// canonical traversal steps 4 and 7).
         pub fn visit_f_cards(d: &PowerData, v: &mut dyn FnMut(crate::cards::CardRef)) {

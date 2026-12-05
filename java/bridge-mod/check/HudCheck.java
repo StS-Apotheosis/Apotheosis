@@ -112,9 +112,18 @@ public class HudCheck {
         + "\"style\":{\"color\":\"5cff7a\",\"labels\":false,\"win\":\"3399ff\"},\"lost\":true,\"log\":{\"rows\":[{\"f\":\"7\",\"room\":["
         + "\"Campfire\",\"good\"],\"lines\":[[[\"Smith\",\"gold\"],[\". Upgraded: Bash -> Bash+\",\"text\"]]],\"new\":true,\"w\":[\"94.8%\",\"+9.8\",\"good\"]}],"
         + "\"max_lines\":5},\"deck\":{\"scale\":0.8,\"sort\":\"type\",\"title\":\"Cards\",\"rows\":5}}}");
+    // Version 20's request: a canon datagram alone keeps its seq (the latest); one without an integer seq is malformed.
+    send(port, "{\"canon\":{\"seq\":\"x\"}}");
+    send(port, "{\"canon\":{\"seq\":41}}");
+    send(port, "{\"canon\":{\"seq\":42}}");
     String got = await(3.0, "lines");
     String gotW = await(3.0, "w");
     String gotA = await(3.0, "adv");
+    long canonEnd = System.nanoTime() + 3_000_000_000L;
+    while (!Long.valueOf(42).equals(selfsts.bridge.HudOverlay.canonRequested()) && System.nanoTime() < canonEnd) {
+      Thread.sleep(20);
+    }
+    boolean canon = Long.valueOf(42).equals(selfsts.bridge.HudOverlay.canonRequested());
     // A row's win that is not text costs that row its win, not the panel its rows.
     boolean badWin = "Last rooms max=9\n3 Shop | x".equals(java.util.Optional.ofNullable(selfsts.bridge.Advisor.logText(
         "{\"rows\":[{\"f\":\"3\",\"room\":[\"Shop\",\"text\"],\"lines\":[[[\"x\",\"text\"]]],\"w\":[[1,2]]}]}")).orElse(""));
@@ -126,9 +135,9 @@ public class HudCheck {
             + " win=3399ffff lost log=1"
             + " deck[scale=0.8..0.76 sort=type upgraded=bold title=Cards rows=5 rare=f1d27c uncommon=9fd4ee intents=playing]").equals(gotA)
         && "Last rooms max=5\n7 Campfire* [94.8% +9.8] | Smith. Upgraded: Bash -> Bash+".equals(Advisor.latestLogText())
-        && HudOverlay.malformedCount() == 4;
-    System.out.println("hud overlay: " + (ok ? "the listener keeps the HUD's, the win-probability and the advisor's payloads, drops 4 malformed; the deck panel's layout holds"
-        : "FAILED: " + got + " / " + gotW + " / " + gotA + " malformed " + HudOverlay.malformedCount()
+        && canon && HudOverlay.malformedCount() == 5;
+    System.out.println("hud overlay: " + (ok ? "the listener keeps the HUD's, the win-probability and the advisor's payloads and the latest canon request, drops 5 malformed; the deck panel's layout holds"
+        : "FAILED: " + got + " / " + gotW + " / " + gotA + " / canon " + selfsts.bridge.HudOverlay.canonRequested() + " malformed " + HudOverlay.malformedCount()
             + (deck == null ? "" : " / the deck panel's layout: " + deck)));
     System.exit(ok ? 0 : 1);
   }

@@ -56,7 +56,7 @@ import threading
 import time
 from pathlib import Path
 
-from .estimate import ACT, TURN, Mirror, recoverable, simple_policy
+from .estimate import ACT, TURN, Mirror, for_worker, recoverable, simple_policy
 
 FLOOR = 3  # scalars' column (frozen: crates/sts-env/src/schema.rs; `estimate`'s ACT and TURN beside it)
 
@@ -376,6 +376,7 @@ class Client:
             env[k] = "1"
         self.err = open(log_path, "ab") if log_path else None
         self.procs, self.outbox = [], {}
+        self.sent: dict = {}  # worker pid -> the snapshot base it has the texts of (`estimate.for_worker`)
         for _ in range(max(1, procs)):
             p = subprocess.Popen([sys.executable, "-m", "sts_bridge.winif"], stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=self.err or subprocess.DEVNULL, env=env, text=True, bufsize=1)
@@ -406,6 +407,8 @@ class Client:
                 except queue.Empty:
                     break
                 m = newer
+            if m is not None and m.get("op") == "job":
+                m = for_worker(m, self.sent, p.pid)  # (after the drop: the job sent carries the base's texts if it must)
             if m is None or not self._write(p, m):
                 return
 
@@ -453,7 +456,9 @@ class Client:
             except ValueError:
                 continue
             if "error" in r and "k" not in r:
-                # The worker could not start the job: its whole share is lost.
+                # The worker could not start the job: its whole share is lost (and its next job carries the base's
+                # texts again: `estimate.for_worker`).
+                self.sent.pop(p.pid, None)
                 with self.lock:
                     pend = self.pending
                     n = pend["shares"].get(p.pid, 0) if pend and pend["id"] == r.get("id") else 0

@@ -66,6 +66,7 @@ from pathlib import Path
 import numpy as np
 
 from .hud import Sender, describe
+from .recover import decision_index
 
 # The bridge mod's version with the advisor (``selfsts.autoplay``, the hotkey, the marks).
 ADVISOR_MOD_VERSION = 13
@@ -479,7 +480,7 @@ class Advisor:
         try:
             rec = self._recommend(sh, gs, kind, cands, command, eng)
         except Exception as e:  # noqa: BLE001 - the display must never stop the run
-            self.log(f"advisor: no recommendation at decision {len(sh.actions)} ({type(e).__name__}: {e})")
+            self.log(f"advisor: no recommendation at decision {decision_index(sh)} ({type(e).__name__}: {e})")
             rec = None
         self.rec = rec
         hand = [c.get("uuid") for c in (gs.get("combat_state") or {}).get("hand") or []]
@@ -622,7 +623,7 @@ class Advisor:
                 mark_actions.append(a)
         # (``mark_actions``: each mark's option, and ``shown``: each option's rank among the policy's choices and its
         # percent as text, for the lines made again when the win rates arrive: `_wins`, `_lines`.)
-        rec = {"decision": len(sh.actions), "kind": kind, "floor": gs.get("floor"), "top": top, "options": options,
+        rec = {"decision": decision_index(sh), "kind": kind, "floor": gs.get("floor"), "top": top, "options": options,
                "marks": marks, "mark_actions": mark_actions, "shown": shown, "free_kill": top != net_top}
         rec["lines"] = self._lines(rec)
         return rec
@@ -640,14 +641,20 @@ class Advisor:
                 "agreed": bool(agreed), "options": rec["options"] if rec else None}) + "\n")
         self.rec = None
 
-    def lost(self, why: str) -> None:
+    def lost(self, why: str, tail: str | None = None) -> None:
         """The agent no longer follows the game: said on the panel, whoever the key says plays (``lost``: the mod shows
         these lines in place of its own mode line, so the key cannot make the panel promise an autoplay that will
-        not come)."""
+        not come). ``tail``: the last line in place of the default (the recovery's: the agent asks the game for its
+        state)."""
         self.auto, self.rec = False, None
         self._send({"auto": False, "lost": True, "marks": [],
                     "lines": [[["Lost track of the game", "bad"]], [[why[:80], "dim"]],
-                              [["The network plays and suggests no more this run", "dim"]]]})
+                              [[tail or "The network plays and suggests no more this run", "dim"]]]})
+
+    def found(self) -> None:
+        """The agent follows the game again (the shadow adopted the game's state: `sts_bridge.recover`): the next payload
+        (`recommend` or `mode`) replaces the panel's ``Lost track`` lines, whatever it says."""
+        self.auto, self.rec = None, None
 
     def summary(self) -> dict:
         return {"human_decisions": self.followed[1], "agreed": self.followed[0]}

@@ -14,7 +14,8 @@ import javassist.CtMethod;
  * their anchors in the pinned one (CommandExecutor.java lines 236 and 303 in 1.2.1), and the inserts
  * compile there; and PortalGatePatch's editor against the game jar: getShrine's read of playtime
  * (the Secret Portal gate) is routed through PortalGatePatch.gate, exactly one edit; and SoulsReport's three
- * reflected fields exist in the game jar with their types. Usage: java
+ * reflected fields exist in the game jar with their types; and version 20's shared classes' (selfsts.canon.Dumpable,
+ * Extras) reflected fields and the effect classes Dumpable names ({@link #canon}). Usage: java
  * AnchorCheck GAME_JAR PATCH_CLASSES COMMUNICATION_MOD_JAR. Exit 1 on any failure.
  */
 public class AnchorCheck {
@@ -108,6 +109,54 @@ public class AnchorCheck {
       System.out.println("deck panel: no AbstractMonster.intentAngle: " + e);
     }
     System.out.println("deck panel: " + (intents ? "AbstractMonster's four intent-drawing methods and intentAngle found" : "FAILED"));
-    System.exit(ok && portal && souls && intents ? 0 : 1);
+    boolean canon = canon(pool, a[0]);
+    System.exit(ok && portal && souls && intents && canon ? 0 : 1);
+  }
+
+  /**
+   * Version 20's shared classes (java/canon/src/selfsts/canon): every game field Dumpable and Extras read by reflection
+   * ({@code reflectedFields()}: the declared class, the field there or in a superclass, its type) and every effect
+   * class Dumpable matches by simple name ({@code Dumpable.effectNames()}: exactly one class of that name in the game
+   * jar, an AbstractGameEffect).
+   */
+  static boolean canon(ClassPool pool, String gameJar) throws Exception {
+    boolean ok = true;
+    int n = 0;
+    for (String[][] table : new String[][][] {selfsts.canon.Dumpable.reflectedFields(), selfsts.canon.Extras.reflectedFields()}) {
+      for (String[] f : table) {
+        n++;
+        try {
+          String type = pool.get(f[0]).getField(f[1]).getType().getName();
+          if (!type.equals(f[2])) {
+            ok = false;
+            System.out.println("canon: " + f[0] + "." + f[1] + " is " + type + ", expected " + f[2]);
+          }
+        } catch (Exception e) {
+          ok = false;
+          System.out.println("canon: no field " + f[0] + "." + f[1] + ": " + e);
+        }
+      }
+    }
+    java.util.Map<String, java.util.List<String>> bySimple = new java.util.HashMap<>();
+    try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(gameJar)) {
+      for (java.util.Enumeration<? extends java.util.zip.ZipEntry> en = z.entries(); en.hasMoreElements(); ) {
+        String e = en.nextElement().getName();
+        if (e.startsWith("com/megacrit/cardcrawl/") && e.endsWith(".class") && !e.contains("$")) {
+          String cls = e.substring(0, e.length() - ".class".length()).replace('/', '.');
+          bySimple.computeIfAbsent(cls.substring(cls.lastIndexOf('.') + 1), k -> new java.util.ArrayList<>()).add(cls);
+        }
+      }
+    }
+    CtClass effect = pool.get("com.megacrit.cardcrawl.vfx.AbstractGameEffect");
+    java.util.List<String> names = selfsts.canon.Dumpable.effectNames();
+    for (String name : names) {
+      java.util.List<String> found = bySimple.getOrDefault(name, java.util.Collections.emptyList());
+      if (found.size() != 1 || !pool.get(found.get(0)).subclassOf(effect)) {
+        ok = false;
+        System.out.println("canon: the effect " + name + " is " + found + " in the game jar (expected one AbstractGameEffect)");
+      }
+    }
+    System.out.println("canon: " + (ok ? n + " reflected fields and " + names.size() + " effect names found" : "FAILED"));
+    return ok;
   }
 }

@@ -771,11 +771,29 @@ def _header(job: dict) -> list[Span]:
     return [("Seed ", ""), (str(job.get("seed")), "bold"), (f", A{job.get('ascension')}{run}, policy {policy}", "")]
 
 
+def _adopted(result: dict) -> list[Span]:
+    """The footer's word on a run whose shadow adopted the game's state (`sts_bridge.recover`): after losing track (a
+    recovered run, never to be read as a clean one), and as scheduled by ``--recover-adopt-every`` (the verification
+    option: the run was in step), counted apart."""
+    adoptions = result.get("adoptions") or []
+    n = result.get("adopted") or len(adoptions)
+    scheduled = sum(1 for a in adoptions if isinstance(a, dict) and a.get("why") == "adopt_every")
+    lost = n - scheduled
+    out: list[Span] = []
+    if lost:
+        out.append((f". Recovered: the shadow adopted the game's state {lost} time{'s' if lost != 1 else ''} after losing "
+                    "track (recover.ndjson)", "yellow"))
+    if scheduled:
+        out.append((f". The shadow adopted the game's state {scheduled} time{'s' if scheduled != 1 else ''} as scheduled "
+                    "(--recover-adopt-every, the run in step)", "cyan"))
+    return out
+
+
 def _footer(result: dict | None, ps: list[Phase]) -> list[Span]:
     if not result:
         return [("No result: the game closed or timed out before the agent finished", "bold red")]
     if not result.get("ok"):
-        return [("Stopped: ", "bold red"), (str(result.get("why")), "red")]
+        return [("Stopped: ", "bold red"), (str(result.get("why")), "red")] + _adopted(result)
     outcome, floor, hp = result.get("outcome"), result.get("floor"), result.get("hp")
     if outcome == "ACT_END":
         boss = next((p for p in reversed(ps)
@@ -800,6 +818,7 @@ def _footer(result: dict | None, ps: list[Phase]) -> list[Span]:
             out.append((f"; the door stays shut (keys: {', '.join(k.title() for k in held) or 'none'})", ""))
     else:
         out = [(f"{outcome} on floor {floor} with {hp} HP", "bold yellow")]
+    out += _adopted(result)
     taken = result.get("free_kills_taken")
     if taken:
         out.append((f". The bridge took {len(taken)} free kill{'s' if len(taken) != 1 else ''} the network passed up",

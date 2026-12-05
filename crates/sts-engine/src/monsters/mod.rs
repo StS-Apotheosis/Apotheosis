@@ -656,6 +656,24 @@ macro_rules! monster_classes {
             }
         }
 
+        /// The private fields of a monster of class `id` from its canonical `f` object
+        /// ([`JavaFields::load`]; the state reader, `crate::canonical::load`).
+        pub fn load_f(
+            id: MonsterId,
+            f: &Value,
+            cx: &crate::canonical::load::LoadCx<'_>,
+        ) -> Result<MonsterAi, crate::canonical::load::LoadError> {
+            match id {
+                $( MonsterId::$id => Ok(MonsterAi::$id(
+                    <<$t as MonsterClass>::Fields as JavaFields>::load(f, cx)?,
+                )), )*
+                #[allow(unreachable_patterns)]
+                _ => Err(crate::canonical::load::LoadError::unsupported(
+                    "a monster class outside the list",
+                )),
+            }
+        }
+
         /// The card objects a monster's private fields hold ([`JavaFields::visit_cards`];
         /// canonical traversal step 7). No monster class in scope declares one.
         pub fn visit_f_cards(ai: &MonsterAi, v: &mut dyn FnMut(crate::cards::CardRef)) {

@@ -71,6 +71,32 @@ EXHAUST_MOD_VERSION = 12
 # ``max_orbs``, ``mantra_gained``, ``channeled``, ``last_card_type``: `compare.mod_fields`); an older one leaves the
 # stance seen only through energy, intents and damage.
 CHARS_MOD_VERSION = 18
+# The bridge mod's version that writes the game's state in the canonical format when asked (`sts_bridge.recover`'s
+# wire: the recovery after losing track, ``launch --recover-check`` and ``--recover-adopt-every``).
+CANON_MOD_VERSION = 20
+# Polls (``wait`` of the advisor's POLL_FRAMES) the agent gives the game's reply at a decision of its own: a state check
+# or adoption under autoplay (``--recover-check``, ``--recover-adopt-every``), the recovery after a divergence under
+# autoplay (``recover: always``). A reply that has not come by then is "no reply".
+PROBE_POLLS = 5
+RECOVER_POLLS = 30
+# The advisor panel's last line while the agent is lost and asks the game for its state (`advisor.Advisor.lost`): the
+# game answers at a moment it can report (a human may stand in an event or a shop for minutes).
+ASKING = "Waiting for the game to report its state, to follow it again"
+
+
+class _Adopted(BaseException):
+    """The shadow adopted the game's state (`sts_bridge.recover`; `_play`'s ``adopt_reply``): `_play`'s loop starts
+    again at the adopted decision, the game's newest message ``msg`` in hand; ``lost`` (why) when the adopted state
+    does not explain that message (the adoption's own mismatch, or the game moved on after it wrote its state), so the
+    agent is still lost there; ``held``: the adoption came out of a loss under the human's hand. A key pressed while
+    the agent was lost hands the run to the network, which plays on after a clean adoption; what stays out of the
+    network's hands is the env's auto chain at the adopted decision (sent by the human's rules), an env's own end there
+    (a cap: `lost_run`) and a still-lost adoption (`lost_run`): nothing on that path closes the game. A BaseException, so
+    that no ``except Exception`` between the raise and the loop takes it for a failure."""
+
+    def __init__(self, msg: dict, lost: str | None = None, held: bool = False):
+        super().__init__(lost)
+        self.msg, self.lost, self.held = msg, lost, held
 
 
 def start_command(character: str, ascension: int, seed: str) -> str:
@@ -162,7 +188,9 @@ class Link:
     """CommunicationMod's stdin/stdout, logged to ``messages.ndjson`` (`Record`: every command and message but a poll
     that showed nothing new). A thread reads stdin into a queue:
     `recv` takes the oldest message as before, and `drain` the newest of those already there (the advisor's pause
-    loop: CommunicationMod also reports a state the human's click settles into, beside the answers to commands)."""
+    loop: CommunicationMod also reports a state the human's click settles into, beside the answers to commands).
+    Every reply of the recovery's wire a message carries (``selfsts.canon``: `sts_bridge.recover`) is kept in
+    ``canons`` (seq -> the reply and its message), whichever loop reads the message, `drain` dropping it or not."""
 
     def __init__(self, out: Path):
         self.messages = Record(out / "messages.ndjson")
@@ -170,6 +198,7 @@ class Link:
         self.t0 = time.monotonic()
         self.t_recv: float | None = None  # the wall clock when the last message arrived (`SoulRace`)
         self.inbox: queue.Queue = queue.Queue()
+        self.canons: dict[int, tuple[dict, dict]] = {}
         threading.Thread(target=self._read, name="link", daemon=True).start()
 
     def _read(self) -> None:
@@ -199,6 +228,11 @@ class Link:
         self.t_recv = t
         msg = json.loads(line)
         self.messages.message(round(t - self.t0, 3), msg)
+        from .recover import canon_of
+
+        canon = canon_of(msg)
+        if canon is not None:
+            self.canons[canon["seq"]] = (canon, msg)
         return msg
 
     def recv(self) -> dict | None:
@@ -471,6 +505,7 @@ def run_shadow(job: dict, link: Link) -> dict:
     uncut fight ends, so a run with such a resync may end elsewhere too."""
     import numpy as np
 
+    from .recover import decision_index
     from .shadow import Shadow, character_of, simulate, with_character
     from .take import Taker
 
@@ -512,8 +547,9 @@ def run_shadow(job: dict, link: Link) -> dict:
         script = list(job.get("actions") or []) if policy == "replay" else []
 
         def choose(sh) -> int:
-            if len(sh.actions) < len(script):
-                return script[len(sh.actions)]
+            d = decision_index(sh)  # (the run's decisions, across an adoption: `shadow.decision_index`)
+            if d < len(script):
+                return script[d]
             return choose_random("biased" if policy == "replay" else policy, sh.mask(), rng)
 
         # The job's class (``launch --character``; absent: the base's, the Ironclad's by default).
@@ -698,12 +734,34 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     env's auto-steps after it sent as ever, so every check and resync below runs on a human's input as on the
     agent's. A state no input explains is waited on (the human may be looking at the map or the deck); one that a
     move outside the env's rules explains, or that stays unexplained, is said on the panel (the agent has lost
-    track: it follows no further, and reports when the run ends in the game)."""
+    track: it follows no further, and reports when the run ends in the game).
+
+    **The recovery** (``job["recover"]``: ``human``, launch's default with the advisor; ``always``, ``launch
+    --recover``; absent or ``off``, ``--no-recover``: the loop as before; the bridge mod's version 20; `sts_bridge.recover`
+    holds the wire and `take`): where the agent has lost track of a run the human holds (the pause loop's lost state,
+    `lost_run`: a click before the bridge's own step, a divergence after a human's input, the env's own end on a cap
+    while the game plays on), and under ``always`` at a divergence under autoplay too (`recover_autoplay`), it asks the
+    game for its state (one request on the overlay's port, ``job["canon_port"]``), keeps polling as before, and takes
+    the reply when it comes (`adopt_reply`): adopted, the game's message must equal the adopted replica (else it stays
+    lost), and the loop starts again at the adopted decision (`_Adopted`): the env's auto chain there is sent as after
+    any step, the panel's lost lines go, the human's moves are followed again, autoplay plays on. A state outside the
+    reader's scope (a screen up, an event's dialog, a shop) is asked again once the game shows another; anything else
+    (a hash or digest that does not match, ``malformed``, the mod's error, an adoption that does not explain the
+    game) is recorded and asked again, at most `recover.MAX_FAILURES` times in a row. ``recover.ndjson`` holds every
+    request and outcome; the result the adoptions (``adopted``, ``adoptions``: `Shadow.adoptions`) and the outcomes'
+    counts (``recover``). Every index of a record stays the run's own across an adoption (`shadow.decision_index`,
+    `shadow.input_index`). **For verifying the mod's state writer** (under autoplay, at every Nth decision, the
+    shadow and the game in step: `probe`): ``job["recover_check"]`` compares the mod's state with the replica's
+    and its side values (``extras``) with the replica's (``recover_check.ndjson``; the result's ``canon_checks``,
+    ``canon_diffs``, ``canon_extras_diffs``, ``canon_no_reply``) and changes no play;
+    ``job["recover_adopt_every"]`` adopts it."""
     from .advisor import (ADVISOR_MOD_VERSION, DECK_MOD_VERSION, HAND_WAITS, LOG_MOD_VERSION, LOST_POLLS, POLL_FRAMES, THOUGHT,
                           WIN_MOD_VERSION, WINIF_MOD_VERSION, autoplay,
                           extra_diffs, hinted, hinted_pair, idle, moves, pct, same_state, two_steps)
+    from . import recover
     from .recent import Recent
     from .compare import card_costs, compare
+    from .recover import decision_index, input_index
     from .translate import Translator, Unsupported
 
     msg = start_run(job, link, sh.character)
@@ -763,8 +821,47 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     recent = Recent() if adv is not None else None
     if recent is not None:
         recent.state(msg)
+    # The recovery (`sts_bridge.recover`; `_play`'s docs): ``recover`` ``human`` (while a human holds the run: launch's
+    # default with the advisor), ``always`` (a divergence under autoplay too), absent or ``off``; the state checks and
+    # adoptions at every Nth decision under autoplay, for verifying the mod's state writer.
+    recovery = job.get("recover") or "off"
+    check_every = int(job.get("recover_check") or 0)
+    adopt_every = int(job.get("recover_adopt_every") or 0)
+    rq = None
+    fields_digest = None
+    if recovery != "off" or check_every or adopt_every:
+        ask = getattr(link, "canon_request", None)  # (the fake game's end of the wire: tests/fake_game.py)
+        if ask is None and job.get("canon_port"):
+            from .hud import Sender
+
+            ask = Sender(job["canon_port"]).send
+        if mod.get("version", 1) < CANON_MOD_VERSION:
+            link.log(f"the bridge mod is version {mod.get('version', 1)}: it cannot write the game's state (version "
+                     f"{CANON_MOD_VERSION}: rebuild it with java/bridge-mod/build.sh): no recovery after losing track, no "
+                     "state checks; the run plays on")
+        elif ask is None:
+            link.log("no overlay port for the requests of the game's state (job canon_port): no recovery, no state checks")
+        else:
+            try:
+                from sts_env._native import canonical_fields_json
+
+                fields_digest = canonical_fields_json()[1]
+            except (ImportError, AttributeError) as e:  # (a native build older than the reader's)
+                link.log(f"the engine's build has no canonical_fields_json ({type(e).__name__}: {e}): no recovery, no "
+                         "state checks; the run plays on")
+            else:
+                rq = recover.Requests(ask, link, out, link.log)
+                link.log(f"recover: {recovery}" + (f", the game's state checked every {check_every} decisions" if check_every else "")
+                         + (f", adopted every {adopt_every} decisions" if adopt_every else ""))
+    if rq is None:
+        recovery, check_every, adopt_every = "off", 0, 0
+
+    reports = [0]  # the divergence records written so far (`report`)
 
     def report(why: str, **extra) -> dict:
+        """The run's report of a divergence (or a loss): returned, and its evidence written, the first as
+        ``divergence.json``, later ones (a run the recovery took on) as ``divergence_2.json``, ``divergence_3.json``, ...;
+        after an adoption a record carries the base's three texts (``base``: `Shadow.base`), so it can be replayed."""
         rep = {
             "ok": False,
             "why": why,
@@ -773,14 +870,20 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
             "seed": job["seed"],
             "ascension": job["ascension"],
             **({"character": sh.character} if sh.character != "ironclad" else {}),
-            "decisions": len(sh.actions),
-            "inputs_applied": sh.replica.step,
+            "decisions": decision_index(sh),
+            "inputs_applied": input_index(sh),
             "engine_kind": sh.replica.kind,
             **({"free_kills_taken": taker.finish(sh)} if taker is not None else {}),
+            **(rq.result(sh, bool(check_every)) if rq is not None else {}),
             **extra,
         }
-        (out / "divergence.json").write_text(json.dumps({
+        reports[0] += 1
+        base = getattr(sh, "base", None)
+        (out / ("divergence.json" if reports[0] == 1 else f"divergence_{reports[0]}.json")).write_text(json.dumps({
             **rep,
+            # (After an adoption: the actions since the base, ``base_at`` decisions into the run, and the base itself.)
+            **({"base_at": sh.offset, "base": {"state": base[0], "extras": base[1], "hints": base[2]}}
+               if base is not None else {}),
             "actions": sh.actions,
             "unmasked": {str(k): list(v) for k, v in sh.unmasked.items()},
             "inputs": sh.inputs,
@@ -795,6 +898,9 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
         return rep
 
     def export_line():
+        if getattr(sh, "base", None) is not None:
+            return ("not available: the shadow adopted the game's state (the recovery: `adoptions`, the record's "
+                    "`base`), so the env's actions since do not start from Neow")
         if sh.unmasked:
             return ("no export line: the run holds a human's moves the env's own actions do not spell "
                     "(`unmasked`: the action's index, whether it was taken unmasked, the input in place of its own)")
@@ -812,6 +918,9 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     # How many inputs the replica had applied when the env took its last action: the input at that
     # index is the action's own (the env stood at its decision), the later ones are auto-applied.
     action_start: int | None = None
+    # The agent's own last action has not reached the game yet (its input not sent, or refused): an adoption then does
+    # not count it among the run's decisions (`Shadow.adopt`'s ``unsent``).
+    unsent_own = False
 
     def cost_owned(eng: dict) -> set[str]:
         """The game's card uuids whose cost another rule owns (`compare.card_costs`' ``skip``): the soul race's window
@@ -912,7 +1021,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                     lambda ep: differs(ep, active or EtherealOrder.shuffled(before, json.loads(ep.state_json()))), link)
                 if replay_failed is None:
                     # The replica and the env are the replayed ones: the trackers see that input's end.
-                    replay_trackers(replay, sh.replica_state(), sh.replica.step, soul, ethereal, hazards, link)
+                    replay_trackers(replay, sh.replica_state(), input_index(sh), soul, ethereal, hazards, link)
                     replay = None  # once
                     continue
             streams = rng_only(diffs, allowed)
@@ -923,7 +1032,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                     if replay is not None and replay_failed is not None:  # the replay's fallback: on the record
                         for r in sh.resyncs[n:]:
                             r["replay_failed"] = replay_failed
-                        link.log(f"discovery replay at input {sh.replica.step}: {replay_failed}: the stream alone resynced")
+                        link.log(f"discovery replay at input {input_index(sh)}: {replay_failed}: the stream alone resynced")
                     continue
             if tail is not None and diffs:
                 tail_failed = tail_cut_resync(sh, tail["pre"], tail["x"], tail["at"], diffs, differs, link)
@@ -982,9 +1091,11 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
         shows the run's end or leaves the run. Until then the agent only polls: the game window is the human's, and
         launch closes it at the result."""
         rep = report(f"the agent lost track while you played: {why}", **{**extra, "class": "advisor"})
-        link.log(f"advisor: lost track at decision {len(sh.actions)}: {why}. The network follows no further; play on, "
-                 "the run is reported when it ends")
-        adv.lost(why)
+        asking = recovery != "off" and not rq.stopped
+        link.log(f"advisor: lost track at decision {decision_index(sh)}: {why}. "
+                 + ("The agent asks the game for its state (the recovery); play on" if asking else
+                    "The network follows no further; play on, the run is reported when it ends"))
+        adv.lost(why, ASKING if asking else None)
         while True:
             link.send("wait 30")
             nxt = link.recv()
@@ -994,10 +1105,228 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
             if "error" in nxt or not nxt.get("in_game", True) or "game_state" not in nxt \
                     or nxt["game_state"].get("screen_type") == "GAME_OVER":
                 return rep
+            recover_poll(nxt, why)  # (the recovery: raises `_Adopted` once the shadow took the game's state)
 
     def fail(why: str, **extra) -> dict:
-        """`report`, or under the human's hand `lost_run`: nothing closes the game on the human."""
-        return lost_run(why, **extra) if in_hand else report(why, **extra)
+        """`report`, or under the human's hand `lost_run`: nothing closes the game on the human. Under autoplay with
+        ``recover`` ``always``: `recover_autoplay` (the report, then the game's state adopted if it can be)."""
+        if in_hand:
+            return lost_run(why, **extra)
+        return recover_autoplay(why, **extra) if recovery == "always" else report(why, **extra)
+
+    # ---- the recovery (`sts_bridge.recover`; `_play`'s docs) ------------------------------------------------------
+    def explained(m: dict) -> list[str]:
+        """What the replica leaves different from the game's message ``m``: the pause loop's comparison (`differs_safely`
+        and `advisor.extra_diffs`)."""
+        return differs_safely(sh.replica, m) or extra_diffs(json.loads(sh.replica.state_json()), m)
+
+    def adopt_reply(canon: dict, carrier: dict, newest: dict | None = None, held: bool = False) -> tuple[str, list[str]]:
+        """`recover.take` of the pending request's reply ``canon`` (``carrier``: the game's message that brought it), its
+        outcome recorded (``recover.ndjson``) and returned: ``adopted`` (the replica then explains ``carrier``),
+        ``repeat`` (adopted, but the very state the last adoption took: the game has not moved since, a failure in a
+        row, `recover.Requests.repeats`), ``mismatch`` (adopted, but the game's message, or the replica's dump, differs
+        from the adopted state: the shadow has changed and the agent is still lost), ``unsupported`` or ``failed``
+        (nothing changed; also a repeat that would be the `recover.MAX_FAILURES`-th failure: no adoption, the asking
+        stops). An adoption starts the trackers that knew the old shadow's game afresh (its hazards, its exhaust pile's
+        order, its souls and piles, Match and Keep's board: the adopted state is the game's own) and notes where the
+        adopted replica's own side values differ from the reply's (``extras_diffs``: a note, not a failure). Returned
+        with the outcome: where the adopted replica leaves ``newest`` (the newest message read) different (the game moved
+        on after it wrote its state; `resume`); under autoplay (not ``held``) that is a failure in a row, not an
+        adoption that moved on (nobody moves the game there)."""
+        nonlocal tracker, ethereal, soul, resets, tr, unsent_own
+        p = rq.pending
+        stay = explained(carrier)[:8]  # what the shadow as it stood left different: why it needed the game's state
+        # (The env's episode over by a rule of its own, a cap or the stall rule, while a human plays on: an adoption makes
+        # it live again, and the record says so.)
+        ended = {"env_ended": True} if sh.done and sh.replica.kind != "TERMINAL" else {}
+        repeat = rq.repeats(canon)
+        if repeat and rq.failures + 1 >= recover.MAX_FAILURES:
+            why = "the game stands at the state the last adoption took: adopting it again would not help"
+            rq.outcome("failed", carrier, why=why, stay=stay, repeat=True, **recover.timings(canon))
+            link.log(f"recover: request {p['seq']} at decision {p['decision']}: {why}")
+            return "failed", []
+        unsent = 1 if unsent_own else 0
+        got = recover.take(sh, canon, fields_digest, p["seq"], unsent=unsent)
+        times = recover.timings(canon)
+        if got.outcome in ("unsupported", "failed"):
+            rq.outcome(got.outcome, carrier, why=got.why, stay=stay, **({"width": got.width} if got.width else {}), **ended,
+                       **times)
+            link.log(f"recover: request {p['seq']} at decision {p['decision']}: {got.outcome}: {got.why}")
+            return got.outcome, []
+        rq.last_hash = canon.get("hash")
+        unsent_own = False
+        sh.adoptions[-1]["why"] = p["why"]  # (lost, autoplay or adopt_every: the summary tells them apart)
+        if unsent and taker is not None and taker.last(sh) is not None:
+            taker.taken.pop()  # (the take at the decision whose action never reached the game: the agent chooses again)
+        tracker, ethereal, soul, tr = HazardTracker(), EtherealOrder(), SoulRace(), Translator()
+        resets = (PileResets("discard"), PileResets("exhaust"))
+        diffs = [got.why] if got.outcome == "mismatch" else explained(carrier)
+        event = "mismatch" if diffs else "adopted"
+        try:  # (a note: the replica's own side values against the reply's, under the checks' tolerances)
+            note, tolerated = recover.extras_diffs(got.extras, json.loads(sh.replica.extras_json()))
+        except Exception as e:  # noqa: BLE001 - a note never fails the adoption
+            note, tolerated = [{"path": "", "a": f"{type(e).__name__}: {e}"}], []
+        floor = sh.replica_state()["run"]["floor"]
+        moved = explained(newest) if event == "adopted" and newest is not None and newest is not carrier else []
+        rq.outcome(event, carrier, repeat=repeat, failure=bool(moved) and not held, approximate=got.approximate, width=got.width, stay=stay,
+                   at=decision_index(sh), inputs=input_index(sh), kind=sh.replica.kind, floor=floor,
+                   **({"diffs": diffs[:8]} if diffs else {}), **ended,
+                   **({"extras_diffs": [{"path": d["path"], "mod": d.get("a"), "shadow": d.get("b")} for d in note[:20]]}
+                      if note else {}), **({"tolerated": tolerated} if tolerated else {}), **times)
+        link.log(f"recover: request {p['seq']}: the shadow adopted the game's state at decision {decision_index(sh)} "
+                 f"({sh.replica.kind}, floor {floor})"
+                 + (" again (the game has not moved since the last adoption)" if repeat else "")
+                 + (" (the env's episode had ended by a rule of its own: live again)" if ended else "")
+                 + (f"; not carried over: {', '.join(got.approximate)}" if got.approximate else "")
+                 + (f"; but it does not explain the game's message: {diffs[:3]}" if diffs else ""))
+        if sh.done and sh.replica.kind != "TERMINAL":
+            # The adopted state ended the env's episode at once: the turn cap, which reads the fight's own turn (an
+            # adoption restarts the env's decision and stall counts), so it holds to the fight's end: asked again once
+            # the game has left the fight.
+            rq.hold_fight(floor)
+            rq.record(seq=p["seq"], event="ended_again", at=decision_index(sh), floor=floor)
+            link.log(f"recover: the adopted state ends the env's episode at once (its turn cap): the agent asks again "
+                     f"once the fight on floor {floor} is over")
+        return ("repeat" if repeat and event == "adopted" else event), moved
+
+    def resume(m: dict, moved: list[str], held: bool = False):
+        """After an adoption: `_play`'s loop starts again (`_Adopted`) with ``m``, the newest message read, in hand; still
+        lost (``lost``) when the adopted replica does not explain ``m`` (``moved``: `adopt_reply`'s; the game moved on
+        after it wrote its state: a click, which the pause loop then explains by a move from the adopted decision, or
+        not)."""
+        if moved:
+            rq.record(event="moved_on", at=decision_index(sh), sig=recover.sig(m), diffs=moved[:8])
+            link.log(f"recover: the game moved on after it wrote its state ({moved[:2]}): the newest message is "
+                     "explained from the adopted decision, or the agent stays lost")
+            raise _Adopted(m, "the game moved on after it wrote its state", held)
+        raise _Adopted(m, None, held)
+
+    def recover_poll(m: dict, why: str) -> None:
+        """The recovery's step at each poll while the agent is lost in a run the human holds (``why``; ``m``: the poll's
+        message, the newest read): the reply to the pending request, once it came, taken (`adopt_reply`); while it has
+        not, the same request sent again every `recover.RESEND_POLLS` polls (waiting is never a failure: the mod stays
+        silent while no moment is dumpable); else a request when one is wanted (none pending; after an ``unsupported``
+        reply only once the game shows another state; none after `recover.MAX_FAILURES` failures in a row). Raises
+        `_Adopted` (``held``: the human's run) once the shadow adopted the game's state, with ``m``: still lost when the
+        adopted state does not explain ``m`` (a mismatch, or a click after the game wrote its state, which the pause
+        loop then explains by a move), so the env's auto chain is sent only against a message the shadow explains."""
+        if rq is None or recovery == "off" or rq.stopped:
+            return
+        got = rq.reply()
+        if got is None:
+            if rq.pending is not None:
+                rq.tick()
+            elif rq.wants(m):
+                rq.ask("lost", decision_index(sh), m, lost=why)
+            return
+        canon, carrier = got
+        outcome, moved = adopt_reply(canon, carrier, m, held=True)
+        if outcome == "mismatch":
+            raise _Adopted(m, "the state adopted does not explain the game's message", held=True)
+        if outcome in ("adopted", "repeat"):
+            resume(m, moved, held=True)
+        if rq.stopped and adv is not None:
+            adv.lost(why)  # (the asking stopped: the panel's last line says the network plays no more)
+
+    def await_reply(polls: int):
+        """The pending request's reply and its message, polling the game (``wait`` of POLL_FRAMES, the newest message
+        taken as the game's last, the request sent again every `recover.RESEND_POLLS`) at most ``polls`` times; None when
+        it did not come or the game left the run."""
+        nonlocal msg
+        for _ in range(polls):
+            got = rq.reply()
+            if got is not None:
+                return got
+            rq.tick()
+            link.send(f"wait {POLL_FRAMES}")
+            nxt = link.recv()
+            if nxt is None:
+                return None
+            nxt = getattr(link, "drain", lambda n: n)(nxt)
+            if "error" in nxt or "game_state" not in nxt:
+                return rq.reply()
+            msg = nxt
+        return rq.reply()
+
+    def recover_autoplay(why: str, **extra) -> dict:
+        """A divergence under autoplay with ``recover`` ``always``: the report (``divergence.json``, later ones numbered,
+        as without it), then the game's state asked for and adopted (`_Adopted`: the run plays on from it); the report
+        is the result when the env's episode is over (a cap or the stall rule ended it: under autoplay that stays a
+        loss, the user's rule), the reply does not come, the state is outside the reader's scope (nobody plays: the game
+        will not move on to another), the adoption does not explain the game, or `recover.MAX_FAILURES` failures came
+        in a row (a repeat among them: the game standing where the last adoption took it, the agent's own step failing
+        there again)."""
+        rep = report(why, **extra)
+        if sh.done:
+            # (The env's episode over, by the run's end or a rule of its own: under autoplay that run stays what it was,
+            # a cap's loss included, whatever the recovery's option: the user's rule.)
+            return give_up(why, rep)
+        link.log(f"recover: {why} at decision {decision_index(sh)} under autoplay: asking the game for its state")
+        while not rq.stopped:
+            rq.ask("autoplay", decision_index(sh), msg, lost=why)
+            got = await_reply(RECOVER_POLLS)
+            if got is None:
+                rq.drop("no_reply")
+                break
+            outcome, moved = adopt_reply(*got, msg)
+            if outcome in ("adopted", "repeat"):
+                resume(msg, moved)
+            if outcome != "failed":
+                break
+        return give_up(why, rep)
+
+    def give_up(why: str, rep: dict) -> dict:
+        """The report ``rep`` as the run's result, unless the human pressed the key during the agent's waits (the newest
+        message says the human plays): then `lost_run`, which polls until the game's end (nothing closes the game on the
+        human)."""
+        return lost_run(why) if adv is not None and not autoplay(msg) else rep
+
+    def probe(d: int, check: bool, adopt: bool) -> dict | None:
+        """``--recover-check`` (``check``) and ``--recover-adopt-every`` (``adopt``) at decision ``d`` under autoplay, the
+        shadow and the game in step: one request, its reply given `PROBE_POLLS` polls ("no reply" after them, not an
+        error). The check compares the mod's state and side values with the replica's own (`recover.check_diffs`:
+        ``draw_x`` rescaled and one float32 step tolerated, orphans apart, an absent key as null, the colorless pool's
+        null) and writes a line of ``recover_check.ndjson``; the adoption takes the state (`adopt_reply`; `_Adopted`
+        once taken). A report (a divergence) when an adopted state does not explain the game; else None."""
+        seq = rq.ask("adopt_every" if adopt else "check", d, msg)
+        got = await_reply(PROBE_POLLS)
+        if got is None:
+            rq.drop("no_reply" if not check else "check_no_reply")
+            if check:
+                rq.check_record(decision=d, seq=seq, replied=False)
+            return None
+        canon, carrier = got
+        if check:
+            found = recover.check_diffs(canon, sh.replica.state_json(), sh.replica.extras_json(), fields_digest)
+            if isinstance(found, str):
+                rq.counts["check_failed"] += 1
+                rq.check_record(decision=d, seq=seq, replied=True, failed=found)
+                link.log(f"recover check at decision {d}: {found}")
+            else:
+                rq.counts["check_compared"] += 1
+                rq.counts["check_differs"] += bool(found["n_diffs"])
+                rq.counts["check_extras_differ"] += bool(found["n_extras_diffs"])
+                rq.counts["check_draw_x_ulps"] += found["draw_x_ulps"]
+                rq.counts["check_previous_action"] += found["previous_action"]
+                rq.counts["check_dead_damage"] += found["dead_damage"]
+                rq.check_record(decision=d, seq=seq, replied=True, kind=sh.replica.kind, **found, **recover.timings(canon))
+                for what, n, first in (("state", found["n_diffs"], found["diffs"]),
+                                       ("side values", found["n_extras_diffs"], found["extras_diffs"])):
+                    if n:
+                        link.log(f"recover check at decision {d} ({sh.replica.kind}): {n} paths of the {what} differ, "
+                                 f"first {first[:3]}")
+        if not adopt:
+            rq.outcome("checked", carrier, **recover.timings(canon))
+            return None
+        outcome, moved = adopt_reply(canon, carrier, msg)
+        if outcome in ("adopted", "repeat"):
+            resume(msg, moved)
+        if outcome == "mismatch":
+            why = "the state adopted (--recover-adopt-every) does not explain the game's message"
+            if adv is not None and not autoplay(msg):
+                return lost_run(why, diffs=explained(carrier))  # (the key pressed during the probe's polls)
+            return fail(why, diffs=explained(carrier))
+        return None
 
     def before_auto(x: str):
         """In a run the human holds, before the bridge sends the env's own next step ``x`` (the gold's claim, a forced
@@ -1035,15 +1364,17 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                 return m
         return None
 
-    def advise():
+    def advise(relost: str | None = None):
         """The human's decision (`_play`'s docs). Returns None when the agent plays this decision (autoplay is on, or
         came back on: ``msg`` is then the game's latest), the human's moves as a list of ``(action, masked, x,
         message, override, note)`` (env action ``action``, taken unmasked when ``masked``, the engine input ``x`` it
         applies, in place of its own under ``override``, the game's message after it, and a line for the log panel
         where the choice was not the network's; two when two clicks came as one report, the first's message then
-        None), or a report (the game left the run)."""
+        None), or a report (the game left the run). ``relost`` (why): the agent starts lost here (an adoption that did
+        not explain the game's message); while lost, each poll is the recovery's (`recover_poll`: `_Adopted` once the
+        shadow took the game's state)."""
         nonlocal msg
-        if autoplay(msg):
+        if autoplay(msg) and relost is None:
             adv.mode(True)
             return None
         kind, eng = sh.replica.kind, sh.replica_state()
@@ -1063,12 +1394,14 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
         # The game's state at this decision: the message in hand when it is the replica's (after a human's last input
         # the settle may have left a later one: a click already made, which the loop below explains), else the first
         # one that is. The recommendation and what a message says of a click (`hinted`) are read against it.
-        gs = msg["game_state"] if not unexplained(sh.replica, msg) else None
+        gs = msg["game_state"] if relost is None and not unexplained(sh.replica, msg) else None
         if gs is not None:
             adv.recommend(sh, msg, kind, cands, command, eng)
+        elif relost is not None:
+            adv.lost(relost, ASKING if recovery != "off" and not rq.stopped else None)
         else:
             adv.mode(False)
-        strange, lost, first, searched = 0, None, None, None
+        strange, lost, first, searched = (LOST_POLLS, relost, msg, None) if relost is not None else (0, None, None, None)
         while True:
             link.send(f"wait {POLL_FRAMES if lost is None else 30}")
             nxt = link.recv()
@@ -1084,7 +1417,9 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                 msg = nxt
                 if lost is not None or gs is None:
                     if lost is not None:
-                        link.log(f"advisor: back in step with the game at decision {len(sh.actions)}")
+                        link.log(f"advisor: back in step with the game at decision {decision_index(sh)}")
+                        if rq is not None:
+                            rq.back_in_step()
                     lost, gs = None, nxt["game_state"]
                     adv.recommend(sh, msg, kind, cands, command, eng)
                 gs = nxt["game_state"]
@@ -1099,7 +1434,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                             continue  # (a click, or the key again: the next poll sorts it out)
                         msg = late or msg
                     adv.mode(True)
-                    link.log(f"advisor: autoplay on at decision {len(sh.actions)} (floor {eng['run']['floor']})")
+                    link.log(f"advisor: autoplay on at decision {decision_index(sh)} (floor {eng['run']['floor']})")
                     return None
                 continue
             if not idle(nxt):
@@ -1135,7 +1470,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                         ends.append(json.loads(ep.state_json()))
                     if not same_state(*ends):
                         with open(out / "advisor_ambiguous.ndjson", "a") as f:
-                            f.write(json.dumps({"decision": len(sh.actions), "kind": kind, "floor": eng["run"]["floor"],
+                            f.write(json.dumps({"decision": decision_index(sh), "kind": kind, "floor": eng["run"]["floor"],
                                                 "moves": [m[2] for m in found], "followed": found[0][2]}) + "\n")
             else:
                 # Two clicks in one report: tried once per state the game shows (its playtime apart).
@@ -1148,6 +1483,8 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                         (a1, x1, m1, o1), (a2, x2, m2, o2) = pair
                         found = [(a1, m1, x1, None, o1), (a2, m2, x2, nxt, o2)]
             if found:
+                if rq is not None:
+                    rq.back_in_step()  # (followed again by a move: a reply on its way dropped, the failures start again)
                 steps_ = found if found[0][3] is None else found[:1]
                 from .hud import describe
 
@@ -1162,19 +1499,25 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                 for n, (a, masked, x, _, override) in enumerate(steps_):
                     adv.played(a, x, label if n == 0 else None)
                     if masked:
-                        link.log(f"advisor: you played {x!r} at decision {len(sh.actions)} (floor {eng['run']['floor']}), "
+                        link.log(f"advisor: you played {x!r} at decision {decision_index(sh)} (floor {eng['run']['floor']}), "
                                  "a move the network's rules leave out: followed")
                 return [(*f, note if n == 0 else None) for n, f in enumerate(steps_)]
             if nxt["game_state"].get("screen_type") == "GAME_OVER" and lost is not None:
                 return report(f"the run ended in the game after the agent lost track: {lost}", **{"class": "advisor"})
+            if lost is not None:
+                # (Only for a message no move explains: the recovery; raises `_Adopted` once the shadow took the game's
+                # state.)
+                recover_poll(nxt, lost)
             strange += 1
             if strange == 1:
                 first = nxt  # the first state no input explained: the repro's evidence
             if lost is None and strange >= LOST_POLLS and nxt["game_state"].get("screen_name") not in PEEK_SCREENS:
                 lost = "the game shows a state the agent cannot explain"
-                link.log(f"advisor: lost track at decision {len(sh.actions)} (floor {eng['run']['floor']}): {lost}. "
-                         "The network follows no further; play on, the run is reported when it ends")
-                adv.lost(lost)
+                asking = recovery != "off" and not rq.stopped
+                link.log(f"advisor: lost track at decision {decision_index(sh)} (floor {eng['run']['floor']}): {lost}. "
+                         + ("The agent asks the game for its state (the recovery); play on" if asking else
+                            "The network follows no further; play on, the run is reported when it ends"))
+                adv.lost(lost, ASKING if asking else None)
                 tried = {}
                 for _, x, _, _ in open_moves:  # what each move would have left different: the repro's evidence
                     ep = sh.replica.copy()
@@ -1184,7 +1527,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                     except Exception as e:  # noqa: BLE001
                         tried[x] = [f"{type(e).__name__}: {e}"]
                 (out / "advisor_lost.json").write_text(json.dumps({
-                    "why": lost, "decision": len(sh.actions), "kind": kind, "moves": open_moves,
+                    "why": lost, "decision": decision_index(sh), "kind": kind, "moves": open_moves,
                     "stay": unexplained(sh.replica, first)[:8], "tried": tried, "actions": sh.actions,
                     "unmasked": {str(k): v for k, v in sh.unmasked.items()}, "game_message": first, "latest_message": nxt,
                     "engine_state": eng}, indent=1) + "\n")
@@ -1206,281 +1549,325 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     # wrong then is the pause loop's to explain or `lost_run`'s to say, never a report that closes the game (`fail`).
     in_hand = False
     tracked = -1  # the decision the W display was last told of
+    relost = None  # why the agent is still lost after an adoption that did not explain the game (`_Adopted`)
+    probed = -1  # the decision of the last request under autoplay (`probe`: once a decision)
     while True:
-        i = 0
-        while i < len(pending):
-            x = pending[i]
-            i += 1
-            by_human, (human_x, after_human, human_how, note), human = human is not None, human or (None,) * 4, None
-            if by_human and x != human_x:
-                return fail(f"the env's input {x!r} is not the human's {human_x!r}", input=x)
-            kind = sh.replica.kind
-            if x not in sh.replica.legal:
-                return fail(f"the env's input {x!r} is not legal on the replica", input=x)
-            if in_hand and not by_human:
-                first = before_auto(x)
-                if isinstance(first, str):
-                    return lost_run(first, input=x)
-                if first is not None:  # the human made the env's own next step themselves
-                    by_human, after_human, human_how, note = True, first, "auto", None
-            eng = sh.replica_state()
-            h = tracker.check(kind, eng, x)
-            hazard_at = {"floor": eng["run"]["floor"], "input": sh.replica.step}
-            if h and h not in AFTER_HAZARDS:
-                hazards.append({"hazard": h, **hazard_at})
-            if full and not by_human and enters_beyond_event(kind, eng, x, msg) and not portal_open(msg):
-                floor = msg["game_state"].get("floor")
-                msg, waited = hold_for_portal(link, msg, t_run, job.get("fps", 60))
-                portal_wait += waited
-                if msg is None:
-                    return report("the game closed stdin", input=x)
-                if "error" in msg:
-                    return fail(f"the game refused `wait` during Secret Portal's hold: {msg['error']}", input=x)
-                if left_floor(msg, floor):
-                    # Not a divergence: someone played on in the game window (classify would call
-                    # an Act-3 event room under the gate `secret_portal`).
-                    return fail("the game left the map during Secret Portal's hold (a click in the game window?)",
-                                input=x, portal_wait=round(portal_wait, 1), **{"class": "manual"})
-            held = 0.0
-            for r in resets:
-                r.observe(msg, getattr(link, "t_recv", None))
-                if not by_human and r.pulls(eng, kind, x):
-                    msg, more = r.hold(link, msg, job.get("fps", 60), getattr(link, "t_recv", None))
-                    held = round(held + more, 2)
+        try:
+            if relost is not None and (pending or not in_hand):
+                # Still lost after an adoption, with the env's auto chain to send or nobody's hand to wait on: as any
+                # other loss (the auto chain is not sent to a game the shadow does not explain): `fail` is `lost_run` in
+                # the human's hand (``held`` makes every adoption out of their loss so), else the report (nobody plays).
+                why, relost = relost, None
+                return fail(why)
+            i = 0
+            while i < len(pending):
+                x = pending[i]
+                i += 1
+                by_human, (human_x, after_human, human_how, note), human = human is not None, human or (None,) * 4, None
+                if by_human and x != human_x:
+                    return fail(f"the env's input {x!r} is not the human's {human_x!r}", input=x)
+                kind = sh.replica.kind
+                if x not in sh.replica.legal:
+                    return fail(f"the env's input {x!r} is not legal on the replica", input=x)
+                if in_hand and not by_human:
+                    first = before_auto(x)
+                    if isinstance(first, str):
+                        return lost_run(first, input=x)
+                    if first is not None:  # the human made the env's own next step themselves
+                        by_human, after_human, human_how, note = True, first, "auto", None
+                eng = sh.replica_state()
+                h = tracker.check(kind, eng, x)
+                hazard_at = {"floor": eng["run"]["floor"], "input": input_index(sh)}
+                if h and h not in AFTER_HAZARDS:
+                    hazards.append({"hazard": h, **hazard_at})
+                if full and not by_human and enters_beyond_event(kind, eng, x, msg) and not portal_open(msg):
+                    floor = msg["game_state"].get("floor")
+                    msg, waited = hold_for_portal(link, msg, t_run, job.get("fps", 60))
+                    portal_wait += waited
                     if msg is None:
                         return report("the game closed stdin", input=x)
                     if "error" in msg:
-                        return fail(f"the game refused `wait` while {r.label} waited for the {r.name} pile's {r.things}: "
-                                    f"{msg['error']}", input=x)
-            try:
-                cmd = ethereal.grid_pick(x, eng, msg["game_state"]) or tr.command(x, kind, eng, msg["game_state"], sh.replica.legal)
-            except Unsupported as e:
-                if not by_human:
-                    return fail(f"untranslatable input {x!r}: {e}", input=x)
-                cmd = "(click)"  # nothing is sent for the human's input
-            except Exception:
-                if not by_human:
-                    return fail(f"translator exception at {x!r}", input=x, trace=traceback.format_exc())
-                cmd = "(click)"
-            if job.get("pause") and not by_human and (kind in ("CARD_CHOICE", "CARD_REWARD") or x.startswith("potion")):
-                # For a watcher: hold card choice screens (and potions) on screen a moment.
-                link.log(f"pausing {job['pause']} s before {cmd!r} at {kind}")
-                time.sleep(float(job["pause"]))
-            # The replica before a Courier restock: its resync replays the purchase from here.
-            courier = (sh.replica.copy(), x) if courier_purchase(kind, eng, x) else None
-            # The replica before the pick or skip of a Discovery screen: `discovery_replay` replays the
-            # input from here. Only for the env's own action (the env stood at this decision, where
-            # the replay sets its stream: after the actions before this one).
-            replay = {"pre": sh.replica.copy(), "x": x, "at": len(sh.actions) - 1, "before": eng} \
-                if h == "discovery" and discovery_closes(x) and sh.replica.step == action_start else None
-            # The replica before an input of a fight: `tail_cut_resync` replays the input from here
-            # when it ends the fight and the states then differ.
-            tail = {"pre": sh.replica.copy(), "x": x, "at": len(sh.actions) - 1} \
-                if sh.actions and eng["room"]["phase"] == "COMBAT" and not basically_dead(eng) else None
-            soul.before(eng, msg, getattr(link, "t_recv", None))
-            shown = msg.get("game_state")  # the game's state the command (or the click) was made at
-            if by_human:
-                # The human's click: nothing to send. The game's message after it is here already; the first of two
-                # clicks reported as one state has none (``unseen``: nothing to compare until the second's).
-                unseen = after_human is None
-                msg = msg if unseen else after_human
-            else:
-                unseen = False
-                link.send(cmd)
-                msg = link.recv()
-                if msg is None:
-                    return report("the game closed stdin", input=x, command=cmd)
-            refused = None
-            if in_hand and "error" in msg:
-                # The bridge's own step refused under the human's hand (they clicked it first and the game was busy
-                # with it): the game's state says whether it is where the step leads.
-                refused = msg["error"]
-                msg = state_message()
-                if msg is None:
-                    return report("the game closed stdin", input=x, command=cmd)
-            sh.replica.act(x)
-            if h in AFTER_HAZARDS:
-                # Known only once the input has run: the Darkling group died in that turn.
-                h = h if tracker.confirm(h, sh.replica_state()) else None
-                if h:
-                    hazards.append({"hazard": h, **hazard_at})
-                    link.log(f"hazard {h} at input {hazard_at['input']}: the fight ended in the "
-                             "monsters' turn with a half-dead Darkling's turn queued")
-            ended = sh.replica_state()
-            if tail is not None and not basically_dead(ended):
-                tail = None  # the fight goes on: nothing was cut
-            if replay is not None:
-                replay["trackers"] = (dict(vars(soul)), dict(vars(ethereal)))  # before the input's end
-            soul.after(eng, ended)
-            stale = ethereal_end(ethereal, eng, ended, sh.replica.step, hazards, link)
-            if replay is not None:
-                replay["stale"] = stale  # that end's hazard: a replay's end replaces it
-            tip = full and at_tip(msg) and sh.replica.kind != "TERMINAL"
-            if tip:
-                # The engine went through Calling Bell's tip inside the input (TIP_GOT_IT).
-                link.log(f"Calling Bell's tip after {cmd!r}: clicking its button")
-                msg = dismiss_tip(link, msg, proceed_again=x == "confirm")
-                if msg is None:
-                    return report("the game closed stdin", input=x, command=cmd)
-            rebuilds, courier_failed, soul_failed, replay_failed, tail_failed = sh.rebuilds, None, None, None, None
-            # Under the human's hand the last input of an action that goes on settles for a few polls only: what then
-            # differs is a click already made, which the pause loop explains.
-            last = i >= len(pending) and sh.replica.kind != "TERMINAL"
-            try:
-                tr.after(kind, sh.replica_state(), sh.replica.kind)
-                diffs, waits = ([], 0) if unseen else \
-                    settled_diffs(h, courier, replay, tail, hand=(HAND_WAITS if last else LOST_POLLS) if in_hand else 0)
-            except Exception:
-                return fail(f"comparator exception after {x!r}", input=x, command=cmd, trace=traceback.format_exc())
-            if replay_failed is not None and diffs:
-                link.log(f"discovery replay at input {sh.replica.step}: {replay_failed}: no resync")
-            if tail_failed is not None and diffs:
-                link.log(f"tail cut at input {sh.replica.step}: {tail_failed}: no resync")
-            step = {"i": sh.replica.step, "kind": kind, "input": x, "command": cmd,
-                    "next": sh.replica.kind, "hash": sh.replica.hash, "waits": waits}
-            if tip:
-                step["tip"] = True
-            if by_human:
-                # "own" (the network's own action), "masked" or "copy" (`advisor.moves`), "auto" (the env's auto-step,
-                # clicked before the bridge sent it).
-                step["human"] = human_how
-                if unseen:
-                    step["unseen"] = True  # the first of two clicks reported as one state: nothing was compared
-            if refused is not None:
-                step["refused"] = True
-            if in_hand and diffs:
-                step["unsettled"] = True  # (the pause loop's to explain, or the agent lost track)
-            if held:
-                step["soul_hold"] = held
-            if took is not None:
-                step["free_kill_taken"] = {"chosen": took["chosen"], "took": took["took"]}
-                took = None
-            if searched is not None:
-                step["search"] = searched
-                searched = None
-            steps.write(json.dumps(step) + "\n")
-            if recent is not None:
-                try:  # (the log panel is for reading: never the run's problem)
-                    recent.command(cmd, shown, note)
-                    if not unseen:
-                        recent.state(msg)
-                    if recent.changed:
+                        return fail(f"the game refused `wait` during Secret Portal's hold: {msg['error']}", input=x)
+                    if left_floor(msg, floor):
+                        # Not a divergence: someone played on in the game window (classify would call
+                        # an Act-3 event room under the gate `secret_portal`).
+                        return fail("the game left the map during Secret Portal's hold (a click in the game window?)",
+                                    input=x, portal_wait=round(portal_wait, 1), **{"class": "manual"})
+                held = 0.0
+                for r in resets:
+                    r.observe(msg, getattr(link, "t_recv", None))
+                    if not by_human and r.pulls(eng, kind, x):
+                        msg, more = r.hold(link, msg, job.get("fps", 60), getattr(link, "t_recv", None))
+                        held = round(held + more, 2)
+                        if msg is None:
+                            return report("the game closed stdin", input=x)
+                        if "error" in msg:
+                            return fail(f"the game refused `wait` while {r.label} waited for the {r.name} pile's {r.things}: "
+                                        f"{msg['error']}", input=x)
+                try:
+                    cmd = ethereal.grid_pick(x, eng, msg["game_state"]) or tr.command(x, kind, eng, msg["game_state"], sh.replica.legal)
+                except Unsupported as e:
+                    if not by_human:
+                        return fail(f"untranslatable input {x!r}: {e}", input=x)
+                    cmd = "(click)"  # nothing is sent for the human's input
+                except Exception:
+                    if not by_human:
+                        return fail(f"translator exception at {x!r}", input=x, trace=traceback.format_exc())
+                    cmd = "(click)"
+                if job.get("pause") and not by_human and (kind in ("CARD_CHOICE", "CARD_REWARD") or x.startswith("potion")):
+                    # For a watcher: hold card choice screens (and potions) on screen a moment.
+                    link.log(f"pausing {job['pause']} s before {cmd!r} at {kind}")
+                    time.sleep(float(job["pause"]))
+                # The replica before a Courier restock: its resync replays the purchase from here.
+                courier = (sh.replica.copy(), x) if courier_purchase(kind, eng, x) else None
+                # The replica before the pick or skip of a Discovery screen: `discovery_replay` replays the
+                # input from here. Only for the env's own action (the env stood at this decision, where
+                # the replay sets its stream: after the actions before this one).
+                replay = {"pre": sh.replica.copy(), "x": x, "at": len(sh.actions) - 1, "before": eng} \
+                    if h == "discovery" and discovery_closes(x) and sh.replica.step == action_start else None
+                # The replica before an input of a fight: `tail_cut_resync` replays the input from here
+                # when it ends the fight and the states then differ.
+                tail = {"pre": sh.replica.copy(), "x": x, "at": len(sh.actions) - 1} \
+                    if sh.actions and eng["room"]["phase"] == "COMBAT" and not basically_dead(eng) else None
+                soul.before(eng, msg, getattr(link, "t_recv", None))
+                shown = msg.get("game_state")  # the game's state the command (or the click) was made at
+                if by_human:
+                    # The human's click: nothing to send. The game's message after it is here already; the first of two
+                    # clicks reported as one state has none (``unseen``: nothing to compare until the second's).
+                    unseen = after_human is None
+                    msg = msg if unseen else after_human
+                else:
+                    unseen = False
+                    link.send(cmd)
+                    msg = link.recv()
+                    if msg is None:
+                        return report("the game closed stdin", input=x, command=cmd)
+                refused = None
+                if in_hand and "error" in msg:
+                    # The bridge's own step refused under the human's hand (they clicked it first and the game was busy
+                    # with it): the game's state says whether it is where the step leads.
+                    refused = msg["error"]
+                    msg = state_message()
+                    if msg is None:
+                        return report("the game closed stdin", input=x, command=cmd)
+                sh.replica.act(x)
+                if "error" not in msg and refused is None:
+                    unsent_own = False  # (the game took the input: the agent's own action, if it was, reached the game)
+                if h in AFTER_HAZARDS:
+                    # Known only once the input has run: the Darkling group died in that turn.
+                    h = h if tracker.confirm(h, sh.replica_state()) else None
+                    if h:
+                        hazards.append({"hazard": h, **hazard_at})
+                        link.log(f"hazard {h} at input {hazard_at['input']}: the fight ended in the "
+                                 "monsters' turn with a half-dead Darkling's turn queued")
+                ended = sh.replica_state()
+                if tail is not None and not basically_dead(ended):
+                    tail = None  # the fight goes on: nothing was cut
+                if replay is not None:
+                    replay["trackers"] = (dict(vars(soul)), dict(vars(ethereal)))  # before the input's end
+                soul.after(eng, ended)
+                stale = ethereal_end(ethereal, eng, ended, input_index(sh), hazards, link)
+                if replay is not None:
+                    replay["stale"] = stale  # that end's hazard: a replay's end replaces it
+                tip = full and at_tip(msg) and sh.replica.kind != "TERMINAL"
+                if tip:
+                    # The engine went through Calling Bell's tip inside the input (TIP_GOT_IT).
+                    link.log(f"Calling Bell's tip after {cmd!r}: clicking its button")
+                    msg = dismiss_tip(link, msg, proceed_again=x == "confirm")
+                    if msg is None:
+                        return report("the game closed stdin", input=x, command=cmd)
+                rebuilds, courier_failed, soul_failed, replay_failed, tail_failed = sh.rebuilds, None, None, None, None
+                # Under the human's hand the last input of an action that goes on settles for a few polls only: what then
+                # differs is a click already made, which the pause loop explains.
+                last = i >= len(pending) and sh.replica.kind != "TERMINAL"
+                try:
+                    tr.after(kind, sh.replica_state(), sh.replica.kind)
+                    diffs, waits = ([], 0) if unseen else \
+                        settled_diffs(h, courier, replay, tail, hand=(HAND_WAITS if last else LOST_POLLS) if in_hand else 0)
+                except Exception:
+                    return fail(f"comparator exception after {x!r}", input=x, command=cmd, trace=traceback.format_exc())
+                if replay_failed is not None and diffs:
+                    link.log(f"discovery replay at input {input_index(sh)}: {replay_failed}: no resync")
+                if tail_failed is not None and diffs:
+                    link.log(f"tail cut at input {input_index(sh)}: {tail_failed}: no resync")
+                step = {"i": input_index(sh), "kind": kind, "input": x, "command": cmd,
+                        "next": sh.replica.kind, "hash": sh.replica.hash, "waits": waits}
+                if tip:
+                    step["tip"] = True
+                if by_human:
+                    # "own" (the network's own action), "masked" or "copy" (`advisor.moves`), "auto" (the env's auto-step,
+                    # clicked before the bridge sent it).
+                    step["human"] = human_how
+                    if unseen:
+                        step["unseen"] = True  # the first of two clicks reported as one state: nothing was compared
+                if refused is not None:
+                    step["refused"] = True
+                if in_hand and diffs:
+                    step["unsettled"] = True  # (the pause loop's to explain, or the agent lost track)
+                if held:
+                    step["soul_hold"] = held
+                if took is not None:
+                    step["free_kill_taken"] = {"chosen": took["chosen"], "took": took["took"]}
+                    took = None
+                if searched is not None:
+                    step["search"] = searched
+                    searched = None
+                steps.write(json.dumps(step) + "\n")
+                if recent is not None:
+                    try:  # (the log panel is for reading: never the run's problem)
+                        recent.command(cmd, shown, note)
+                        if not unseen:
+                            recent.state(msg)
+                        if recent.changed:
+                            adv.rooms(recent.rows(_floor_wins(wtrack)))
+                    except Exception:  # noqa: BLE001
+                        link.log("log panel off: " + traceback.format_exc())
+                        recent = None
+                if "error" in msg:
+                    return fail(f"the game refused {cmd!r}: {msg['error']}", input=x, command=cmd, diffs=diffs)
+                if diffs and in_hand and last:
+                    diffs = []  # (`advise` reads the message against the replica itself)
+                if diffs:
+                    soul_only = soul_failed and all(d.startswith("card cost") for d in diffs)
+                    why = f"divergence: The Courier's restock not resynced: {courier_failed}" if courier_failed else \
+                        f"divergence: a soul race not repaired: {soul_failed}" if soul_only else \
+                        f"the game refused the bridge's own step {cmd!r} ({refused}) and shows another state" if refused else \
+                        "divergence"
+                    return fail(why, input=x, command=cmd, diffs=diffs, waits=waits,
+                                **({"replay": replay_failed} if replay_failed is not None else {}),
+                                **({"tail_cut": tail_failed} if tail_failed is not None else {}))
+                if sh.rebuilds != rebuilds:
+                    # A Courier resync, a Discovery replay or a tail cut rebuilt the env: the inputs past the replica's
+                    # are the new env's.
+                    pending, i = sh.take_inputs(), 0
+            # The env (the policy's view) and the replica must be the same game: after a resync with
+            # the env ahead, an env input that drew the stream would make them differ.
+            apart = [n for n, v in sh.env_rng().items() if list(v) != sh.replica_state()["rng"][n]]
+            eu, ru = sh.env.unseeded(), sh.replica.unseeded()
+            if (eu["count"], eu["overrides"]) != (ru["count"], ru["overrides"]):
+                apart.append("logicUnseeded")  # the Courier's draws and overrides (a resync's rebuild of the env)
+            if apart:
+                return fail("the env's RNG streams differ from the replica's (an env input past a resync drew them)",
+                            streams=apart)
+            if in_hand and sh.done and sh.replica.kind != "TERMINAL":
+                # The env's own end (a cap, the stall rule) while the game goes on: no result that would close the game.
+                return lost_run("the env ended its episode by a rule of its own (a cap or the stall rule) while the game goes on")
+            if sh.replica.kind == "TERMINAL" or sh.done:
+                st = sh.replica_state()
+                result = {"ok": True,
+                          "outcome": sh.replica.outcome if sh.replica.kind == "TERMINAL" else "TRUNCATED",
+                          "decisions": decision_index(sh), "inputs": input_index(sh),
+                          "floor": st["run"]["floor"], "hp": st["player"]["hp"], "predicted": predicted,
+                          "hazards": hazards, "resyncs": sh.resyncs}
+                if sh.character != "ironclad":
+                    result["character"] = sh.character
+                if rq is not None:
+                    result.update(rq.result(sh, bool(check_every)))
+                if taker is not None:
+                    result["free_kills_taken"] = taker.finish(sh)
+                if full:
+                    result.update(act=st["run"]["act"], portal_wait=round(portal_wait, 1), mod=mod.get("version", 1),
+                                  portal_open=bool(mod.get("portal_open")))
+                if final_act:
+                    from .shadow import heart_killed
+
+                    result.update(final_act=True, keys=_keys_held(st),
+                                  heart_killed=result["outcome"] == "VICTORY" and heart_killed(st))
+                return result
+            if wtrack is not None and tracked != decision_index(sh):
+                point = wtrack.decision(sh)  # (a map selection screen's W, a turn start's V; reads the shadow only, never raises)
+                tracked = decision_index(sh)  # (once a decision: the key pressed while the agent thought comes back here)
+                if point is not None and point.get("kind") == "map" and recent is not None and adv is not None:
+                    try:  # (the floor just left has its win probability now: the log panel tells it)
                         adv.rooms(recent.rows(_floor_wins(wtrack)))
-                except Exception:  # noqa: BLE001
-                    link.log("log panel off: " + traceback.format_exc())
-                    recent = None
-            if "error" in msg:
-                return fail(f"the game refused {cmd!r}: {msg['error']}", input=x, command=cmd, diffs=diffs)
-            if diffs and in_hand and last:
-                diffs = []  # (`advise` reads the message against the replica itself)
-            if diffs:
-                soul_only = soul_failed and all(d.startswith("card cost") for d in diffs)
-                why = f"divergence: The Courier's restock not resynced: {courier_failed}" if courier_failed else \
-                    f"divergence: a soul race not repaired: {soul_failed}" if soul_only else \
-                    f"the game refused the bridge's own step {cmd!r} ({refused}) and shows another state" if refused else \
-                    "divergence"
-                return fail(why, input=x, command=cmd, diffs=diffs, waits=waits,
-                            **({"replay": replay_failed} if replay_failed is not None else {}),
-                            **({"tail_cut": tail_failed} if tail_failed is not None else {}))
-            if sh.rebuilds != rebuilds:
-                # A Courier resync, a Discovery replay or a tail cut rebuilt the env: the inputs past the replica's
-                # are the new env's.
-                pending, i = sh.take_inputs(), 0
-        # The env (the policy's view) and the replica must be the same game: after a resync with
-        # the env ahead, an env input that drew the stream would make them differ.
-        apart = [n for n, v in sh.env_rng().items() if list(v) != sh.replica_state()["rng"][n]]
-        eu, ru = sh.env.unseeded(), sh.replica.unseeded()
-        if (eu["count"], eu["overrides"]) != (ru["count"], ru["overrides"]):
-            apart.append("logicUnseeded")  # the Courier's draws and overrides (a resync's rebuild of the env)
-        if apart:
-            return fail("the env's RNG streams differ from the replica's (an env input past a resync drew them)",
-                        streams=apart)
-        if in_hand and sh.done and sh.replica.kind != "TERMINAL":
-            # The env's own end (a cap, the stall rule) while the game goes on: no result that would close the game.
-            return lost_run("the env ended its episode by a rule of its own (a cap or the stall rule) while the game goes on")
-        if sh.replica.kind == "TERMINAL" or sh.done:
-            st = sh.replica_state()
-            result = {"ok": True,
-                      "outcome": sh.replica.outcome if sh.replica.kind == "TERMINAL" else "TRUNCATED",
-                      "decisions": len(sh.actions), "inputs": sh.replica.step,
-                      "floor": st["run"]["floor"], "hp": st["player"]["hp"], "predicted": predicted,
-                      "hazards": hazards, "resyncs": sh.resyncs}
-            if sh.character != "ironclad":
-                result["character"] = sh.character
-            if taker is not None:
-                result["free_kills_taken"] = taker.finish(sh)
-            if full:
-                result.update(act=st["run"]["act"], portal_wait=round(portal_wait, 1), mod=mod.get("version", 1),
-                              portal_open=bool(mod.get("portal_open")))
-            if final_act:
-                from .shadow import heart_killed
-
-                result.update(final_act=True, keys=_keys_held(st),
-                              heart_killed=result["outcome"] == "VICTORY" and heart_killed(st))
-            return result
-        if wtrack is not None and tracked != len(sh.actions):
-            point = wtrack.decision(sh)  # (a map selection screen's W, a turn start's V; reads the shadow only, never raises)
-            tracked = len(sh.actions)  # (once a decision: the key pressed while the agent thought comes back here)
-            if point is not None and point.get("kind") == "map" and recent is not None and adv is not None:
-                try:  # (the floor just left has its win probability now: the log panel tells it)
-                    adv.rooms(recent.rows(_floor_wins(wtrack)))
-                except Exception:  # noqa: BLE001 - the log panel is for reading: never the run's problem
-                    link.log("log panel off: " + traceback.format_exc())
-                    recent = None
-        if adv is not None:
-            if not humans:
-                got = advise()
-                if isinstance(got, dict):
+                    except Exception:  # noqa: BLE001 - the log panel is for reading: never the run's problem
+                        link.log("log panel off: " + traceback.format_exc())
+                        recent = None
+            if adv is not None:
+                if not humans:
+                    got, relost = advise(relost), None
+                    if isinstance(got, dict):
+                        return got
+                    humans = list(got or [])
+                if humans:  # the human's move: the action's own input is theirs, already played in the game
+                    a, masked, x, after, override, note = humans.pop(0)
+                    human = (x, after, "copy" if override else "masked" if masked else "own", note)
+                    if not in_hand:
+                        (out / "human").touch()  # (launch: a run a human plays takes a human's time)
+                    in_hand = True
+                    action_start = sh.replica.step
+                    sh.step(a, masked, x if override else None)
+                    pending = sh.take_inputs()
+                    continue
+            in_hand = False
+            d = decision_index(sh)
+            if (check_every and d % check_every == 0 or adopt_every and d % adopt_every == 0) and d != probed:
+                # (Under autoplay, the shadow and the game in step: the mod's state checked or adopted. Once a decision.)
+                probed = d
+                got = probe(d, bool(check_every and d % check_every == 0), bool(adopt_every and d % adopt_every == 0))
+                if got is not None:
                     return got
-                humans = list(got or [])
-            if humans:  # the human's move: the action's own input is theirs, already played in the game
-                a, masked, x, after, override, note = humans.pop(0)
-                human = (x, after, "copy" if override else "masked" if masked else "own", note)
-                if not in_hand:
-                    (out / "human").touch()  # (launch: a run a human plays takes a human's time)
-                in_hand = True
-                action_start = sh.replica.step
-                sh.step(a, masked, x if override else None)
-                pending = sh.take_inputs()
-                continue
-        in_hand = False
-        n_rec = len(player.records) if player is not None else 0
-        thought = time.monotonic()
-        a = choose(sh)
-        if adv is not None and time.monotonic() - thought > THOUGHT:
-            # The key pressed while the agent thought (a search's seconds): the decision is the human's, not this action's.
-            now = state_message()
-            if now is None:
-                return report("the game closed stdin or left the run")
-            if not autoplay(now):
-                if taker is not None and taker.last(sh) is not None:
-                    taker.taken.pop()
-                msg, pending = now, []
-                continue
-        took = taker.last(sh) if taker is not None else None
-        if player is not None and len(player.records) > n_rec and player.records[-1].get("searched"):
-            r = player.records[-1]
-            searched = {"s": round(r["seconds"], 4), "changed": bool(r["changed"])}
-        if took is not None:
-            from .estimate import recoverable
-            from .hud import Labeler
+                if adv is not None and not autoplay(msg):
+                    pending = []  # (the key pressed during the probe's polls: the decision is the human's)
+                    continue
+            n_rec = len(player.records) if player is not None else 0
+            thought = time.monotonic()
+            a = choose(sh)
+            if adv is not None and time.monotonic() - thought > THOUGHT:
+                # The key pressed while the agent thought (a search's seconds): the decision is the human's, not this action's.
+                now = state_message()
+                if now is None:
+                    return report("the game closed stdin or left the run")
+                if not autoplay(now):
+                    if taker is not None and taker.last(sh) is not None:
+                        taker.taken.pop()
+                    msg, pending = now, []
+                    continue
+            took = taker.last(sh) if taker is not None else None
+            if player is not None and len(player.records) > n_rec and player.records[-1].get("searched"):
+                r = player.records[-1]
+                searched = {"s": round(r["seconds"], 4), "changed": bool(r["changed"])}
+            if took is not None:
+                from .estimate import recoverable
+                from .hud import Labeler
 
-            try:  # the game's names (env copies); a label must never stop the bridge
-                label = Labeler(sh.env, sh.replica.kind, msg.get("game_state") or {})
-                names = (label(took["chosen"]), label(a))
-            except BaseException as e:  # noqa: BLE001 - a panic too
-                if not recoverable(e):
-                    raise
-                names = (f"action {took['chosen']}", f"action {a}")
-            who = "search" if player is not None and player.records and player.records[-1].get("searched") else "network"
-            link.log(f"free kill: the {who} chose {names[0]}; the bridge plays {names[1]} "
-                     f"(floor {took['floor']}, turn {took['turn']}, decision {took['decision']})")
-        if hud is not None:
-            hud.decision(sh, msg, a, took["chosen"] if took is not None else None,
-                         search=player.hud() if player is not None else None)
-        action_start = sh.replica.step  # the replica has applied every input so far
-        sh.step(a)
-        pending = sh.take_inputs()
+                try:  # the game's names (env copies); a label must never stop the bridge
+                    label = Labeler(sh.env, sh.replica.kind, msg.get("game_state") or {})
+                    names = (label(took["chosen"]), label(a))
+                except BaseException as e:  # noqa: BLE001 - a panic too
+                    if not recoverable(e):
+                        raise
+                    names = (f"action {took['chosen']}", f"action {a}")
+                who = "search" if player is not None and player.records and player.records[-1].get("searched") else "network"
+                link.log(f"free kill: the {who} chose {names[0]}; the bridge plays {names[1]} "
+                         f"(floor {took['floor']}, turn {took['turn']}, decision {took['decision']})")
+            if hud is not None:
+                hud.decision(sh, msg, a, took["chosen"] if took is not None else None,
+                             search=player.hud() if player is not None else None)
+            action_start = sh.replica.step  # the replica has applied every input so far
+            sh.step(a)
+            pending = sh.take_inputs()
+            unsent_own = bool(pending)  # (an action with no engine input has nothing to reach the game)
+        except _Adopted as e:
+            # The shadow adopted the game's state (`adopt_reply`): the loop starts again at the adopted decision, as
+            # after a step: the env's auto chain there (`take_inputs`) is sent and checked as any, by the human's rules
+            # while the human holds the run (`before_auto`), then the decision is the human's or the network's.
+            msg, relost = e.msg, e.lost
+            pending = sh.take_inputs()
+            humans, human, took, searched = [], None, None, None
+            # Out of a loss under the human's hand (``held``) the inputs in hand are the human's: the auto chain at the
+            # adopted decision goes by the human's rules, an env's own end there (a cap) and a still-lost adoption are
+            # `lost_run`, never a result that closes the game. A key pressed while the agent was lost hands the run to
+            # the network, which plays on at the next decision after a clean adoption (`advise` reads the key).
+            in_hand = e.held or (adv is not None and not autoplay(msg))
+            action_start = None  # (no env action stood at the adopted decision: nothing for `discovery_replay`)
+            tracked = -1
+            if adv is not None:
+                adv.found()
+            link.log(f"recover: following the game again at decision {decision_index(sh)} ({sh.replica.kind})"
+                     + (f", the env's auto chain to send: {pending}" if pending else "")
+                     + (f"; still lost: {relost}" if relost else ""))
+            continue
 
 
 def _keys_held(st: dict) -> list[str]:
@@ -2037,6 +2424,12 @@ class PileResets:
         return msg, round(held, 2)
 
 
+def _input_index(sh, ep=None) -> int:
+    """The global input index of a record (`shadow.input_index`): the replica's, or engine episode ``ep``'s step (a
+    replayed copy of the replica), past the inputs before the shadow's last adoption."""
+    return getattr(sh, "inputs_offset", 0) + (sh.replica if ep is None else ep).step
+
+
 def soul_race_repair(sh, found: list[dict], hazards: list[dict], floor: int, link) -> str | None:
     """`SoulRace`'s repair of the differences ``found`` (`SoulRace.differences`): each card takes
     the soul's reset (`Shadow.set_card_cost`, the replica and the env), recorded in ``hazards``
@@ -2049,11 +2442,11 @@ def soul_race_repair(sh, found: list[dict], hazards: list[dict], floor: int, lin
         return f"the env applied {len(sh.inputs) - sh.replica.step} inputs past the replica's"
     for d in found:
         sh.set_card_cost(d["pile"], d["index"], *d["repair"])
-        hazards.append({"hazard": "soul_race", "floor": floor, "input": sh.replica.step,
+        hazards.append({"hazard": "soul_race", "floor": floor, "input": _input_index(sh),
                         "card": {"id": d["id"], "upgrades": d["upgrades"], "pile": d["pile"], "index": d["index"]},
                         "engine": d["engine"], "game_cost_for_turn": d["game_cost_for_turn"],
                         "adopted": d["repair"]})
-        link.log(f"hazard soul_race at input {sh.replica.step}: {d['id']} ({d['pile']} {d['index']}) costs "
+        link.log(f"hazard soul_race at input {_input_index(sh)}: {d['id']} ({d['pile']} {d['index']}) costs "
                  f"{d['game_cost_for_turn']} for the turn in the game, {d['engine'][1]} in the engine (the game's "
                  f"soul landed after the card's draw): the engine takes cost {d['repair'][0]}, costForTurn "
                  f"{d['repair'][1]}, isCostModifiedForTurn false")
@@ -2100,7 +2493,7 @@ def resync_streams(sh, eng: dict, game_rng: dict, streams: list[str], hazard: st
     for name in streams:
         s0, s1, counter = game_rng[name]
         sh.resyncs.append({
-            "class": hazard, "stream": name, "floor": eng["run"]["floor"], "input": sh.replica.step,
+            "class": hazard, "stream": name, "floor": eng["run"]["floor"], "input": _input_index(sh),
             "engine": eng["rng"][name], "game": [s0, s1, counter], "draws": dist[name],
             # Env inputs past the replica's ran on the old stream: the check after the step (env
             # against replica) catches one that drew it.
@@ -2108,7 +2501,7 @@ def resync_streams(sh, eng: dict, game_rng: dict, streams: list[str], hazard: st
         })
         d = dist[name]
         where = f"{d} draws ahead in the game" if d >= 0 else f"{-d} draws behind in the game"
-        link.log(f"resync {name} ({hazard}) at input {sh.replica.step}: {where}")
+        link.log(f"resync {name} ({hazard}) at input {_input_index(sh)}: {where}")
         sh.set_rng(name, s0, s1, counter)
     return True
 
@@ -2226,11 +2619,11 @@ def discovery_replay(sh, pre, x: str, at: int, game_rng: dict, differs, link) ->
         return f"{why} (offset {d})"
     sh.use_env(env, sh.unseeded_overrides)
     sh.resyncs.append({
-        "class": "discovery", "stream": name, "floor": eng["run"]["floor"], "input": ep.step,
+        "class": "discovery", "stream": name, "floor": eng["run"]["floor"], "input": _input_index(sh, ep),
         "engine": engine, "game": game, "draws": gap, "replayed": True, "ahead": d, "tried": tried,
         "set": list(stream), "env_ahead": len(sh.inputs) - ep.step,
     })
-    link.log(f"resync {name} (discovery) at input {ep.step}: {gap} draws ahead in the game and drawn again inside "
+    link.log(f"resync {name} (discovery) at input {_input_index(sh, ep)}: {gap} draws ahead in the game and drawn again inside "
              f"the input; the input replayed with the stream {d} draws on gives the game's state (the env replayed "
              f"{len(sh.actions)} actions)")
     return None
@@ -2350,11 +2743,11 @@ def tail_cut_resync(sh, pre, x: str, at: int, diffs: list[str], differs, link) -
     st = json.loads(ep.state_json())
     hp = [engine["player"]["hp"], st["player"]["hp"]]
     sh.resyncs.append({
-        "class": "tail_cut", "stream": None, "floor": st["run"]["floor"], "input": ep.step,
+        "class": "tail_cut", "stream": None, "floor": st["run"]["floor"], "input": _input_index(sh, ep),
         "updates": k, "cuts": [found[0][0], k], "matches": len(found), "tail": tail, "hp": hp, "diffs": list(diffs),
         "env_ahead": len(sh.inputs) - ep.step,
     })
-    link.log(f"resync tail cut at input {ep.step}: the game ended the fight with the queue behind the kill cut "
+    link.log(f"resync tail cut at input {_input_index(sh, ep)}: the game ended the fight with the queue behind the kill cut "
              f"(its death timer ran out first): cuts {found[0][0]}-{k} of its {length} give the game's state "
              f"(hp {hp[1]}, the engine's {hp[0]}); the env replayed {len(sh.actions)} actions with the cut")
     return None
@@ -2436,13 +2829,13 @@ def courier_resync(sh, pre, x: str, differs, link) -> str | None:
     sh.use_env(env, overrides)
     st = json.loads(ep.state_json())
     entry = {
-        "class": "courier", "stream": "logicUnseeded", "floor": st["run"]["floor"], "input": ep.step,
+        "class": "courier", "stream": "logicUnseeded", "floor": st["run"]["floor"], "input": _input_index(sh, ep),
         "draw": n0, "range": u["last_range"], "engine": engine_k, "game": k,
         "card": {"engine": restocked(replica), "game": restocked(ep)},
         "env_ahead": len(sh.inputs) - ep.step,
     }
     sh.resyncs.append(entry)
-    link.log(f"resync courier at input {ep.step}: The Courier restocked {entry['card']['game'][0]} in the game, "
+    link.log(f"resync courier at input {_input_index(sh, ep)}: The Courier restocked {entry['card']['game'][0]} in the game, "
              f"{entry['card']['engine'][0]} in the engine (draw {n0}: {k} of 0..{u['last_range']}, the engine's "
              f"{engine_k}); the env replayed {len(sh.actions)} actions with the game's draw")
     return None

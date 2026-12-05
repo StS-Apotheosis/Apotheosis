@@ -798,6 +798,25 @@ impl<G: EnvGame> EnvSlot<G> {
         self.encode(obs, cfg);
     }
 
+    /// The game was replaced in place by a loaded state (the golden test's bridge:
+    /// `StsGame::adopt`): the episode's counters, its action history, the auto-policy stream, the
+    /// no-progress rule and the within-turn guard start afresh, as at an episode's start. An
+    /// adopted episode is then what its three texts say and nothing else: a new slot that loads
+    /// them (a worker's mirror, a rebuilt env) counts and draws as this one does. The caller then
+    /// settles the decision ([`Self::settle_decision`]).
+    pub fn reset_guards(&mut self) {
+        self.decisions = 0;
+        self.auto_steps = 0;
+        self.illegal = 0;
+        self.history.clear();
+        self.stall_turn = 0;
+        self.stall_count = 0;
+        self.play_turn = 0;
+        self.play_pending = 0;
+        self.play_count = 0;
+        self.auto_rng = SplitMix(splitmix64(self.seed ^ AUTO_SALT));
+    }
+
     /// [`Self::refresh_decision`], then the env's auto chain at the re-read decision, as a step's
     /// end runs it (the game's forced actions, the single-legal auto-applies, the caps): a state
     /// edit can make the rule act where it did not (a potion removed at a reward screen makes its
