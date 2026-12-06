@@ -21,7 +21,10 @@ env's determinizer (`EnvEpisode.determinize`, as the HUD's rollouts and the sear
 does not know, every RNG stream, the run's unseen lists), so no number reads the true draw order or the game's seed. An
 estimate is the mean over `WORLDS` such worlds, and **every option is played in the same worlds** (one determinized
 copy a world, copied once per option), so the difference between two options is not the worlds' luck. Two options
-that lead to the same state (two cards the network would play in either order) read the same number, to the digit.
+that lead to the same state (two cards the network would play in either order) read the same number, to the digit:
+a world remembers the value of every state its lines passed (`state_key`), and a line that reaches one stops there
+with that value. Without it two such lines differ whenever the next draw shuffles the discard pile: its order (the
+order the cards were played in) is not in the observation, but the shuffle reads it.
 
 A copy cut short (`MAX_PLIES` decisions without reaching such a point, the env's truncation, the job's deadline, an
 engine failure) counts for nothing; an option with fewer than half its worlds decided has no number, and the others'
@@ -67,6 +70,8 @@ MAX_PLIES = 96  # decisions a copy may take after the option before it is cut
 SECONDS = 8.0  # a job's wall time: what has not come back by then is cut
 
 _MASK64 = (1 << 64) - 1
+_DERIVED = frozenset({"mask", "hand_dmg", "cards_draw", "hashes"})  # `state_key`: tables read off the others
+_CARD_POS = 2  # the cards table's position column (frozen: crates/sts-env/src/schema.rs)
 
 
 def procs() -> int:
@@ -103,18 +108,51 @@ def turn_start(turn: int, floor: int, prev_turn: int, prev_floor: int) -> bool:
     return turn > 0 and (prev_turn == 0 or floor != prev_floor or turn > prev_turn)
 
 
+def state_key(obs) -> str:
+    """The state a line is at as two orders of the same plays reach it: every table of ``obs`` but the mask and the
+    ones derived from others (``hand_dmg``, ``cards_draw``, ``hashes``), the hand as a multiset as the piles already
+    are (the cards' rows sorted, their positions zeroed). A card's place in the hand changes nothing but which one a
+    random pick takes, and that is the world's luck as the shuffle is."""
+    import hashlib
+
+    import numpy as np
+
+    h = hashlib.blake2b(digest_size=16)
+    for k in sorted(obs):
+        if k in _DERIVED or k == "cards_b":
+            continue
+        a = np.asarray(obs[k][0])
+        if k == "cards":  # with `cards_b`, the booleans of the same rows
+            a = np.concatenate([a, np.asarray(obs["cards_b"][0], a.dtype)], axis=1)
+            a[:, _CARD_POS] = 0
+            a = a[np.lexsort(a.T[::-1])]
+        h.update(k.encode())
+        h.update(np.ascontiguousarray(a).tobytes())
+    return h.hexdigest()
+
+
 def won(terminal: str, act: int, goal: str) -> bool:
     """Whether the env's TERMINAL outcome is the run's goal (`estimate.GOALS`)."""
     return {"heart": terminal == "VICTORY" and act == 4, "act3": terminal == "VICTORY", "act1": terminal == "ACT_END"}[goal]
 
 
 def follow(ep, prev_turn: int, prev_floor: int, act: int, policy, wnet, vnet, goal: str, take=None,
-           max_plies: int = MAX_PLIES, deadline: float | None = None) -> dict:
+           max_plies: int = MAX_PLIES, deadline: float | None = None, seen: dict | None = None) -> dict:
     """Plays ``ep`` (an `EnvEpisode` copy that has taken the option) by ``policy(obs, mask) -> action`` (``take(ep,
     obs, mask, action)``'s kill in its place when it names one) to the first decision where a win-probability network
     is valid, or the run's end (module docs): ``{"p", "why", "plies"}``, ``why`` ``"map"`` (W), ``"turn"`` (V),
     ``"end"`` (0 or 1), or with ``p`` None a cut (``"plies"``, ``"truncated"``, ``"deadline"``). ``prev_turn``,
-    ``prev_floor`` and ``act`` are the root's (the decision the option was taken at)."""
+    ``prev_floor`` and ``act`` are the root's (the decision the option was taken at). ``seen`` (a world's, `state_key`
+    to the value from there): a decision in it ends the line with that value, and a decided line adds its own."""
+    passed: list = []  # (state_key, plies) of the decisions played through
+    res = _follow(ep, prev_turn, prev_floor, act, policy, wnet, vnet, goal, take, max_plies, deadline, seen, passed)
+    if seen is not None and res["p"] is not None:
+        for key, at in passed:
+            seen.setdefault(key, {"p": res["p"], "why": res["why"], "plies": res["plies"] - at})
+    return res
+
+
+def _follow(ep, prev_turn, prev_floor, act, policy, wnet, vnet, goal, take, max_plies, deadline, seen, passed) -> dict:
     plies = 0
     while True:
         if ep.done:
@@ -132,6 +170,12 @@ def follow(ep, prev_turn: int, prev_floor: int, act: int, policy, wnet, vnet, go
         if turn_start(turn, floor, prev_turn, prev_floor):
             return {"p": sigmoid(float(vnet.forward(obs, mask, stack="macro")[1])), "why": "turn", "plies": plies}
         prev_turn, prev_floor = turn, floor
+        if seen is not None:
+            key = state_key(obs)
+            hit = seen.get(key)
+            if hit is not None and plies + hit["plies"] <= max_plies:
+                return {"p": hit["p"], "why": hit["why"], "plies": plies + hit["plies"]}
+            passed.append((key, plies))
         if plies >= max_plies:
             return {"p": None, "why": "plies", "plies": plies}
         if deadline is not None and time.monotonic() > deadline:
@@ -151,9 +195,11 @@ def follow(ep, prev_turn: int, prev_floor: int, act: int, policy, wnet, vnet, go
 
 class World:
     """One determinized world of a root (an `EnvEpisode` at a decision): `line` plays one option in it, Match and Keep
-    by the rule (`no_match_solver`). Raises ValueError when the determinizer refuses the root (Runic Dome in combat)."""
+    by the rule (`no_match_solver`), the values of the states its lines passed shared (`follow`'s ``seen``). Raises
+    ValueError when the determinizer refuses the root (Runic Dome in combat)."""
 
     def __init__(self, root, det_seed: int):
+        self.seen: dict = {}
         self.base = root.copy()
         no_match_solver(self.base)
         sc = self.base.observation()["scalars"][0]
@@ -164,7 +210,7 @@ class World:
              deadline: float | None = None) -> dict:
         ep = self.base.copy()
         ep.step(int(action))
-        return follow(ep, self.turn, self.floor, self.act, policy, wnet, vnet, goal, take, max_plies, deadline)
+        return follow(ep, self.turn, self.floor, self.act, policy, wnet, vnet, goal, take, max_plies, deadline, self.seen)
 
 
 def summarize(actions: list[int], results: list[dict], worlds: int) -> dict:
