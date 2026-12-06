@@ -37,14 +37,17 @@ def test_training_plays_the_rule():
     assert not [p for p in trainer.rglob("*.py") if "match_game_solver" in p.read_text()]
 
 
-def test_launch_and_batch_default_on_with_an_off_switch(monkeypatch):
-    assert launch.parse_args(["--seed-long", "5"]).match_solver is True
+def test_launch_and_batch_default_on_where_it_can_run_with_both_switches(monkeypatch):
+    assert launch.parse_args(["--seed-long", "5"]).match_solver is None
+    assert launch.parse_args(["--seed-long", "5", "--match-solver"]).match_solver is True
     assert launch.parse_args(["--seed-long", "5", "--no-match-solver"]).match_solver is False
     seen = []
     monkeypatch.setattr(launch, "main", lambda argv: seen.append(argv) or 2)
     batch.main(["--n", "1", "--policy", "random"])
+    batch.main(["--n", "1", "--policy", "random", "--match-solver"])
     batch.main(["--n", "1", "--policy", "random", "--no-match-solver"])
-    assert "--no-match-solver" not in seen[0] and "--no-match-solver" in seen[1]
+    flags = [[a for a in argv if a.endswith("match-solver")] for argv in seen]
+    assert flags == [[], ["--match-solver"], ["--no-match-solver"]]
 
 
 def test_launch_refuses_a_missing_w_export_naming_the_off_switch(tmp_path):
