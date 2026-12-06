@@ -238,6 +238,13 @@
 //!   never meets the portal is the same bit for bit under either setting; one that meets it
 //!   differs only from that choice on. The potion verbs (legal at the page as at every
 //!   decision) wait for the next decision, as at a single-legal step.
+//! - **The Secret Portal by value** ([`StsConfig::secret_portal_by_value`], **off by default**,
+//!   read only with the rule on): the rule's click is not applied, and the first page reaches the
+//!   caller as an EVENT decision of its two rows, which the caller decides by the win-probability
+//!   networks (`sts_bridge.portal_values`: take iff the estimate after taking beats the one after
+//!   leaving, both read over the same determinized worlds, so no hidden state is read). Taking
+//!   goes to the ACCEPT page and from it straight into the act's boss room (:57-67), leaving to
+//!   the LEAVE page and the map (:71). Off, the env is the rule's bit for bit.
 //!
 //! **Allocation.** A step that does not start an episode allocates nothing fresh: the engine's
 //! decision path reuses its buffers (its own gate, `sts-engine/tests/it/alloc.rs`), and so do the
@@ -486,6 +493,16 @@ pub struct StsConfig {
     /// claim (the export replays it, the oracle driver and the bridge send it). Inert in combat
     /// episodes (no event).
     pub secret_portal_decline: bool,
+    /// The Secret Portal by value instead of by rule (module docs "The Secret Portal by value"):
+    /// **default `false`**, read only with [`StsConfig::secret_portal_decline`] on. On,
+    /// [`EnvGame::forced_action`] does not click leave at the event's first page: the page is an
+    /// EVENT decision of two legal rows (`opt 0` take, `opt 1` leave,
+    /// J:events/beyond/SecretPortal.java:25-29) that the CALLER decides by comparing the
+    /// win-probability of the two (`sts_bridge.portal_values`), never the policy's logits. The
+    /// event is drawn as before (every RNG stream untouched), so a run that never meets it is the
+    /// same bit for bit. Written into the config's `Debug` text only when on, so the bytes of every
+    /// config without it are unchanged. Inert in combat episodes (no event).
+    pub secret_portal_by_value: bool,
     /// Cards added to every episode's deck after the starter's cards (the Ironclad's ten; the
     /// class's, [`starter_deck_len`]), in this order
     /// (every sampler; default none). A curriculum and test knob: [`StsConfig::with_selects`]
@@ -576,6 +593,7 @@ impl Default for StsConfig {
             discard_only_for_waiting_potion: true,
             run_ends_at_kill: true,
             secret_portal_decline: true,
+            secret_portal_by_value: false,
             deck_extra: Vec::new(),
             relics_extra: Vec::new(),
             potions: Vec::new(),
@@ -616,6 +634,7 @@ impl fmt::Debug for StsConfig {
             discard_only_for_waiting_potion,
             run_ends_at_kill,
             secret_portal_decline,
+            secret_portal_by_value,
             deck_extra,
             relics_extra,
             potions,
@@ -659,8 +678,11 @@ impl fmt::Debug for StsConfig {
             .field("ascension", ascension)
             .field("scenarios", scenarios)
             .field("exam", exam)
-            .field("final_act", final_act)
-            .finish()
+            .field("final_act", final_act);
+        if *secret_portal_by_value {
+            d.field("secret_portal_by_value", secret_portal_by_value);
+        }
+        d.finish()
     }
 }
 
@@ -3828,11 +3850,14 @@ impl EnvGame for StsGame {
     ///   Keep by rule");
     /// - with [`StsConfig::secret_portal_decline`] (on by default), at the Secret Portal's first
     ///   page the leave button ([`SECRET_PORTAL_LEAVE`]: the rule of module docs "The Secret
-    ///   Portal by rule"; [`StsGame::at_secret_portal_choice`]).
+    ///   Portal by rule"; [`StsGame::at_secret_portal_choice`]), unless
+    ///   [`StsConfig::secret_portal_by_value`] leaves the page to the caller.
     fn forced_action(&mut self) -> Option<Action> {
         match self.phase {
             Phase::At(DecisionKind::Event)
-                if self.cfg.secret_portal_decline && self.at_secret_portal_choice() =>
+                if self.cfg.secret_portal_decline
+                    && !self.cfg.secret_portal_by_value
+                    && self.at_secret_portal_choice() =>
             {
                 self.refresh_legal();
                 // (Always enabled: the page's two buttons are never disabled, :27-28.)
@@ -4275,5 +4300,30 @@ mod tests {
         ] {
             assert!(split_move(id).is_none(), "{id:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod secret_portal_by_value_tests {
+    use super::StsConfig;
+
+    /// Off by default, and absent from the config's `Debug` text unless on: every config of
+    /// before the flag keeps its bytes.
+    #[test]
+    fn default_off_keeps_the_config_bytes() {
+        let off = StsConfig::default();
+        assert!(off.secret_portal_decline);
+        assert!(!off.secret_portal_by_value);
+        assert!(!format!("{off:?}").contains("secret_portal_by_value"));
+        let on = StsConfig {
+            secret_portal_by_value: true,
+            ..StsConfig::default()
+        };
+        let text = format!("{on:?}");
+        assert!(text.contains("secret_portal_by_value: true"));
+        assert_eq!(
+            text.replace(", secret_portal_by_value: true", ""),
+            format!("{off:?}")
+        );
     }
 }

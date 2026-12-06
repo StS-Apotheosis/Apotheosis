@@ -305,6 +305,14 @@ impl PyEnvEpisode {
         self.slot.game.terminal_outcome()
     }
 
+    /// Whether the decision is the Secret Portal's first page, take (row 0) or leave (row 1)
+    /// (`StsGame::at_secret_portal_choice`; public: the page is on screen). A decision only under
+    /// `secret_portal_by_value` (or with `secret_portal_decline` off).
+    #[getter]
+    fn at_secret_portal_choice(&self) -> bool {
+        self.slot.game.at_secret_portal_choice()
+    }
+
     /// Every engine input the episode applied, in order (protocol strings; auto-applied ones
     /// included).
     fn inputs(&self) -> Vec<String> {

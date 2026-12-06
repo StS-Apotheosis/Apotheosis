@@ -243,6 +243,11 @@ page after the decline (one button, which opens the map) is an EVENT decision as
 or a row of one counted action under ``afterstate_nodes``). A rule of play (the bridge plays by the checkpoint's: the
 decline is an input the env applied, which the bridge sends to the real game; `eval.warn_auto_claim_potions` warns on a
 mismatch).
+``secret_portal_by_value`` (**false** by default; read only with ``secret_portal_decline`` on): the decline is not applied,
+and the portal's first page is an EVENT decision of its two rows (row 0 take, row 1 leave; ``EnvEpisode.
+at_secret_portal_choice``) that the caller decides by value (the bridge's ``sts_bridge.portal_values``: take iff the
+win probability after taking, read by V at the boss fight's first turn, beats the one after leaving, read by W at the map
+screen, over the same determinized worlds). Off, the env is unchanged.
 ``exam`` (act only; schema 1.12; notes/design.md "The Act-2 exam"): ``{"encounters": [keys],
 "heal": "ascension"}``. ``ACT_END`` is then not terminal: the run goes through the next act's
 ``dungeonTransitionSetup`` (the heal: 75% of the missing HP from A5, all of it below; the
