@@ -814,9 +814,9 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                  f"shows in the advisor's panel alone, not on the marks (they need version {WINIF_MOD_VERSION}: rebuild it "
                  "with java/bridge-mod/build.sh); the run plays on")
     if adv is not None and adv.win is not None and WINIF_MOD_VERSION <= mod.get("version", 1) < TARGETS_MOD_VERSION:
-        link.log(f"the bridge mod is version {mod.get('version', 1)}: an aimed card's or potion's win rates show stacked on "
-                 f"the card, not at each monster (version {TARGETS_MOD_VERSION} draws them there: rebuild it with "
-                 "java/bridge-mod/build.sh); the run plays on")
+        link.log(f"the bridge mod is version {mod.get('version', 1)}: an aimed card's or potion's targets show as a label "
+                 f"each, not one summed label on the card with each target's win rate at its monster (version "
+                 f"{TARGETS_MOD_VERSION} draws them so: rebuild it with java/bridge-mod/build.sh); the run plays on")
     if sh.character != "ironclad" and mod.get("version", 1) < CHARS_MOD_VERSION:
         link.log(f"the bridge mod is version {mod.get('version', 1)}: the stance, the orb slots, Mantra gained, the orbs "
                  f"channelled and the last card's type are not compared (version {CHARS_MOD_VERSION} reports them: rebuild "

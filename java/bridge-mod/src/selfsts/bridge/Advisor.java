@@ -45,6 +45,7 @@ import com.megacrit.cardcrawl.ui.buttons.SingingBowlButton;
 import com.megacrit.cardcrawl.ui.buttons.SkipCardButton;
 import com.megacrit.cardcrawl.ui.campfire.AbstractCampfireOption;
 import com.megacrit.cardcrawl.ui.panels.EnergyPanel;
+import com.megacrit.cardcrawl.ui.panels.PotionPopUp;
 import communicationmod.ChoiceScreenUtils;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
@@ -88,10 +89,17 @@ import java.util.List;
  * {@code seq}: nothing fades in again), drawn as a second label above the probability's, in the style's {@code win}
  * colour (blue by default); the panel's segments of colour {@code win} are drawn in it too ({@link #winColor}).
  *
- * <p><b>One number per target</b> (version 21): where two marks or more aim the same card or potion at different
- * monsters ({@code play 3 0}, {@code play 3 1}), each mark's labels are drawn at its monster, not stacked on the card
- * ({@link #fan}); label blocks that would overlap are stacked upward ({@link #stack}), the leftmost on top, so they
- * read top-down as left-to-right.
+ * <p><b>One label per card, a win rate per target</b> (version 22; the user, 2026-12-06: at 2 Lice the recommended
+ * Headbutt showed no number on itself while Strike and Defend showed a bare 1% with no target named). The agent sends
+ * every target of an aimed card or potion as a mark of its own ({@code play 3 0}, {@code play 3 1}), and the mod
+ * folds them ({@link #group}): the card (or potion) carries ONE label, the probability summed over its targets and
+ * the best target's win rate ({@link #best}), framed by the reticle's four corners in small (it is aimed). At the
+ * monsters, the targets of one card alone ({@link #focus}): the card under the mouse or being dragged ({@code
+ * AbstractPlayer.hoveredCard}, {@code isDraggingCard}: J:characters/AbstractPlayer.java:146,149, set by the hand's
+ * hover at :807-820), a potion under the mouse or in its pop-up's targeting, else the recommended one's: a reticle
+ * each and its win rate alone, on a pill of the win colour with dark text (a label of a mark's own is light text on
+ * black). Label blocks that would overlap are stacked upward ({@link #stack}), the leftmost on top, so they read
+ * top-down as left-to-right.
  *
  * <p><b>Render- and input-only.</b> Nothing of the game's is written: the hotkey flips this class's flag, the
  * drawing reads hitboxes and card positions. A failure turns the advisor's drawing off for the run.
@@ -100,7 +108,9 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
   public static final String AUTOPLAY_PROPERTY = "selfsts.autoplay";
   public static final String KEY_PROPERTY = "selfsts.advisor.key";
   static final long STALE_NANOS = 4_000_000_000L;
-  static final int MAX_MARKS = 8;
+  /** The most options the agent marks (its advisor.MARKS: a card's targets are one), and the most marks read (MARK_ROWS). */
+  static final int MAX_MARKS = 12;
+  static final int MAX_ROWS = 64;
   static final float FADE_SECONDS = 0.22F;
 
   /** Who plays: the agent (true) or the human (false). Written by the hotkey alone, on the game's thread. */
@@ -163,8 +173,9 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     String win;
     Object source;  // a target's card or potion
     Spot of;  // a target's card or potion spot
-    boolean labeled;  // a target that carries its mark's labels ({@link #fan})
-    boolean quiet;  // a card or potion whose labels are drawn at its targets instead
+    int aims;  // a card or potion spot carrying its targets' label: how many ({@link #group})
+    boolean dup;  // a card or potion spot whose label (and reticle) another of the same thing carries
+    boolean shown;  // a target of the focused card or potion ({@link #focus}): its reticle and win rate are drawn
   }
 
   /** The cards used so far ({@link #receiveCardUsed}): how many, and the uuids of the last {@link #USED_KEPT}. */
@@ -293,7 +304,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
       }
       if (o.has("marks")) {
         for (JsonElement me : o.getAsJsonArray("marks")) {
-          if (p.marks.size() >= MAX_MARKS) {
+          if (p.marks.size() >= MAX_ROWS) {
             break;
           }
           JsonObject mo = me.getAsJsonObject();
@@ -618,38 +629,110 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
         // An index past the screen's list, a slot gone: nothing to mark.
       }
     }
-    fan();
+    group();
   }
 
   /**
-   * The best-ranked aimed card or potion with two targeted marks or more: each of its marks' labels moves to the
-   * mark's monster (one number per target). Other aimed things keep their labels on themselves.
+   * The marks of one card or potion aimed at several monsters, folded: its best-ranked spot carries the label (the
+   * targets' probabilities summed, the best win rate among them, how many), its other spots none; the focused one's
+   * targets are drawn at the monsters ({@link #focus}), the others' not at all.
    */
-  private static void fan() {
-    Spot best = null;
+  private static void group() {
+    IdentityHashMap<Object, Spot> heads = new IdentityHashMap<>();
     for (Spot sp : spots) {
-      if (sp.target && sp.source != null && (best == null || sp.rank < best.rank)) {
-        best = sp;
-      }
-    }
-    if (best == null) {
-      return;
-    }
-    int n = 0;
-    for (Spot sp : spots) {
-      n += sp.target && sp.source == best.source ? 1 : 0;
-    }
-    if (n < 2) {
-      return;
-    }
-    for (Spot sp : spots) {
-      if (sp.target && sp.source == best.source) {
-        sp.labeled = true;
-        if (sp.of != null) {
-          sp.of.quiet = true;
+      if (sp.target && sp.of != null) {
+        Spot h = heads.get(sp.source);
+        if (h == null || sp.of.rank < h.rank) {
+          heads.put(sp.source, sp.of);
         }
       }
     }
+    for (Spot sp : spots) {
+      if (sp.target && sp.of != null && heads.get(sp.source) != sp.of) {
+        sp.of.dup = true;
+      }
+    }
+    for (java.util.Map.Entry<Object, Spot> e : heads.entrySet()) {
+      Spot h = e.getValue();
+      float sum = -1.0F;
+      ArrayList<String> wins = new ArrayList<>();
+      for (Spot sp : spots) {
+        if (sp.target && sp.source == e.getKey()) {
+          h.aims++;
+          sum = sp.p < 0.0F ? sum : Math.max(sum, 0.0F) + sp.p;
+          wins.add(sp.win);
+        }
+      }
+      h.p = sum;
+      h.win = best(wins.toArray(new String[0]));
+    }
+    Object f = focus(heads);
+    for (Spot sp : spots) {
+      sp.shown = sp.target && sp.source == f;
+    }
+  }
+
+  /**
+   * The card or potion whose targets are drawn at the monsters: of the aimed ones marked, the hand card under the
+   * mouse or dragged (J:characters/AbstractPlayer.java:146,149), the potion whose pop-up is targeting (its private
+   * {@code potion}: J:ui/panels/PotionPopUp, read by reflection) or under the mouse ({@code hb.hovered}), else the
+   * best-ranked one.
+   */
+  private static Object focus(IdentityHashMap<Object, Spot> heads) {
+    AbstractPlayer pl = AbstractDungeon.player;
+    if (pl.hoveredCard != null && heads.containsKey(pl.hoveredCard)) {
+      return pl.hoveredCard;
+    }
+    try {
+      PotionPopUp pop = AbstractDungeon.topPanel.potionUi;
+      if (!pop.isHidden) {
+        Object po = ReflectionHacks.getPrivate(pop, PotionPopUp.class, "potion");
+        if (po != null && heads.containsKey(po)) {
+          return po;
+        }
+      }
+    } catch (RuntimeException e) {
+      // (A pop-up whose field moved: the hover below still focuses a potion.)
+    }
+    for (AbstractPotion po : pl.potions) {
+      if (po.hb.hovered && heads.containsKey(po)) {
+        return po;
+      }
+    }
+    Object f = null;
+    int rank = Integer.MAX_VALUE;
+    for (java.util.Map.Entry<Object, Spot> e : heads.entrySet()) {
+      if (e.getValue().rank < rank) {
+        rank = e.getValue().rank;
+        f = e.getKey();
+      }
+    }
+    return f;
+  }
+
+  /**
+   * The best of some win rates as the agent wrote them ({@code 91.3%}, {@code ~95.1%}: tied with the best within noise;
+   * null: not known yet): the highest by value (the text with its {@code ~} and {@code %} off), returned as written;
+   * null when none is known. Pure (the check calls it).
+   */
+  public static String best(String[] wins) {
+    String out = null;
+    float top = -1.0F;
+    for (String w : wins) {
+      if (w == null) {
+        continue;
+      }
+      try {
+        float v = Float.parseFloat(w.trim().replace("~", "").replace("%", ""));
+        if (v > top) {
+          top = v;
+          out = w;
+        }
+      } catch (NumberFormatException e) {
+        // (Not a number: not comparable, not shown.)
+      }
+    }
+    return out;
   }
 
   /** The spot just added, as the target of {@code source}'s spot {@code of}. */
@@ -939,6 +1022,9 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
       float breathe = (float) Math.sin(phase(p) * 2.0 * Math.PI);
       ArrayList<Block> blocks = new ArrayList<>();
       for (Spot sp : spots) {
+        if ((sp.target && !sp.shown) || sp.dup) {
+          continue;
+        }
         Color col = sp.rank == 0 ? p.color : p.alt;
         float strength = clamp((sp.rank == 0 ? p.glow : p.altGlow) * a, 0.0F, 1.0F);
         if (sp.card == null) {
@@ -946,14 +1032,20 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
           reticle(sb, sp.cx, sp.cy, sp.w, sp.h, off, col, strength);
         }
         // The labels, stacked upward from the mark: the policy's probability, then the win rate if the action is
-        // taken (it arrives a moment later, so it is the upper one: the probability never moves).
-        boolean prob = sp.p >= 0.0F && !(sp.rank == 0 && !p.topLabel);
-        if ((sp.target && !sp.labeled) || sp.quiet || !p.labels || (!prob && sp.win == null)) {
+        // taken (it arrives a moment later, so it is the farther one: the probability never moves). A target's is its
+        // win rate alone (the card carries the probability: {@link #group}). A mark whose stack would reach the top
+        // bar (the belt's potions) stacks downward instead ({@link #labelY}).
+        boolean prob = !sp.target && sp.p >= 0.0F && !(sp.rank == 0 && !p.topLabel);
+        if (!p.labels || (!prob && sp.win == null)) {
           continue;
         }
+        int count = (prob ? 1 : 0) + (sp.win == null ? 0 : 1);
         Block b = new Block();
+        b.pill = sp.target;
+        b.aimed = sp.aims > 0;
         b.font = sp.rank == 0 ? header : text;
         float row = b.font.getCapHeight() + 14.0F * s;
+        b.down = sp.card == null && labelY(sp.cy, sp.h, 0, count, row, s, Settings.HEIGHT - TOPBAR_H * s) < sp.cy;
         b.alpha = sp.rank == 0 ? a : 0.8F * a;
         for (int k = 0; k < 2; k++) {
           String label = k == 0 ? (prob ? Math.round(sp.p * 100.0F) + "%" : null) : sp.win;
@@ -969,7 +1061,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
             ly = sp.card.current_y + (float) Math.cos(rad) * up;
           } else {
             lx = sp.cx;
-            ly = sp.cy + sp.h / 2.0F + 20.0F * s + n * row;
+            ly = labelY(sp.cy, sp.h, n, count, row, s, Settings.HEIGHT - TOPBAR_H * s);
           }
           float w = FontHelper.getWidth(b.font, label, 1.0F) + 16.0F * s;
           b.texts.add(label);
@@ -985,18 +1077,28 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
       }
       float[] left = new float[blocks.size()], right = new float[blocks.size()];
       float[] bottom = new float[blocks.size()], top = new float[blocks.size()];
+      boolean[] down = new boolean[blocks.size()];
       for (int i = 0; i < blocks.size(); i++) {
         Block b = blocks.get(i);
         left[i] = b.left;
         right[i] = b.right;
         bottom[i] = b.bottom;
         top[i] = b.top;
+        down[i] = b.down;
       }
-      float[] up = stack(left, right, bottom, top, 2.0F * s);
+      float[] up = stack(left, right, bottom, top, down, 2.0F * s);
       for (int i = 0; i < blocks.size(); i++) {
         Block b = blocks.get(i);
         for (int k = 0; k < b.texts.size(); k++) {
-          label(sb, b.font, b.texts.get(k), b.xs.get(k), b.ys.get(k) + up[i], b.colors.get(k), b.alpha);
+          label(sb, b.font, b.texts.get(k), b.xs.get(k), b.ys.get(k) + up[i], b.colors.get(k), b.alpha, b.pill);
+        }
+        if (b.aimed) {  // (the aimed cue: the reticle's corners in small around the card's label)
+          float in = 2.0F * s;
+          scratch.set(b.colors.get(0));
+          small(sb, b.left - in, b.top + up[i] + in, false, false, scratch, b.alpha);
+          small(sb, b.right + in, b.top + up[i] + in, true, false, scratch, b.alpha);
+          small(sb, b.left - in, b.bottom + up[i] - in, false, true, scratch, b.alpha);
+          small(sb, b.right + in, b.bottom + up[i] - in, true, true, scratch, b.alpha);
         }
       }
     } catch (Throwable e) {
@@ -1009,6 +1111,9 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
   static final class Block {
     BitmapFont font;
     float alpha;
+    boolean pill;  // a target's win rate: dark text on the win colour
+    boolean aimed;  // a card's or potion's folded label: framed by small reticle corners
+    boolean down;  // stacked below its mark ({@link #labelY}): it gives way downward ({@link #stack})
     final ArrayList<String> texts = new ArrayList<>();
     final ArrayList<Color> colors = new ArrayList<>();
     final ArrayList<Float> xs = new ArrayList<>();
@@ -1017,12 +1122,34 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
   }
 
   /**
-   * How far up each label block moves so none overlaps another (y grows upward): the blocks are placed from the
-   * rightmost to the leftmost, each at its own height unless it overlaps one already placed, then just above it (and
-   * {@code gap}), again until it overlaps none. A lone block stays where it is; of overlapping ones the leftmost ends
-   * on top, so they read top-down as left-to-right. Pure (the check calls it).
+   * The game's top bar's height at scale 1 (J:com/megacrit/cardcrawl/ui/panels/TopPanel.java static init: TOPBAR_H =
+   * 128 * Settings.scale off mobile; private there). The belt's potions sit in it (J:TopPanel potionX, AbstractPotion
+   * posY), so labels stacked upward from them run off the window.
    */
-  public static float[] stack(float[] left, float[] right, float[] bottom, float[] top, float gap) {
+  public static final float TOPBAR_H = 128.0F;
+
+  /**
+   * The centre of a non-card mark's {@code n}th label of {@code count} ({@code row} apart, y grows upward): stacked
+   * upward from the top of the mark's box ({@code cy}, {@code h} high); downward from its bottom when the upward stack
+   * would reach past {@code ceiling} (the window's height less the top bar: the belt's potions; the shop's sit
+   * mid-screen and keep theirs above). Pure (the check calls it).
+   */
+  public static float labelY(float cy, float h, int n, int count, float row, float s, float ceiling) {
+    float lift = 20.0F * s;
+    if (cy + h / 2.0F + lift + (count - 1) * row + row / 2.0F > ceiling) {
+      return cy - h / 2.0F - lift - n * row;
+    }
+    return cy + h / 2.0F + lift + n * row;
+  }
+
+  /**
+   * How far each label block moves so none overlaps another (y grows upward; negative: down): the blocks are placed
+   * from the rightmost to the leftmost, each at its own height unless it overlaps one already placed, then just past
+   * it (and {@code gap}): above it, or below it for a block stacked below its mark ({@code down}: it gives way away from
+   * the top bar), again until it overlaps none. A lone block stays where it is; of overlapping upward ones the leftmost
+   * ends on top, so they read top-down as left-to-right. Pure (the check calls it).
+   */
+  public static float[] stack(float[] left, float[] right, float[] bottom, float[] top, boolean[] down, float gap) {
     int n = left.length;
     Integer[] order = new Integer[n];
     for (int i = 0; i < n; i++) {
@@ -1038,7 +1165,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
         for (int j : placed) {
           if (left[i] < right[j] && left[j] < right[i] && bottom[i] + up[i] < top[j] + up[j]
               && bottom[j] + up[j] < top[i] + up[i]) {
-            up[i] = top[j] + up[j] + gap - bottom[i];
+            up[i] = down[i] ? bottom[j] + up[j] - gap - top[i] : top[j] + up[j] + gap - bottom[i];
             moved = true;
           }
         }
@@ -1048,15 +1175,29 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     return up;
   }
 
-  private static void label(SpriteBatch sb, BitmapFont font, String msg, float x, float y, Color col, float alpha) {
+  private static void label(SpriteBatch sb, BitmapFont font, String msg, float x, float y, Color col, float alpha, boolean pill) {
     float s = Settings.scale;
     float w = FontHelper.getWidth(font, msg, 1.0F) + 16.0F * s;
     float h = font.getCapHeight() + 14.0F * s;
-    sb.setColor(0.0F, 0.0F, 0.0F, 0.55F * alpha);
-    sb.draw(ImageMaster.WHITE_SQUARE_IMG, x - w / 2.0F, y - h / 2.0F, w, h);
-    scratch.set(col);
-    scratch.a = alpha;
+    if (pill) {
+      sb.setColor(col.r, col.g, col.b, 0.92F * alpha);
+      sb.draw(ImageMaster.WHITE_SQUARE_IMG, x - w / 2.0F, y - h / 2.0F + 2.0F * s, w, h - 4.0F * s);
+      sb.draw(ImageMaster.WHITE_SQUARE_IMG, x - w / 2.0F + 2.0F * s, y - h / 2.0F, w - 4.0F * s, h);
+      scratch.set(0.05F, 0.07F, 0.10F, alpha);
+    } else {
+      sb.setColor(0.0F, 0.0F, 0.0F, 0.55F * alpha);
+      sb.draw(ImageMaster.WHITE_SQUARE_IMG, x - w / 2.0F, y - h / 2.0F, w, h);
+      scratch.set(col);
+      scratch.a = alpha;
+    }
     FontHelper.renderFontCentered(sb, font, msg, x, y, scratch);
+  }
+
+  /** A reticle corner at half size (the aimed cue), its tip at (x, y). */
+  private static void small(SpriteBatch sb, float x, float y, boolean flipX, boolean flipY, Color col, float alpha) {
+    float s = Settings.scale * 0.5F;
+    sb.setColor(col.r, col.g, col.b, alpha);
+    sb.draw(ImageMaster.RETICLE_CORNER, x - 18.0F, y - 18.0F, 18.0F, 18.0F, 36.0F, 36.0F, s, s, 0.0F, 0, 0, 36, 36, flipX, flipY);
   }
 
   /** The game's targeting reticle (J:core/AbstractCreature.java:881-887, 1131-1170) around a box, in {@code col}. */

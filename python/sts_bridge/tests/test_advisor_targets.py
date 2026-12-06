@@ -1,5 +1,5 @@
-"""The advisor marks every target of the network's choice (`advisor.target_group`, `Advisor._targeted`), so each gets
-its own win rate: run with ``python -m pytest python/sts_bridge/tests/test_advisor_targets.py``."""
+"""The advisor counts a card's or potion's targets as one option (`advisor.target_group`, `advisor.grouped`: the
+probability summed) and marks every target of a marked one, so each gets its own win rate: run with ``python -m pytest python/sts_bridge/tests/test_advisor_targets.py``."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from sts_bridge import advisor
-from sts_bridge.advisor import MARKS, Advisor, target_group
+from sts_bridge.advisor import MARK_ROWS, MARKS, Advisor, grouped, target_group
 
 LEGAL = ["end", "play 0 t0", "play 0 t1", "play 0 t2", "play 1 tn", "play 2 t0", "play 2 t1",
          "potion 0 t0", "potion 0 t1", "potion 1 tn"]
@@ -25,10 +25,9 @@ def test_target_group_aimed(x, want):
     assert target_group(x, LEGAL) == want
 
 
-def test_target_group_picks():
+def test_target_group_picks_are_cards_of_their_own():
     legal = ["pick grid 0", "pick grid 1", "pick grid 2", "confirm", "pick hand 0"]
-    assert target_group("pick grid 1", legal) == ["pick grid 0", "pick grid 1", "pick grid 2"]
-    assert target_group("pick hand 0", legal) == ["pick hand 0"]
+    assert target_group("pick grid 1", legal) == ["pick grid 1"]
     assert target_group("opt 1", ["opt 0", "opt 1"]) == ["opt 1"]
 
 
@@ -69,44 +68,62 @@ def _recommend(adv: Advisor, inputs: list[str]) -> dict:
         adv.close()
 
 
+CUT = {"min_p": 0.10, "max_marks": 4}  # a cutoff (the defaults before the user's 2026-12-06 "show everything")
+
+
 def test_every_target_of_the_choice_is_marked(monkeypatch):
     monkeypatch.setattr(advisor, "describe", lambda x, kind, gs, eng: x)
     inputs = ["end", "play 0 t0", "play 0 t1", "play 0 t2", "play 1 tn"]
     # The network plays card 0 at monster 1, almost surely: the other two targets are far under min_p.
-    rec = _recommend(_advisor([0.0, -6.0, 8.0, -5.0, 1.0]), inputs)
+    rec = _recommend(_advisor([0.0, -6.0, 8.0, -5.0, 1.0], **CUT), inputs)
     marked = [inputs[a] for a in rec["mark_actions"]]
-    assert marked[0] == "play 0 t1"
-    assert marked[1:3] == ["play 0 t2", "play 0 t0"]  # by the policy's probability
+    assert marked[:3] == ["play 0 t1", "play 0 t2", "play 0 t0"]  # the choice's own, then by probability
     assert [o["input"] for o in rec["options"]] == marked  # each target is an option: winif estimates it
     assert all(m["uuid"] == "u0" for m in rec["marks"][:3])
     assert rec["shown"][1][0] == 1 and rec["shown"][2][0] == 2
 
 
-def test_targets_off_keeps_min_p(monkeypatch):
+def test_a_split_card_clears_min_p_on_its_sum(monkeypatch):
+    """2 Lice: a card the policy splits between two targets (each under min_p, the sum over it) is marked, both targets."""
     monkeypatch.setattr(advisor, "describe", lambda x, kind, gs, eng: x)
-    inputs = ["end", "play 0 t0", "play 0 t1", "play 0 t2", "play 1 tn"]
-    rec = _recommend(_advisor([0.0, -6.0, 8.0, -5.0, 1.0], targets=False), inputs)
-    assert [inputs[a] for a in rec["mark_actions"]] == ["play 0 t1"]
+    inputs = ["end", "play 0 t0", "play 0 t1", "play 1 tn", "play 2 t0", "play 2 t1"]
+    p = np.array([0.70, 0.07, 0.07, 0.06, 0.05, 0.05])
+    rec = _recommend(_advisor(list(np.log(p)), **CUT), inputs)
+    assert [inputs[a] for a in rec["mark_actions"]] == ["end", "play 0 t0", "play 0 t1", "play 2 t0", "play 2 t1"]
+    assert [m["p"] for m in rec["marks"][1:3]] == [0.07, 0.07]  # each target its own p: the mod sums them
 
 
-def test_max_targets_and_the_mod_cap(monkeypatch):
+def test_the_cap_counts_cards_not_targets(monkeypatch):
     monkeypatch.setattr(advisor, "describe", lambda x, kind, gs, eng: x)
-    inputs = [f"pick grid {i}" for i in range(12)] + ["confirm"]
-    logits = [10.0] + [float(-i) for i in range(1, 12)] + [9.0]
-    rec = _recommend(_advisor(logits, max_targets=4), inputs)
-    assert [inputs[a] for a in rec["mark_actions"]] == ["pick grid 0", "pick grid 1", "pick grid 2", "pick grid 3", "confirm"]
-    rec = _recommend(_advisor(logits, max_targets=50, max_marks=4), inputs)
-    assert len(rec["mark_actions"]) == MARKS
-    assert [inputs[a] for a in rec["mark_actions"]][-1] == "pick grid 7"  # the choice's targets first, to the cap
+    inputs = [f"play {h} t{t}" for h in range(6) for t in range(3)] + ["end"]
+    rec = _recommend(_advisor([0.0] * len(inputs), max_marks=4), inputs)
+    marked = [inputs[a] for a in rec["mark_actions"]]
+    assert len({x.split()[1] for x in marked if x != "end"}) + ("end" in marked) == 4
+    assert len(marked) == 1 + 3 * 3 or len(marked) == 4 * 3  # whole cards, every target
+    rec = _recommend(_advisor([0.0] * len(inputs), min_p=0.0, max_marks=12), inputs)
+    assert len(rec["mark_actions"]) == len(inputs)  # 7 options under MARKS: everything
 
 
-def test_style_keys_checked():
-    assert advisor._fits("targets", True) and not advisor._fits("targets", 1)
-    assert advisor._fits("max_targets", 6) and not advisor._fits("max_targets", "6")
+def test_the_mod_caps(monkeypatch):
+    monkeypatch.setattr(advisor, "describe", lambda x, kind, gs, eng: x)
+    inputs = [f"pick grid {i}" for i in range(20)] + ["confirm"]
+    logits = [10.0] + [float(-i) for i in range(1, 20)] + [9.0]
+    rec = _recommend(_advisor(logits, min_p=0.0, max_marks=50), inputs)
+    assert len(rec["mark_actions"]) == MARKS == 12
+    assert [inputs[a] for a in rec["mark_actions"]][:2] == ["pick grid 0", "confirm"]
+    p = np.ones(MARK_ROWS + 10) / (MARK_ROWS + 10)
+    many = {i: f"potion 0 t{i}" for i in range(MARK_ROWS + 10)}
+    assert len(grouped(0, many, p, 0.0, 12)) == MARK_ROWS  # a lone option is cut to the rows, never dropped
+    two = {**many, len(many): "end"}
+    assert grouped(len(many), two, np.append(p, 1.0), 0.0, 12) == [len(many)]  # a whole option or none
 
 
-@pytest.mark.parametrize("verb", ["pick", "play"])
-def test_each_target_gets_its_win_rate(verb):
+def test_targets_keys_retired():
+    assert "targets" not in advisor.STYLE and "max_targets" not in advisor.STYLE
+    assert "max_targets" not in advisor._KINDS  # `Advisor._style` skips a key not in STYLE: an old file still loads
+
+
+def test_each_target_gets_its_win_rate():
     """On the engine (a real shadow) with `winif`'s workers and their test stand-ins: the network's choice is one of
     several targets, and every target comes back with its own win rate."""
     import time
@@ -120,11 +137,11 @@ def test_each_target_gets_its_win_rate(verb):
         mask = sh.mask()
         acts = [(a, x) for a, x in sh.env.engine_actions() if mask[a]]
         legal = [x for _, x in acts]
-        group = next((g for g in (target_group(x, legal) for x in legal) if len(g) >= 2 and g[0].startswith(verb)), [])
+        group = next((g for g in (target_group(x, legal) for x in legal) if len(g) >= 2 and g[0].startswith("play")), [])
         if group:
             break
         sh.step(simple_policy(sh.observation(), mask))
-    assert group, f"seed 3 reached no {verb} with two targets"
+    assert group, "seed 3 reached no play with two targets"
     of = {x: a for a, x in acts}
 
     class Net:
