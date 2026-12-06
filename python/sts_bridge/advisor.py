@@ -48,7 +48,8 @@ network plays on from there: a mark's second label and the panel line's ``win 91
 ``win_color``; the mod's version 19). It needs the display's two networks (``job["w_model"]`` and ``job["v_model"]``:
 the default run's), is computed in `winif`'s worker processes after the recommendation is on screen, and arrives a
 moment later in the same payload (the same ``seq``: the marks do not fade in again). The style's ``win`` turns it off,
-``win_worlds`` sets the worlds it averages over. The recommendation stays the network's own choice: where a number says
+``win_worlds`` sets the worlds it averages over. A ``~`` before a win rate says its gap to the best is within the
+worlds' noise (`winif._ties`), and the panel's ``legend`` says what each colour's number is. The recommendation stays the network's own choice: where a number says
 another option is better, both are shown as they are.
 
 ``advisor.ndjson`` records each recommendation (each option's ``win`` when it arrived in time) and what the human then
@@ -104,6 +105,9 @@ STYLE = {"color": "5cff7a", "alt": "5cff7a", "glow": 1.0, "alt_glow": 0.45, "pul
          # The win rate if an option is taken (`sts_bridge.winif`; the mod's version 19 draws the marks' labels):
          # computed and shown at all, its colour (hex RRGGBB) and the determinized worlds each number averages over.
          "win": True, "win_color": "6fc3ff", "win_worlds": 8,
+         # The panel's key to the two numbers (the user, 2026-12-06: "something to show the user the difference of the
+         # green and blue number"): the pick chance and the win rate are two networks' answers and need not agree.
+         "legend": True,
          # Match and Keep (`sts.match_game_solver`; the mod's version 22): each face-down card's win rate if flipped next
          # (W at the map copy plus the solver's value of the flip) shown at all, and the seconds the agent holds each
          # flip for while the numbers show.
@@ -111,8 +115,21 @@ STYLE = {"color": "5cff7a", "alt": "5cff7a", "glow": 1.0, "alt_glow": 0.45, "pul
 MOD_STYLE = ("color", "alt", "glow", "alt_glow", "pulse", "labels", "top_label")
 # What each style key takes (`Advisor._style` keeps the default for anything else: the file is edited by hand while
 # the game runs, and neither a typo nor a null may stop the display, let alone the run).
+# The panel's key (style ``legend``): what each colour's number is, and the win rate's ``~``.
+LEGEND = [[["pick %", "adv"], ["  how often the network would pick it", "dim"]],
+          [["win %", "win"], ["  chance to win the run if you take it  (", "dim"], ["~", "win"],
+           [" = tied with the best, within noise)", "dim"]]]
+
+
+def win_text(o: dict) -> str:
+    """An option's win rate as the label's text: ``~`` before it when it ties the best (`winif._ties`)."""
+    from .winif import pct
+
+    return ("~" if o.get("win_tie") else "") + pct(o["win"])  # OPTIONAL-KEYS: no tie before the numbers arrive
+
+
 _KINDS = {**{k: ("bool", "true or false") for k in ("labels", "top_label", "prob_labels", "lines", "log", "log_on_screens",
-                                                    "deck", "win", "match")},
+                                                    "deck", "win", "match", "legend")},
           **{k: ("number", "a number") for k in ("glow", "alt_glow", "pulse", "min_p", "max_marks", "log_lines", "log_width",
                                                  "deck_scale", "deck_min_scale", "deck_rows", "win_worlds",
                                                  "match_hold")},
@@ -561,6 +578,7 @@ class Advisor:
                     w = (done.get("wins") or {}).get(o["action"]) or {}
                     if w.get("p") is not None:
                         o["win"], o["win_n"], got = round(float(w["p"]), 4), int(w["n"]), True
+                        o["win_tie"] = bool(w.get("tie"))  # OPTIONAL-KEYS: an older worker's summary has no tie
                 if not self.win_said:
                     self.win_said = True
                     self.log(f"advisor: the first win rates took {done.get('seconds')} s" + ("" if got else " and gave none"))
@@ -570,7 +588,7 @@ class Advisor:
                         self.log(f"advisor: win rates at decision {rec['decision']}: {e}")
                 if not got:
                     return
-                wins = {o["action"]: win_pct(o["win"]) for o in rec["options"] if o.get("win") is not None}
+                wins = {o["action"]: win_text(o) for o in rec["options"] if o.get("win") is not None}
                 for m, a in zip(rec["marks"], rec["mark_actions"]):
                     if a in wins:
                         m["win"] = wins[a]
@@ -591,17 +609,17 @@ class Advisor:
         lines = []
         if not self.style["lines"]:
             return lines
-        from .winif import pct as win_pct
-
         for o, (rank, text) in zip(rec["options"], rec["shown"]):
             if rank >= 3:
                 continue
             line = [["" if rank == 0 else "or ", "dim"], [o["label"], "adv" if rank == 0 else "text"], [f"  {text}", "dim"]]
             if o.get("win") is not None:
-                line.append([f"   win {win_pct(o['win'])}", "win"])
+                line.append([f"   win {win_text(o)}", "win"])
             lines.append(line)
         if rec.get("free_kill") and lines:
             lines[0].append(["  (free kill)", "dim"])
+        if lines and self.style["legend"]:
+            lines += LEGEND
         return lines
 
     def _recommend(self, sh, gs: dict, kind: str, cands, command, eng) -> dict | None:
