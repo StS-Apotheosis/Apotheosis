@@ -133,13 +133,9 @@ class Translator:
             if len(cards) != 12:
                 raise Unsupported(f"Match and Keep entered with {len(cards)} cards on the board")
             self.board = list(range(12))
-        if len(self.board) != len(cards):
-            raise Unsupported(f"Match and Keep: tracking {len(self.board)} cards, the board has {len(cards)}")
         i = int(inp.split()[1])
-        face_down = [int(x.split()[1]) for x in legal if x.startswith("opt ")]
-        order = sorted(_match_position(self.board[k]) for k in face_down)
+        j = self.match_choices(eng, legal)[i]
         pos = _match_position(self.board[i])
-        j = order.index(pos)
         # CommunicationMod labels a never-revealed card by its position, a seen one by its id.
         labels = cm_state.get("choice_list") or []
         want = {f"card{pos}", eng["cards"][cards[i]]["id"].lower()}
@@ -147,6 +143,17 @@ class Translator:
             raise Unsupported(f"Match and Keep: choice {j} is {labels[j]!r}, expected one of {sorted(want)}")
         self.flipped.append(i)
         return f"choose {j}"
+
+    def match_choices(self, eng: dict, legal: list[str]) -> dict[int, int]:
+        """``{k: j}``: our ``opt k`` at Match and Keep is the game's ``choose j``, for every face-down card (legal
+        ``opt``); the board as tracked, before this decision's flip (nothing changes)."""
+        cards = eng["room"]["event"]["f"]["cards"]
+        board = self.board if self.board is not None else list(range(12))
+        if len(board) != len(cards):
+            raise Unsupported(f"Match and Keep: tracking {len(board)} cards, the board has {len(cards)}")
+        face_down = [int(x.split()[1]) for x in legal if x.startswith("opt ")]
+        order = sorted(_match_position(board[k]) for k in face_down)
+        return {k: order.index(_match_position(board[k])) for k in face_down}
 
     def after(self, kind_before: str, eng_after: dict, kind_after: str) -> None:
         """Updates the board after an input was applied."""

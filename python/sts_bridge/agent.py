@@ -456,6 +456,11 @@ def run_shadow(job: dict, link: Link) -> dict:
     win-probability V) also at the start of each of the player's turns in a fight, from that third network, and
     the run's own end as the last point. Display only: it changes no play (tests/test_wtrack.py).
 
+    ``job["match_solver"]`` (``launch``'s default since 2026-12-05; ``--no-match-solver`` leaves it out): a W fit's export
+    pricing Match and Keep's cards for the engine's solver (`shadow`'s module docs, `match_values`), in the shadow and its
+    prediction alike; the tables set are the run's ``match_sets``, so its export line is refused (the actions alone replay
+    the rule). An export that cannot load ends the run before the game starts.
+
     ``job["take_free_kills"]`` (``launch``'s default; ``--no-take-free-kills`` off; the network's
     policy only): the bridge plays a free kill where the network's action would draw the
     training's free-kill penalty (`sts_bridge.take`), in the prediction too. Each take is logged,
@@ -555,6 +560,17 @@ def run_shadow(job: dict, link: Link) -> dict:
         # The job's class (``launch --character``; absent: the base's, the Ironclad's by default).
         env_base = with_character(env_base, job.get("character", character_of(env_base)))
 
+    wmatch = None
+    if job.get("match_solver"):
+        # Match and Keep's solver (``launch``'s default; `shadow`'s module docs): the W fit that prices the event's
+        # cards, in the played episode and its prediction alike. One that cannot load stops the run before the game.
+        from .net import Net
+
+        try:
+            wmatch = Net.load(job["match_solver"])
+        except (OSError, ValueError) as e:
+            return {"ok": False, "class": "match_solver",
+                    "why": f"Match and Keep's solver: cannot load {job['match_solver']} ({e}); --no-match-solver plays the rule"}
     search_kw = None
     if policy == "net" and job.get("search") == "full":
         # The full-strength search by the trainer's own code (`search_torch`'s module docs; torch: this interpreter is
@@ -587,7 +603,7 @@ def run_shadow(job: dict, link: Link) -> dict:
         try:  # a failing prediction ends the run (as before the search): its workers and the run's stop first
             ahead = Taker(ahead_choose, logits) if take else ahead_choose
             predicted = simulate(job["seed_long"], job["ascension"], ahead, env_base=env_base, stop=stop,
-                                 final_act=final_act, free_kill=False)
+                                 final_act=final_act, free_kill=False, match_solver=wmatch)
             if take:
                 # The decisions of its takes (the run's must be the same), and any that did not end a fight.
                 predicted["free_kills_taken"] = [t["decision"] for t in ahead.taken]
@@ -613,7 +629,7 @@ def run_shadow(job: dict, link: Link) -> dict:
     # HUD and the taker run it on copies (`take.detect`), so the env the network plays is the same
     # with the HUD on and off by construction (the review, 2026-10-07; the HUD off, the default, means no extra work).
     sh = Shadow(job["seed_long"], job["ascension"], env_base=env_base, stop=stop, final_act=final_act,
-                free_kill=False)
+                free_kill=False, match_solver=wmatch)
     if policy == "net":
         # Schema minors only append (notes/design.md "Interface freeze"): an older checkpoint
         # reads a newer env's tables at its own offsets. Values can still move: 1.20 changes
@@ -756,7 +772,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     ``canon_diffs``, ``canon_extras_diffs``, ``canon_no_reply``) and changes no play;
     ``job["recover_adopt_every"]`` adopts it."""
     from .advisor import (ADVISOR_MOD_VERSION, DECK_MOD_VERSION, HAND_WAITS, LOG_MOD_VERSION, LOST_POLLS, POLL_FRAMES, THOUGHT,
-                          TARGETS_MOD_VERSION, WIN_MOD_VERSION, WINIF_MOD_VERSION, autoplay,
+                          MATCH_MOD_VERSION, TARGETS_MOD_VERSION, WIN_MOD_VERSION, WINIF_MOD_VERSION, autoplay,
                           extra_diffs, hinted, hinted_pair, idle, moves, pct, same_state, two_steps)
     from . import recover
     from .recent import Recent
@@ -817,6 +833,12 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
         link.log(f"the bridge mod is version {mod.get('version', 1)}: an aimed card's or potion's targets show as a label "
                  f"each, not one summed label on the card with each target's win rate at its monster (version "
                  f"{TARGETS_MOD_VERSION} draws them so: rebuild it with java/bridge-mod/build.sh); the run plays on")
+    # Match and Keep's numbers on the cards (`show_match`): the advisor's display, the solver, an engine with its trace.
+    match_overlay = adv is not None and sh.match is not None and hasattr(sh.env, "match_game_trace")
+    if match_overlay and mod.get("version", 1) < MATCH_MOD_VERSION:
+        link.log(f"the bridge mod is version {mod.get('version', 1)}: no win rates on Match and Keep's cards (they need "
+                 f"version {MATCH_MOD_VERSION}: rebuild it with java/bridge-mod/build.sh); the run plays on")
+        match_overlay = False
     if sh.character != "ironclad" and mod.get("version", 1) < CHARS_MOD_VERSION:
         link.log(f"the bridge mod is version {mod.get('version', 1)}: the stance, the orb slots, Mantra gained, the orbs "
                  f"channelled and the last card's type are not compared (version {CHARS_MOD_VERSION} reports them: rebuild "
@@ -908,6 +930,9 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
         if sh.unmasked:
             return ("no export line: the run holds a human's moves the env's own actions do not spell "
                     "(`unmasked`: the action's index, whether it was taken unmasked, the input in place of its own)")
+        if sh.match_sets:
+            return ("no export line: Match and Keep's solver played with value tables the env's actions do not carry "
+                    f"({len(sh.match_sets)} set: `match_sets`)")
         try:
             from sts_env import export_episode
 
@@ -1543,6 +1568,25 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     if diffs:
         return report("divergence at the run's start", diffs=diffs, waits=waits)
     tr = Translator()
+
+    def show_match(x: str, at: int, eng: dict, gs: dict, auto: bool) -> None:
+        """Match and Keep's win rate on every face-down card before the solver's flip ``x`` (the env's input ``at``) is
+        sent, held ``match_hold`` seconds so the numbers can be read (`match_values.flip_wins`)."""
+        from .match_values import flip_wins
+        from .winif import pct as win_pct
+
+        if not adv.style["match"] or sh.match.w0 is None:
+            return
+        try:
+            wins = flip_wins(sh.env.match_game_trace(), at, x, tr.match_choices(eng, sh.replica.legal), sh.match.w0)
+        except Exception as e:  # noqa: BLE001 - the display must never stop the run
+            link.log(f"advisor: no Match and Keep numbers at input {at} ({type(e).__name__}: {e})")
+            return
+        if wins is None:
+            link.log(f"advisor: Match and Keep's {x!r} at input {at} is not a solver flip on record: no numbers shown")
+            return
+        adv.match_marks(gs, [{"cmd": f"choose {j}", "win": win_pct(w)} for j, w in wins], auto)
+        time.sleep(float(adv.style["match_hold"]))
     pending = sh.take_inputs()
     took = None  # the free kill the bridge took at the last decision (its first input's step says so)
     searched = None  # the search at the last decision (its first input's step says so)
@@ -1618,6 +1662,8 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                     if not by_human:
                         return fail(f"translator exception at {x!r}", input=x, trace=traceback.format_exc())
                     cmd = "(click)"
+                if match_overlay and not by_human and kind == "MATCH_GAME" and x.startswith("opt "):
+                    show_match(x, sh.taken - len(pending) + i - 1, eng, msg["game_state"], not in_hand)
                 if job.get("pause") and not by_human and (kind in ("CARD_CHOICE", "CARD_REWARD") or x.startswith("potion")):
                     # For a watcher: hold card choice screens (and potions) on screen a moment.
                     link.log(f"pausing {job['pause']} s before {cmd!r} at {kind}")
@@ -3074,8 +3120,23 @@ def main() -> int:
     job_path = Path(sys.argv[1])
     job = json.loads(job_path.read_text())
     out = Path(job["out"])
+    rng_fix = None
+    if job.get("rng_fix"):
+        # The game runs the RNG Fix mod: the shadow seeds its streams as the mod does. (An engine built without it has
+        # no such function, and the run stops here rather than at the first comparison. Before `Link` starts its
+        # thread on stdin: the engine's library is loaded here, and a Windows build of it with the GNU toolchain does
+        # not load while another thread waits in a read of a pipe.)
+        import os
+
+        import sts_env._native as native
+
+        os.environ["SELF_STS_RNG_FIX"] = "1"  # the search's worker processes
+        native.set_rng_fix(True)
+        rng_fix = native.rng_fix()
     link = Link(out)
     link.log(f"agent up: {job}")
+    if rng_fix is not None:
+        link.log(f"the RNG Fix mod's seeding: {rng_fix}")
     sys.stdout.write("ready\n")
     sys.stdout.flush()
     try:

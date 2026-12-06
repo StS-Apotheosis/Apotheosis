@@ -40,7 +40,10 @@
 # - Advisor's version 21: one win rate per target: where marks aim one card or potion at different monsters, each mark's
 #   labels are drawn at its monster; label blocks that would overlap are stacked, the leftmost on top (Advisor.stack,
 #   which HudCheck checks). Drawing only.
-# - Advisor's version 22: one label per card, a win rate per target: an aimed card's or potion's marks fold into one
+# - Advisor's version 22: Match and Keep's win rates (python/sts_bridge/match_values.py): a payload's `match` marks the
+#   board's face-down cards (CommunicationMod's `choose j`, GremlinMatchGamePatch.getOrderedCards), each boxed with its
+#   `win`, drawn whoever plays; the face-down cards are in the fingerprint, so a flip hides them.
+# - Advisor's version 23: one label per card, a win rate per target: an aimed card's or potion's marks fold into one
 #   label on it (their probabilities summed, the best win rate: Advisor.best), framed as aimed; each target's win rate is
 #   drawn at its monster in a pill, for the hovered, dragged or chosen card or potion only; a mark whose labels would
 #   reach the top bar (the belt's potions) stacks them below it (Advisor.labelY). HudCheck checks all three. Drawing only.

@@ -81,7 +81,8 @@ LAUNCHER = "SelfStsLaunch.jar"
 # ``game.json``'s keys (module docs): the required paths, then the optional ones.
 GAME_JSON = "game.json"
 GAME_JSON_KEYS = ("game_jar", "java", "modthespire", "basemod", "communicationmod")
-GAME_JSON_OPTIONAL = ("bridge_mod", "launcher", "game_dir")
+# ("rngfix": the RNG Fix mod's rngFix.jar, for `launch --rng-fix`.)
+GAME_JSON_OPTIONAL = ("bridge_mod", "launcher", "game_dir", "rngfix")
 # The game's profile directory by build (SaveHelper.getSaveDir, J:helpers/SaveHelper.java:35-37): GOG's and the betas'
 # ``betaPreferences``, every other build's (Steam's) ``preferences``. `prepare` writes the pinned profile into both, so
 # whichever build runs reads it (a Steam build given only the GOG directory starts from a fresh, locked profile).
@@ -146,11 +147,15 @@ class GameFiles:
     bridge_mod: Path
     launcher: Path
     game_dir: Path
+    rngfix: Optional[Path] = None
     source: str = ""
 
-    def mods(self) -> dict[str, Path]:
-        """`MODS`' names -> the jars copied into the game folder's ``mods/``."""
-        return {"BaseMod.jar": self.basemod, "CommunicationMod.jar": self.communicationmod, "SelfStsBridge.jar": self.bridge_mod}
+    def mods(self, rng_fix: bool = False) -> dict[str, Path]:
+        """`MODS`' names -> the jars copied into the game folder's ``mods/`` (``rng_fix``: the RNG Fix mod's too)."""
+        jars = {"BaseMod.jar": self.basemod, "CommunicationMod.jar": self.communicationmod, "SelfStsBridge.jar": self.bridge_mod}
+        if rng_fix and self.rngfix is not None:
+            jars["rngFix.jar"] = self.rngfix
+        return jars
 
     def needed(self) -> list[Path]:
         """The files a launch needs (the game's jar aside: `jar_check` reports it)."""
@@ -392,7 +397,8 @@ def window_size(game: Path, asked: tuple[int, int] | None, pinned: tuple[int, in
 
 def prepare(game: Path, files: GameFiles, agent_command: str, *, check_jar: bool = True, fps: int | None = None,
             final_act: bool = False, mod_jar: Path | None = None,
-            window: tuple[int, int] | None = None, verbose: bool = False) -> tuple[tuple[int, int], str]:
+            window: tuple[int, int] | None = None, verbose: bool = False,
+            rng_fix: bool = False) -> tuple[tuple[int, int], str]:
     """Materializes ``game`` (creating it, or reusing one marked by ``MARKER``) for one launch with ``files``
     (`game_files`: the game's jar and Java stay where they are; the three mods' jars are copied in, `copy_mods`).
     ``fps`` overrides the profile's frame cap (and turns vsync off): at 10 fps the game's frame
@@ -412,7 +418,10 @@ def prepare(game: Path, files: GameFiles, agent_command: str, *, check_jar: bool
     MB of log) the next doubling needs 671 MB beside the 336 MB it holds: more than ``-Xmx1G``. While a human plays
     the agent polls ten times a second and each reply is a state of about 9 KB, so the log reached that in 26 to 29
     minutes and the game froze or died of OutOfMemoryError (a streamer's four runs, each at 168-169 MB of
-    ``game.log``; notes/communication-mod-notes.md). ``messages.ndjson`` holds every message anyway."""
+    ``game.log``; notes/communication-mod-notes.md). ``messages.ndjson`` holds every message anyway.
+
+    ``rng_fix`` (``launch --rng-fix``): the RNG Fix mod's jar (``game.json``'s ``rngfix``) is copied in beside the
+    three."""
     root = repo_root()
     profile_dir = root / "data/profile"
     jar = files.game_jar
@@ -437,7 +446,9 @@ def prepare(game: Path, files: GameFiles, agent_command: str, *, check_jar: bool
     for old in ("desktop-1.0.jar", "ModTheSpire.jar", "jre"):  # the links of the layout before 2026-12-02
         if (game / old).is_symlink():
             (game / old).unlink()
-    copy_mods(game, files.mods())
+    if rng_fix and (files.rngfix is None or not files.rngfix.exists()):
+        raise SystemExit('--rng-fix: game.json names no "rngfix" (the RNG Fix mod\'s rngFix.jar), or the file is gone')
+    copy_mods(game, files.mods(rng_fix))
 
     for d in ("saves", "runs", *PREFS_DIRS):
         shutil.rmtree(game / d, ignore_errors=True)

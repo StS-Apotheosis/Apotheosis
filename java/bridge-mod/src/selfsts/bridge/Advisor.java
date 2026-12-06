@@ -18,6 +18,7 @@ import com.megacrit.cardcrawl.characters.AbstractPlayer;
 import com.megacrit.cardcrawl.core.CardCrawlGame;
 import com.megacrit.cardcrawl.core.Settings;
 import com.megacrit.cardcrawl.dungeons.AbstractDungeon;
+import com.megacrit.cardcrawl.events.shrines.GremlinMatchGame;
 import com.megacrit.cardcrawl.helpers.FontHelper;
 import com.megacrit.cardcrawl.helpers.Hitbox;
 import com.megacrit.cardcrawl.helpers.ImageMaster;
@@ -47,6 +48,7 @@ import com.megacrit.cardcrawl.ui.campfire.AbstractCampfireOption;
 import com.megacrit.cardcrawl.ui.panels.EnergyPanel;
 import com.megacrit.cardcrawl.ui.panels.PotionPopUp;
 import communicationmod.ChoiceScreenUtils;
+import communicationmod.patches.GremlinMatchGamePatch;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -89,7 +91,7 @@ import java.util.List;
  * {@code seq}: nothing fades in again), drawn as a second label above the probability's, in the style's {@code win}
  * colour (blue by default); the panel's segments of colour {@code win} are drawn in it too ({@link #winColor}).
  *
- * <p><b>One label per card, a win rate per target</b> (version 22; the user, 2026-12-06: at 2 Lice the recommended
+ * <p><b>One label per card, a win rate per target</b> (version 23; the user, 2026-12-06: at 2 Lice the recommended
  * Headbutt showed no number on itself while Strike and Defend showed a bare 1% with no target named). The agent sends
  * every target of an aimed card or potion as a mark of its own ({@code play 3 0}, {@code play 3 1}), and the mod
  * folds them ({@link #group}): the card (or potion) carries ONE label, the probability summed over its targets and
@@ -101,6 +103,13 @@ import java.util.List;
  * black). Label blocks that would overlap are stacked upward ({@link #stack}), the leftmost on top, so they read
  * top-down as left-to-right.
  *
+ * <p><b>Match and Keep's win rates</b> (version 22; the agent's side is python/sts_bridge/match_values.py): a payload
+ * with {@code "match": true} marks the board's face-down cards, each {@code choose j} resolved as CommunicationMod
+ * executes it (the j-th of {@code GremlinMatchGamePatch.getOrderedCards()}, the face-down cards by board position) and
+ * boxed by a reticle, never glowed (a glow takes the card's silhouette, which the face-down back hides), its {@code
+ * win} the win rate if that card is flipped next; the first is the solver's pick. Drawn while the agent plays too
+ * (the agent holds the flip a moment for it), and gone at the flip: the face-down cards are in the fingerprint.
+ *
  * <p><b>Render- and input-only.</b> Nothing of the game's is written: the hotkey flips this class's flag, the
  * drawing reads hitboxes and card positions. A failure turns the advisor's drawing off for the run.
  */
@@ -109,7 +118,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
   public static final String KEY_PROPERTY = "selfsts.advisor.key";
   static final long STALE_NANOS = 4_000_000_000L;
   /** The most options the agent marks (its advisor.MARKS: a card's targets are one), and the most marks read (MARK_ROWS). */
-  static final int MAX_MARKS = 12;
+  static final int MAX_MARKS = 12;  // (Match and Keep's twelve cards)
   static final int MAX_ROWS = 64;
   static final float FADE_SECONDS = 0.22F;
 
@@ -141,6 +150,8 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
   static final class Payload {
     long seq;
     boolean auto;
+    /** Match and Keep's win rates (version 22): drawn whoever plays. */
+    boolean match;
     /** The agent no longer follows the game: its lines are the panel, whoever the key says plays. */
     boolean lost;
     String screen = "";
@@ -258,7 +269,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
   }
 
   /**
-   * The latest payload as text (the check): {@code seq auto|advise screen floor=F hand=N | cmd p [uuid]; ... | lines=N
+   * The latest payload as text (the check): {@code seq auto|advise[ match] screen floor=F hand=N | cmd p [uuid]; ... | lines=N
    * color=RRGGBBAA labels=B}.
    */
   public static String latestText() {
@@ -268,7 +279,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     }
     StringBuilder b = new StringBuilder();
     boolean wins = false;
-    b.append(p.seq).append(' ').append(p.auto ? "auto" : "advise").append(' ').append(p.screen).append(" floor=").append(p.floor)
+    b.append(p.seq).append(' ').append(p.auto ? "auto" : "advise").append(p.match ? " match" : "").append(' ').append(p.screen).append(" floor=").append(p.floor)
         .append(" hand=").append(p.hand == null ? -1 : p.hand.size()).append(" |");
     for (Mark m : p.marks) {
       b.append(' ').append(m.cmd).append(' ').append(m.p).append(m.uuid == null ? "" : " " + m.uuid)
@@ -290,6 +301,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
       p.seq = o.get("seq").getAsLong();
       p.auto = o.has("auto") && o.get("auto").getAsBoolean();
       p.lost = o.has("lost") && o.get("lost").getAsBoolean();
+      p.match = o.has("match") && o.get("match").getAsBoolean();
       if (o.has("screen")) {
         p.screen = o.get("screen").getAsString();
       }
@@ -461,7 +473,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
         deckShown = !deckShown;
       }
       Payload p = latest;
-      if (!inRun || p == null || !live() || p.marks.isEmpty() || p.auto || autoplay) {
+      if (!inRun || p == null || !live() || p.marks.isEmpty() || ((p.auto || autoplay) && !p.match)) {
         visible = false;
         return;
       }
@@ -615,6 +627,11 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     if (ChoiceScreenUtils.getCurrentChoiceType() == ChoiceScreenUtils.ChoiceType.EVENT) {
       for (LargeDialogOptionButton b : ChoiceScreenUtils.getActiveEventButtons()) {
         h = h * 31 + (b.msg == null ? 0 : b.msg.hashCode());
+      }
+      if (AbstractDungeon.getCurrRoom().event instanceof GremlinMatchGame) {
+        for (AbstractCard c : GremlinMatchGamePatch.getOrderedCards()) {
+          h = h * 31 + c.uuid.hashCode();
+        }
       }
     }
     return h;
@@ -857,6 +874,10 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
         ArrayList<LargeDialogOptionButton> buttons = ChoiceScreenUtils.getActiveEventButtons();
         if (i < buttons.size()) {
           box(buttons.get(i).hb, m, rank);
+        } else if (buttons.isEmpty() && room.event instanceof GremlinMatchGame) {
+          // (ChoiceScreenUtils.getEventScreenChoices: no button up, the choices are the face-down cards)
+          AbstractCard c = GremlinMatchGamePatch.getOrderedCards().get(i);
+          box(c.current_x, c.current_y, AbstractCard.IMG_WIDTH * c.drawScale, AbstractCard.IMG_HEIGHT * c.drawScale, m, rank, false);
         }
         return;
       }

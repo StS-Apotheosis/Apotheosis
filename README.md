@@ -42,6 +42,7 @@ uv run python setup_game.py  # finds your game and the three mods, and writes wh
 ./play --advise              # you play; the network advises (P hands the run to it and back)
 ./play --window 1600x900     # the window's size (16:9; remembered for the next runs)
 ./play --ascension 0         # another ascension (the network was trained at 20)
+./play --rng-fix             # with the RNG Fix mod (subscribe to it in the Workshop, then run setup_game.py again)
 ./play --help                # every option
 ```
 
@@ -168,6 +169,7 @@ wheels the same way, on GitHub, when a release is published.
 ./play --advise              # you play; the network advises (P hands the run to it and back)
 ./play --window 1600x900     # the window's size (16:9; remembered for the next runs)
 ./play --ascension 0         # another ascension (the network was trained at 20)
+./play --rng-fix             # with the RNG Fix mod (subscribe to it in the Workshop, then run setup_game.py again)
 ./play --help                # every option
 ```
 

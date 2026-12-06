@@ -159,6 +159,14 @@
 //!   room shows; COMPLETE the outcome's, the deck after the matches), so the two conventions
 //!   compose without a special case. The potion verbs (legal at MATCH_GAME as at every decision)
 //!   wait for the next decision, as at a single-legal step.
+//!   With [`StsConfig::match_game_solver`] (off by default: training and evaluation play the
+//!   rule; the bridge's played episode turns it on, [`StsGame::set_match_game_solver`]) the same auto-steps pick by an
+//!   exact expectimax over the public belief of the board instead ([`match_game`]), valuing a
+//!   kept set as the sum of its cards' values from a table the caller sets per event
+//!   ([`StsGame::set_match_values`]: one value per card of the run's category pools, the win-net
+//!   delta of the card as obtained; a hidden card takes its pool's mean). It refuses loud without
+//!   a table for the floor or with a card the table does not price; the agent still never sees
+//!   MATCH_GAME, and the env is unchanged with it off.
 //! - **Discards only for a waiting potion** ([`StsConfig::discard_only_for_waiting_potion`], the
 //!   user's rule of 2026-10-29; **on by default** since 2026-11-02, the day it was built (a bug
 //!   fix), `false` keeps a held potion's discard legal at every decision as before; no schema
@@ -258,6 +266,7 @@ pub mod export;
 pub mod forfeit;
 pub mod guard;
 pub mod mask;
+pub mod match_game;
 pub mod meta;
 pub mod paths;
 pub mod refresh;
@@ -433,6 +442,16 @@ pub struct StsConfig {
     /// the episode's log like the gold claim (the export replays them, the oracle driver and the
     /// bridge send them). Inert in combat episodes (no event).
     pub match_game_auto: bool,
+    /// Match and Keep's picks by an expectimax over the public belief of the board instead of the
+    /// lowest-position rule (module docs "Match and Keep by rule"; [`match_game::Board::pick`]):
+    /// **default `false`** (training and evaluation play the rule; the bridge's played episode
+    /// sets it), read only with [`StsConfig::match_game_auto`] on, so the agent still
+    /// never sees a MATCH_GAME decision. It REQUIRES the floor's value table
+    /// ([`StsGame::set_match_values`]) and panics without it. Like the rule, it reads public facts
+    /// alone (the face-down mask, the cards seen face up, the matched pairs, the attempts left,
+    /// the ascension, the run's pools), never a hidden card's identity. Written into the config's `Debug` text only when on, so the bytes of
+    /// every config without it are unchanged. Inert in combat episodes (no event).
+    pub match_game_solver: bool,
     /// Discards only for a waiting potion (a mask convention like the reopens, DESIGN §6; the
     /// user's rule of 2026-10-29, notes/research.ideas.md "DISCARD_POTION legal only where a
     /// discard can pay"; module docs of that name; **default `true`** since 2026-11-02, the day
@@ -573,6 +592,7 @@ impl Default for StsConfig {
             deck_select_no_potions: true,
             afterstate_nodes: true,
             match_game_auto: true,
+            match_game_solver: false,
             discard_only_for_waiting_potion: true,
             run_ends_at_kill: true,
             secret_portal_decline: true,
@@ -613,6 +633,7 @@ impl fmt::Debug for StsConfig {
             deck_select_no_potions,
             afterstate_nodes,
             match_game_auto,
+            match_game_solver,
             discard_only_for_waiting_potion,
             run_ends_at_kill,
             secret_portal_decline,
@@ -659,8 +680,11 @@ impl fmt::Debug for StsConfig {
             .field("ascension", ascension)
             .field("scenarios", scenarios)
             .field("exam", exam)
-            .field("final_act", final_act)
-            .finish()
+            .field("final_act", final_act);
+        if *match_game_solver {
+            d.field("match_game_solver", match_game_solver);
+        }
+        d.finish()
     }
 }
 
@@ -2179,6 +2203,12 @@ pub struct StsGame {
     fk: Option<Box<free_kill::Detector>>,
     fk_words: FreeKillWords,
     fk_fresh: bool,
+    /// The Match and Keep value table ([`StsGame::set_match_values`]; read by
+    /// [`StsConfig::match_game_solver`]): copied with the episode, cleared at `reset`.
+    match_values: Option<match_game::MatchValues>,
+    /// The solver's flips since the table was set ([`StsGame::match_game_trace`]): copied with
+    /// the episode, cleared with the table.
+    match_trace: Vec<match_game::SolverFlip>,
 }
 
 /// `scalars` 53-56 (schema 1.17): the free-kill set as packed PLAY-slot bits and the flags word
@@ -2271,6 +2301,46 @@ impl StsGame {
         self.legal_fresh = false;
         self.fk_fresh = false;
         &mut self.g
+    }
+
+    /// Sets the Match and Keep value table for the current floor
+    /// ([`StsConfig::match_game_solver`]; module docs of [`match_game`]).
+    pub fn set_match_values(&mut self, cards: std::collections::HashMap<CardId, f64>) {
+        self.match_values = Some(match_game::MatchValues {
+            floor: self.g.floor_num,
+            cards,
+        });
+        self.match_trace.clear();
+    }
+
+    /// The solver's flips since the value table was set, in order: each flip's input index, its
+    /// position and every face-down position's value ([`match_game::Board::values`]), for a
+    /// display of the board as the solver saw it before each flip.
+    pub fn match_game_trace(&self) -> &[match_game::SolverFlip] {
+        &self.match_trace
+    }
+
+    /// Turns [`StsConfig::match_game_solver`] on or off for this episode from here on: the
+    /// bridge's played episode turns it on, its lookahead copies (rollouts, what-ifs) turn it off
+    /// and play Match and Keep by the rule, since no table is set for a floor they reach.
+    pub fn set_match_game_solver(&mut self, on: bool) {
+        self.cfg.match_game_solver = on;
+    }
+
+    /// Whether this episode's Match and Keep picks by the solver ([`StsConfig::match_game_solver`]).
+    pub fn match_game_solver(&self) -> bool {
+        self.cfg.match_game_solver
+    }
+
+    /// The cards each Match and Keep category can hold on the current run
+    /// ([`match_game::pools`]): what a value table must price.
+    pub fn match_game_pools(&self) -> Vec<(match_game::Kind, Vec<CardId>)> {
+        match_game::pools(&self.g)
+    }
+
+    /// Whether the room's event is Match and Keep ([`match_game::in_event`]).
+    pub fn in_match_and_keep(&self) -> bool {
+        match_game::in_event(&self.g)
     }
 
     /// The `hand_dmg` guard (its check count).
@@ -3483,6 +3553,8 @@ impl EnvGame for StsGame {
             fk: cfg.free_kill.then(|| Box::new(free_kill::Detector::new())),
             fk_words: FreeKillWords::default(),
             fk_fresh: false,
+            match_values: None,
+            match_trace: Vec::new(),
         }
     }
 
@@ -3490,6 +3562,8 @@ impl EnvGame for StsGame {
         let mut lap = Lap::start();
         // The bags' cache names its lists' contents within an episode only (schema 1.19).
         self.enc.clear_bags();
+        self.match_values = None;
+        self.match_trace.clear();
         self.scenario = Self::fill_spec(
             &self.cfg,
             &self.sampler,
@@ -3602,6 +3676,8 @@ impl EnvGame for StsGame {
         self.exam_hp = src.exam_hp;
         self.exam_max_hp = src.exam_max_hp;
         self.forfeit_keys = src.forfeit_keys;
+        self.match_values.clone_from(&src.match_values);
+        self.match_trace.clone_from(&src.match_trace);
         // The bags' cache is the episode's (schema 1.19): a leaf starts from its root's bags.
         self.enc.copy_bags_from(&src.enc);
     }
@@ -3825,7 +3901,8 @@ impl EnvGame for StsGame {
     ///   reopen convention masks, [`reopen`]: its Proceed is then the one action);
     /// - with [`StsConfig::match_game_auto`] (on by default), at MATCH_GAME the face-down card
     ///   of the lowest board position ([`match_game_pick`]: the rule of module docs "Match and
-    ///   Keep by rule");
+    ///   Keep by rule"), or with [`StsConfig::match_game_solver`] the solver's pick
+    ///   ([`match_game::solver_pick`]);
     /// - with [`StsConfig::secret_portal_decline`] (on by default), at the Secret Portal's first
     ///   page the leave button ([`SECRET_PORTAL_LEAVE`]: the rule of module docs "The Secret
     ///   Portal by rule"; [`StsGame::at_secret_portal_choice`]).
@@ -3842,7 +3919,26 @@ impl EnvGame for StsGame {
             }
             Phase::At(DecisionKind::MatchGame) if self.cfg.match_game_auto => {
                 self.refresh_legal();
-                match_game_pick(&self.option_enabled).map(|i| Action::ChooseOption { row: i as u8 })
+                let pick = if self.cfg.match_game_solver {
+                    let pick = match_game::solver_pick(&self.g, self.match_values.as_ref());
+                    if let Some(i) = pick {
+                        assert!(
+                            self.option_enabled.get(i).is_some_and(|&e| e),
+                            "match_game_solver picked position {i}, not a legal flip"
+                        );
+                        let values = match_game::solver_values(&self.g, self.match_values.as_ref())
+                            .expect("the solver's board");
+                        self.match_trace.push(match_game::SolverFlip {
+                            at: self.inputs.len(),
+                            pick: i,
+                            values,
+                        });
+                    }
+                    pick
+                } else {
+                    match_game_pick(&self.option_enabled)
+                };
+                pick.map(|i| Action::ChooseOption { row: i as u8 })
             }
             Phase::At(DecisionKind::CombatReward) => {
                 self.refresh_legal();
@@ -4275,5 +4371,20 @@ mod tests {
         ] {
             assert!(split_move(id).is_none(), "{id:?}");
         }
+    }
+
+    #[test]
+    fn the_match_game_solver_is_off_by_default_and_set_per_episode() {
+        // Training's configs leave the key out: the rule plays. The bridge's played episode turns
+        // the solver on, its lookahead copies turn it back off; the setter reaches the field the
+        // forced action reads.
+        let cfg = StsConfig::default();
+        assert!(cfg.match_game_auto && !cfg.match_game_solver);
+        let mut g = <StsGame as EnvGame>::new(&cfg);
+        assert!(!g.match_game_solver());
+        g.set_match_game_solver(true);
+        assert!(g.match_game_solver() && g.cfg.match_game_solver);
+        g.set_match_game_solver(false);
+        assert!(!g.cfg.match_game_solver);
     }
 }

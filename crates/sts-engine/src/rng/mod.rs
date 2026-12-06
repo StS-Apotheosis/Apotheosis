@@ -4,6 +4,7 @@
 //! through [`crate::draw`] (the `rng!` macro), which records the call under the `trace` feature.
 
 mod bundle;
+pub mod fix;
 mod java_util;
 mod sts_random;
 mod xs128;

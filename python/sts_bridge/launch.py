@@ -48,6 +48,13 @@ run that ends adds the truth as the last point (1 at the Heart's kill, else 0). 
 default display (missing, launch prints the ``rclone copy`` that fetches it and the display shows the map screens
 alone); with a named ``--w-model`` none unless ``--v-model PATH`` names one; ``--v-model none`` turns it off.
 
+**Match and Keep's solver** (`shadow`'s module docs; on by default since 2026-12-05, ``--no-match-solver`` off): the
+shadow plays Match and Keep's flips by the engine's expectimax over the board's public facts, each card priced by a W
+fit's change (`match_values`), in place of the rule training plays (training's configs never turn it on). Its W is
+the display's when one is on, else `DEFAULT_W_MODEL` (``--w-model PATH`` names another); a W of another class, a
+missing export or an engine wheel without the solver (the v1.1.0 release's) play the rule by default, with one
+``[launch]`` line saying why; an explicit ``--match-solver`` refuses the launch instead (`match_solver_path`).
+
 **Heart runs by default** (the user's decision, 2026-10-07): the final act is on, in the game (the
 profile's ``_WIN`` overlay, `gamedir`) and in the shadow (`shadow`): the keys from Act 1 on, and in a
 full run holding all three at the Act-3 boss, SpireHeart's door into Act 4 (TheEnding) to the Heart
@@ -405,6 +412,37 @@ def search_spec(value: str) -> str:
     return value
 
 
+def match_solver_path(w_model: str | None, spec: str | None, model: str, policy: str, ascension: int, stop: str,
+                      final_act: bool, character: str, root: Path | None = None, cwd: Path | None = None) -> str:
+    """The W export Match and Keep's solver prices its cards with (module docs): the display's ``w_model`` when on, else
+    ``--w-model``'s ``spec`` (``none``: the display only), else ``root``'s `DEFAULT_W_MODEL`. Raises SystemExit naming
+    ``--no-match-solver`` when the export is missing or refused (`wtrack.refusal`, `class_refusal`), or when the installed
+    engine or the run's env config cannot run the solver (`shadow.match_solver_refusal`)."""
+    from .net import model_files, resolve_model
+    from .shadow import env_config, match_solver_refusal
+    from .wtrack import refusal
+
+    off = "; or play Match and Keep by the rule (--no-match-solver)"
+    path = w_model
+    if path is None:
+        named = spec is not None and spec.strip().lower() != "none"
+        root = gamedir.repo_root() if root is None else Path(root)
+        where = spec if named else str(root / DEFAULT_W_MODEL)
+        try:
+            path = str(resolve_model(spec if named else root / DEFAULT_W_MODEL, cwd))
+        except FileNotFoundError as e:
+            fetch = "" if named else f"; {fetch_line(DEFAULT_W_MODEL_R2, root / DEFAULT_W_MODEL)}"
+            raise SystemExit(f"Match and Keep's solver: no W export at {where} ({e}){fetch}{off}") from None
+        why = refusal(path) or class_refusal(path, character)
+        if why:
+            raise SystemExit(f"Match and Keep's solver: {where}: {why}{off}")
+    base = json.loads(model_files(model)[0].read_text())["env_config"] if policy == "net" else None
+    why = match_solver_refusal(env_config(ascension, base, stop, final_act))
+    if why:
+        raise SystemExit(f"Match and Keep's solver: {why}")
+    return path
+
+
 def search_job(model: str, args) -> dict:
     """The job's search keys (`agent.run_shadow`'s docs) from ``--search`` and its knobs: the kinds
     searched resolved against the export (``search``: ``off`` when the network trained without the
@@ -585,7 +623,7 @@ LAUNCH_CLASS = "selfsts.launch.Launch"
 
 
 def jvm_command(files: gamedir.GameFiles, game: Path, hud_port: int | None, open_portal: bool = False,
-                autoplay: bool = True) -> list[str]:
+                autoplay: bool = True, rng_fix: bool = False) -> list[str]:
     """The game's JVM command: the game's own Java by its path, ModTheSpire's jar and the launcher's on the class path,
     and the launcher (`LAUNCH_CLASS`) told where the game's jar and the game folder's ``mods/`` are: it sets
     ModTheSpire's ``Loader.STS_JAR`` and ``Loader.MOD_DIR`` and calls ``Loader.main`` with the arguments after
@@ -617,7 +655,7 @@ def jvm_command(files: gamedir.GameFiles, game: Path, hud_port: int | None, open
         "--",
         "--skip-intro",
         "--mods",
-        "basemod,CommunicationMod,selfstsbridge",
+        "basemod,CommunicationMod,selfstsbridge" + (",rngFix" if rng_fix else ""),  # (--rng-fix: the RNG Fix mod)
     ]
 
 
@@ -765,6 +803,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                     help="open Secret Portal's 800 s playtime gate in the game, as the simulator assumes (the bridge "
                          "mod's version 8; no hold on the Act-3 map); --no-open-portal keeps the game's gate and "
                          "the hold")
+    ap.add_argument("--rng-fix", action=argparse.BooleanOptionalAction, default=False,
+                    help="play with the RNG Fix mod (game.json's \"rngfix\": its rngFix.jar): the game loads it, and "
+                         "the shadow engine seeds its random streams as the mod does (sts_engine::rng::fix)")
     ap.add_argument("--take-free-kills", action=argparse.BooleanOptionalAction, default=True,
                     help="with --policy net: play a free kill where the network's action would draw the training's "
                          "free-kill penalty (sts_bridge.take); --no-take-free-kills: the network's own play")
@@ -829,6 +870,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                          f"player's turns, its points added to the sparkline; 'none' turns them off. Default: {DEFAULT_V_MODEL} "
                          "with the default display (the default network in a whole A20 heart run), none with a named "
                          "--w-model; a path needs the display on")
+    ap.add_argument("--match-solver", action=argparse.BooleanOptionalAction, default=None,
+                    help="Match and Keep's flips by the engine's solver, each card priced by a W fit (the display's, else "
+                         f"{DEFAULT_W_MODEL}; sts_bridge.match_values); --no-match-solver plays the rule training plays. "
+                         "Default: on when the installed engine and W export can run it, else the rule (one line says "
+                         "why); --match-solver refuses the launch instead")
     ap.add_argument("--advisor", action=argparse.BooleanOptionalAction, default=True,
                     help="the advisor (sts_bridge.advisor; the bridge mod's version 13): the P key in the game window "
                          "hands the run to you and back; while you play, the network's choice is marked on the game's own "
@@ -869,6 +915,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.rng_fix:
+        # The engine reads it when it first seeds a game: this process's (the summary), the game's and so the agent's
+        # (`gamedir.game_env` copies this environment), and the agent's workers'.
+        os.environ["SELF_STS_RNG_FIX"] = "1"
+        import sts_env._native as native
+
+        if not hasattr(native, "set_rng_fix"):
+            print("[launch] --rng-fix: this engine build is older than the option and cannot seed as the mod does "
+                  "(build the engine from source: README.md)", flush=True)
+            return 2
     seed_str = args.seed.upper() if args.seed else seeds.get_string(args.seed_long)
     if not seed_str:
         # Seed 0's string is empty: `start` would get no seed and the game would pick one.
@@ -929,6 +985,16 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         if note:
             print(f"[launch] {note}", flush=True)
+    match_solver = None
+    if args.mode == "shadow" and args.match_solver is not False:
+        try:
+            match_solver = match_solver_path(w_model, args.w_model, model, args.policy, args.ascension, args.stop,
+                                             final_act, character)
+        except SystemExit as e:
+            if args.match_solver:  # asked for by name: refuse
+                print(f"[launch] {e}", flush=True)
+                return 2
+            print(f"[launch] Match and Keep plays by the rule: {e}", flush=True)
     root = gamedir.repo_root()
     out = root / "runs/bridge" / f"{args.name}_{int(time.time())}"
     out.mkdir(parents=True)
@@ -953,6 +1019,10 @@ def main(argv: list[str] | None = None) -> int:
         job["final_act"] = True  # a heart run (agent.run_shadow); left out under --act3-only, as before
     if args.open_portal:
         job["open_portal"] = True  # the JVM opens Secret Portal's gate (agent.run_shadow logs an older jar)
+    if match_solver:
+        job["match_solver"] = match_solver  # sts_bridge.match_values' W; left out under --no-match-solver, the rule
+    if args.rng_fix:
+        job["rng_fix"] = True  # the game runs the RNG Fix mod and the shadow seeds as it does (agent.main)
     if args.policy == "net" and args.take_free_kills:
         job["take_free_kills"] = True  # sts_bridge.take; left out under --no-take-free-kills, the network alone
     if search is not None:
@@ -1024,12 +1094,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.window == "default" else None
     sized = gamedir.prepare(game, files, agent, check_jar=args.check_jar, fps=args.fps, final_act=final_act,
                             mod_jar=mod_jar, window=pinned if args.window == "default" else args.window,
-                            verbose=args.verbose_game_log)
+                            verbose=args.verbose_game_log, rng_fix=args.rng_fix)
 
     env = gamedir.game_env(game)
     env["PYTHONPATH"] = str(root / "python") + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     try:
-        cmd = jvm_command(files, game, port, args.open_portal, autoplay=not args.advise)
+        cmd = jvm_command(files, game, port, args.open_portal, autoplay=not args.advise, rng_fix=args.rng_fix)
         if canon:
             cmd = with_canon_fields(cmd, out / CANON_FIELDS)
     except ValueError as e:
@@ -1042,6 +1112,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"[launch] {out.name}: seed {seed_str} ({seed_long}), A{args.ascension}, mode {args.mode}"
           f"{f', the {character}' if character != 'ironclad' else ''}"
           f"{', full run' if args.stop == 'none' else ''}{', heart run (the final act on)' if final_act else ''}"
+          f"{', the RNG Fix mod on' if args.rng_fix else ''}"
           f"{f', network {Path(model).name}' if args.policy == 'net' else ''}"
           f"{f', HUD on port {hud_port}' if hud_port else ''}"
           f"{f', win probability from {Path(w_model).name} at each map screen' if w_model else ''}"

@@ -201,12 +201,9 @@ pub fn determinize_run(g: &mut Game, seed: u64) {
     let neow = g.rng.neow.map(|r| r.counter);
     // generateSeeds (:379-393) and the per-floor reseed (:1864-1868) with S_D: every stream at
     // its first position.
+    // (crate::rng::fix::base: the game's seeds, `s` and `floor_seed`, or the RNG Fix mod's when it is on.)
     for st in Stream::ALL {
-        *g.rng.get_mut(st) = StsRandom::new(if PER_FLOOR.contains(&st) {
-            floor_seed
-        } else {
-            s
-        });
+        *g.rng.get_mut(st) = StsRandom::new(crate::rng::fix::base(s, st, g.floor_num));
     }
     g.rng.map = map_rng(g, s);
     g.rng.logic_unseeded = StsRandom::new(floor_seed ^ 0x5EED_C0DE);
@@ -258,15 +255,11 @@ pub fn determinize_run(g: &mut Game, seed: u64) {
             continue;
         }
         let k = g.rng.get(*st).counter;
-        let base = if PER_FLOOR.contains(st) {
-            floor_seed
-        } else {
-            s
-        };
+        let base = crate::rng::fix::base(s, *st, g.floor_num);
         *g.rng.get_mut(*st) = StsRandom::with_counter(base, counters[i].max(k));
     }
     g.rng.logic_unseeded = StsRandom::with_counter(floor_seed ^ 0x5EED_C0DE, unseeded_c);
-    g.rng.neow = neow.map(|c| StsRandom::with_counter(s, c));
+    g.rng.neow = neow.map(|c| StsRandom::with_counter(crate::rng::fix::neow_base(s), c));
     g.world = marks;
 }
 
@@ -1194,11 +1187,7 @@ fn validate_run(g: &Game, v: &mut Vec<String>) {
             continue;
         }
         let r = g.rng.get(st);
-        let base = if PER_FLOOR.contains(&st) {
-            floor_seed
-        } else {
-            g.seed
-        };
+        let base = crate::rng::fix::base(g.seed, st, g.floor_num);
         if *r != StsRandom::with_counter(base, r.counter) {
             v.push(format!(
                 "{} is not new Random(seed, {}): the (seed, counter) reconstruction fails",
@@ -1212,7 +1201,7 @@ fn validate_run(g: &Game, v: &mut Vec<String>) {
         v.push("the courier stream is not (seed + floor) ^ 0x5EED_C0DE at its counter".into());
     }
     if let Some(n) = g.rng.neow
-        && n != StsRandom::with_counter(g.seed, n.counter)
+        && n != StsRandom::with_counter(crate::rng::fix::neow_base(g.seed), n.counter)
     {
         v.push("neowRng is not new Random(seed) at its counter".into());
     }
