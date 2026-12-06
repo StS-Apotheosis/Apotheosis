@@ -39,9 +39,15 @@ of the mirror. The replica and the play env are never touched. Workers run at a 
 interleave their copies in units of `UNIT` decisions: a new fight job is served before the rest of a
 run job, and supersedes the older fight job.
 
+**After an adoption** (the bridge's recovery: `shadow.Shadow.adopt`) the shadow's episode starts at the adopted
+state: the snapshot's ``base`` names it (``{"id"}``, the adoption's number) and carries its three texts (``state``,
+``extras``, ``hints``: 30-60 KB) to each worker once (`for_worker`: the clients' writes), and its ``actions`` and
+recorded sets are those since it. A mirror at another base loads the new one and replays from there; one never sent
+that base's texts fails the job (its client then sends them again).
+
 The protocol (JSON lines; stdout carries nothing else, so a stray print goes to stderr): the client
 sends ``{"op": "init", "model", "cfg", "seed", "goal", "policy", "take"}`` once, then ``{"op": "job", "id",
-"kind", "actions", "human", "resyncs", "card_sets", "cut_sets", "overrides", "unseeded", "rng", "obs", "copies": [[k, det_seed], ...],
+"kind", "base", "actions", "human", "resyncs", "card_sets", "cut_sets", "overrides", "unseeded", "rng", "obs", "copies": [[k, det_seed], ...],
 "seconds", "max_decisions"}``;
 the worker answers one ``{"id", "k", "win", "hp_lost", "decisions", "why"}`` per copy, or ``{"id",
 "error"}`` for a job it cannot start.
@@ -131,8 +137,13 @@ def snapshot(sh, resyncs: list[list]) -> dict:
     (``unseeded``) and a digest of its observation (`obs_digest`); and the steps taken as a human's move (``human``:
     ``[index in actions, unmasked, the input in place of the action's own or None]``, `Shadow.unmasked`, the advisor's);
     and Match and Keep's value tables (``match_sets``: `Shadow.match_sets`, ``[at, {java_id: value}]``: set after ``at``
-    actions). Cheap: lists of ints, one hash and a table of about 120 floats per event."""
+    actions). After an adoption (module docs) ``base`` is ``{"id": the adoptions so far, "state", "extras", "hints"}`` (the
+    texts `Shadow.base` holds; `for_worker` sends them to a worker once) and everything else counts from it; before, None.
+    Cheap: lists of ints, one hash and a table of about 120 floats per event (the base's texts are the shadow's own
+    strings, not copied)."""
+    base = getattr(sh, "base", None)
     return {
+        "base": None if base is None else {"id": len(sh.adoptions), "state": base[0], "extras": base[1], "hints": base[2]},
         "actions": list(sh.actions),
         "human": [[j, bool(u), x] for j, (u, x) in sorted(getattr(sh, "unmasked", {}).items())],
         "resyncs": [list(r) for r in resyncs],
@@ -144,6 +155,20 @@ def snapshot(sh, resyncs: list[list]) -> dict:
         "rng": {k: list(v) for k, v in sh.env_rng().items()},
         "obs": obs_digest(sh.observation()),
     }
+
+
+def for_worker(job: dict, sent: dict, key) -> dict:
+    """``job`` (a worker's job: `snapshot`'s fields and the job's own) as it is written to worker ``key``: the base's
+    three texts only in the first job of that base the worker gets, later ones naming the base alone (``{"id"}``).
+    ``sent`` (worker -> the base id it was last sent the texts of) remembers; a client forgets a worker there when the
+    worker fails a job, so the next one carries the texts again."""
+    base = job.get("base")
+    if not base or "state" not in base:
+        return job
+    if sent.get(key) == base["id"]:
+        return {**job, "base": {"id": base["id"]}}
+    sent[key] = base["id"]
+    return job
 
 
 # ---- one copy -----------------------------------------------------------------------------------
@@ -264,9 +289,9 @@ def simple_policy(obs, mask) -> int:
 # ---- the worker ---------------------------------------------------------------------------------
 class Mirror:
     """The worker's own env at the bridge's seed and config (the free-kill detector off: it changes
-    no play), with the Courier's unseeded overrides set from its start, stepped along the
-    snapshots' actions with the bridge's resyncs, soul-race repairs, tail cuts and Match and Keep tables where they
-    happened."""
+    no play), at the shadow's adopted state when there is one (the snapshot's ``base``, kept for a replay),
+    with the Courier's unseeded overrides set from its start, stepped along the snapshots' actions with the bridge's
+    resyncs, soul-race repairs, tail cuts and Match and Keep tables where they happened."""
 
     def __init__(self, cfg: dict, seed: int):
         import copy
@@ -275,12 +300,16 @@ class Mirror:
         self.cfg.setdefault("sts", {})["free_kill"] = False
         self.seed = seed & _MASK64
         self.overrides: list[list[int]] = []
+        self.base_id = None  # the snapshot base the mirror stands on (None: Neow), and its three texts
+        self.base: tuple[str, str, str] | None = None
         self.reset()
 
     def reset(self) -> None:
         from sts_env._native import EnvEpisode
 
         self.ep = EnvEpisode(self.cfg, self.seed)
+        if self.base is not None:
+            self.ep.adopt(*self.base)  # the episode starts at the adopted state (`Shadow.rebuild_env`)
         # From the start, as the shadow's rebuilt env (`Shadow.rebuild_env`): a draw already made is
         # not redone, so new overrides mean a replay from the start (`sync`).
         self.ep.set_unseeded_overrides([(int(n), int(k)) for n, k in self.overrides])
@@ -317,12 +346,22 @@ class Mirror:
             self.match_sets.append(t)
 
     def sync(self, snap: dict) -> None:
-        """Brings the mirror to the snapshot's decision (new Courier overrides, or a resync, repair or
+        """Brings the mirror to the snapshot's decision (another base: loaded, `snapshot`'s ``base``;
+        new Courier overrides, or a resync, repair or
         tail cut that came at an action count the mirror is past: from the start);
-        raises RuntimeError when a tail cut stays armed past its action, or when its streams, its
+        raises RuntimeError when a tail cut stays armed past its action, when the snapshot names a base
+        whose texts the mirror was never sent, or when its streams, its
         Courier draws (count and overrides) or its
         observation then differ from the snapshot's (never expected: the mirror is the shadow's env
         replayed), after which the next job replays from the start."""
+        base = snap.get("base")
+        bid = None if not base else base.get("id")
+        if bid != self.base_id:
+            if base and "state" not in base:
+                self.actions = [-1]
+                raise RuntimeError(f"the mirror was never sent the texts of base {bid}")
+            self.base_id, self.base = bid, None if not base else (base["state"], base["extras"], base["hints"])
+            self.actions = [-1]  # from the new base's start
         actions, resyncs = snap["actions"], [list(r) for r in snap["resyncs"]]
         cards = [list(c) for c in snap.get("card_sets") or []]
         cuts = [list(c) for c in snap.get("cut_sets") or []]
@@ -502,6 +541,7 @@ class Client:
         self.pending: dict[int, _Pending] = {}
         self.latest: dict[str, int] = {}
         self.next_id = 1
+        self.sent: dict = {}  # worker pid -> the snapshot base it has the texts of (`for_worker`)
         env = dict(os.environ)
         for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
             env[k] = "1"
@@ -542,8 +582,8 @@ class Client:
             self.pending[jid].shares = {p.pid: len(mine) for p, mine in split}
         for p, mine in split:
             if mine:
-                self._write(p, {"op": "job", "id": jid, "kind": kind, **snap, "copies": mine, "seconds": seconds,
-                                "max_decisions": max_decisions or MAX_DECISIONS[kind]})
+                self._write(p, for_worker({"op": "job", "id": jid, "kind": kind, **snap, "copies": mine, "seconds": seconds,
+                                           "max_decisions": max_decisions or MAX_DECISIONS[kind]}, self.sent, p.pid))
         return jid
 
     def _add(self, jid, results: list[dict], force: bool = False) -> None:
@@ -567,7 +607,9 @@ class Client:
             except ValueError:
                 continue
             if "error" in r and "k" not in r:
-                # The worker could not start the job: its whole share is lost.
+                # The worker could not start the job: its whole share is lost (and its next job carries the base's
+                # texts again: `for_worker`).
+                self.sent.pop(p.pid, None)
                 with self.lock:
                     pend = self.pending.get(r.get("id"))
                     n = pend.shares.get(p.pid, 0) if pend else 0

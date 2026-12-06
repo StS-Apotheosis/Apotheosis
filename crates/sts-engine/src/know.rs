@@ -101,6 +101,21 @@ impl DrawKnow {
         self.len as usize
     }
 
+    /// A pile of `len` cards of which `known` are at their offsets from the top (ascending, as
+    /// [`DrawKnow::entries`] gives them; past [`DRAW_KNOW_CAP`] the deepest are dropped): the
+    /// state reader's carry-over of a replica's knowledge (`canonical::load::load_with`'s hints).
+    pub fn known(len: usize, known: &[(CardRef, u32)]) -> DrawKnow {
+        let mut k = DrawKnow {
+            len: len as u32,
+            ..DrawKnow::default()
+        };
+        for &e in known.iter().take(DRAW_KNOW_CAP) {
+            k.at[k.n as usize] = e;
+            k.n += 1;
+        }
+        k
+    }
+
     /// Forgets every position: the pile was rebuilt or shuffled and now holds `len` cards.
     pub fn reset(&mut self, len: usize) {
         self.n = 0;

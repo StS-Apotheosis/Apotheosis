@@ -1,4 +1,4 @@
-//! Java: (none; mirrors `sts.oracle.Json` in java/oracle) — the canonical JSON value, its byte
+//! Java: (none; mirrors `selfsts.canon.Json` in java/canon) — the canonical JSON value, its byte
 //! writer and a strict parser (docs/contracts/canonical_state.md §2).
 //!
 //! The writer is the one both engines share: sorted ASCII keys, no whitespace, integers in

@@ -75,9 +75,13 @@ public class RngStatePatch {
    * ({@link #characterState}: {@code stance}, {@code max_orbs}, {@code mantra_gained}, {@code channeled}, {@code
    * last_card_type} in {@code selfsts}; observation only; the multi-character port's bridge, 2026-11-24); 19 the win
    * rate if an option is taken ({@link Advisor}: a mark's {@code win}, drawn as a second label above the
-   * probability's, and the colour {@code win}, blue by default; drawing only; 2026-12-04).
+   * probability's, and the colour {@code win}, blue by default; drawing only; 2026-12-04); 20 the game's canonical
+   * state on the agent's request ({@link CanonReply}: a datagram's {@code canon} asks, and the first state message built
+   * at a moment {@code selfsts.canon.Dumpable} allows carries {@code canon} in {@code selfsts}: the oracle's own writer
+   * on the game's state, the reader's side values, the field list's digest and the window's size; reads only;
+   * 2026-12-05).
    */
-  public static final int VERSION = 19;
+  public static final int VERSION = 20;
 
   public static java.util.HashMap<String, Object> Postfix(java.util.HashMap<String, Object> __result) {
     LinkedHashMap<String, Object> rng = new LinkedHashMap<>();
@@ -137,6 +141,11 @@ public class RngStatePatch {
       mod.put("node", Arrays.asList(at.x, at.y));
     }
     characterState(mod);
+    try {
+      CanonReply.reply(mod); // version 20: the canonical state, when asked and the moment allows
+    } catch (Throwable e) {
+      mod.remove("canon");
+    }
     __result.put("selfsts", mod);
     return __result;
   }

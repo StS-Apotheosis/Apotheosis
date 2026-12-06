@@ -517,7 +517,25 @@ class FakeGame:
       ``"drain"`` whenever the agent takes the newest message (`drain`): an input answered there is a click whose
       state the game reported by itself. A human that sets ``self.echo`` with a click has that click's state arrive
       once more, ahead of the next command's reply (the surplus message that follows a state the game reported by
-      itself); one that clears ``self.idle`` has its messages say the game is still busy."""
+      itself); one that clears ``self.idle`` has its messages say the game is still busy.
+    - **The recovery's wire** (`sts_bridge.recover`; the bridge mod's version 20, ``mod`` 20 here): `canon_request` is
+      the agent's request (the datagram the real game reads on the overlay's port; the agent finds the method on its
+      link and sends there instead), and the reply rides the first message the game builds after it at an idle moment
+      (``selfsts.canon``: its engine's state as the real mod writes it, with a registry of its own, so ``orphans``
+      empty and the orphans' card records dropped (`mod_state`), the hash of those bytes, ``extras_json()`` as an
+      object without its null values (CommunicationMod's Gson drops them), the engine's field digest, the width and
+      height); the link's ``canons`` keeps each reply that passed, as `agent.Link`'s does. As the mod: the latest
+      request replaces a pending one, and a seq already answered is not answered again. ``canon_delay``: the reply
+      only after that many more messages (the mod's "not a dumpable moment yet"); ``canon_width``: the window's width,
+      every ``draw_x`` of the state written at it (a value whose rescale by `recover.rescale_x` gives the engine's own
+      back, so the rescale is exercised end to end); ``canon_corrupt``: a hash that is not the state's;
+      ``canon_error``: an ``error`` reply; ``canon_drop``: that many first datagrams lost on the way; ``canon_skew``:
+      after each dump the game's ``monsterHpRng`` moves on a draw and the message that carries the reply shows that
+      (the carrier differs from the state written: an adoption that does not explain the game); ``"after"``: the
+      carrier is the state written and a second message, read in the same batch, shows the game moved on. Each reply
+      carries the mod's timings (``ms``, ``fields_ms``). ``canon_requests``
+      lists each request that arrived (the commands sent before it, its seq), ``canon_replies`` each reply (its seq,
+      the engine's input count and decision kind, the commands sent before it)."""
 
     MENU = {"in_game": False, "ready_for_command": True, "available_commands": ["start", "state"]}
 
@@ -529,7 +547,9 @@ class FakeGame:
                  rng_at: dict[int, tuple] | None = None, soul_last: dict[int, tuple[str, int]] | None = None,
                  discovery_burn: int | dict[int, int] = 0, tail_cut: dict[int, int] | None = None,
                  discard_souls: float | None = None, exhaust_effects: float | None = None, human=None,
-                 autoplay: bool = True, start_as: str | None = None):
+                 autoplay: bool = True, start_as: str | None = None, canon_delay: int = 0, canon_width: int = 1280,
+                 canon_corrupt: bool = False, canon_error: str | None = None, canon_drop: int = 0,
+                 canon_skew: bool = False):
         self.content, self.stop, self.tip, self.beyond_events = content, stop, tip, beyond_events
         self.final_act, self.facing_patch, self.portal_open = final_act, facing_patch, portal_open
         self.shuffle_exhaust = shuffle_exhaust
@@ -560,6 +580,15 @@ class FakeGame:
         self.grid_pick: int | None = None  # the game's grid index of the last input when it was a grid's pick
         self.played: list[str] = []  # the uuid of each card a command or a click played (the cards a card plays apart)
         self.human_inputs: list[tuple[int, str]] = []
+        self.canon_delay, self.canon_width = canon_delay, canon_width
+        self.canon_corrupt, self.canon_error = canon_corrupt, canon_error
+        self.canon_drop, self.canon_skew = canon_drop, canon_skew
+        self.canon_answered: set[int] = set()
+        self.moved_on: dict | None = None
+        self.canon_pending: list[int] | None = None  # the request awaiting its reply: [seq, messages still to pass]
+        self.canon_requests: list[tuple[int, int]] = []
+        self.canon_replies: list[dict] = []
+        self.canons: dict[int, tuple[dict, dict]] = {}  # (the link's, `agent.Link.canons`)
         # This combat's shuffled exhaust sets: positions in the engine's exhaust pile, in the game's
         # order (a state's ordinals are its own, so positions are what carries over between states).
         self.segments: list[list[int]] = []
@@ -585,8 +614,20 @@ class FakeGame:
 
     def recv(self) -> dict | None:
         if self.surplus:
-            return self.surplus.pop(0)
+            return self._keep(self.surplus.pop(0))
         msg, self.next = self.next, None
+        if self.moved_on is not None:
+            self.surplus.append(self.moved_on)  # (``canon_skew="after"``: the game moved on after the carrier)
+            self.moved_on = None
+        return self._keep(msg)
+
+    def _keep(self, msg: dict | None) -> dict | None:
+        """A message the link hands over or drops: a reply of the wire it carries is kept (`agent.Link.canons`)."""
+        from sts_bridge.recover import canon_of
+
+        canon = canon_of(msg)
+        if canon is not None:
+            self.canons[canon["seq"]] = (canon, msg)
         return msg
 
     def drain(self, msg: dict | None = None) -> dict | None:
@@ -596,8 +637,10 @@ class FakeGame:
             act = self.human(self, "drain")
             if act and act != "toggle" and not self.autoplay:
                 self._clicks(act)
-                self.surplus.append(self.current())
+                self.surplus.append(self._out(self.current()))
         if self.surplus:
+            for m in self.surplus:
+                self._keep(m)
             msg = self.surplus[-1]
             self.surplus.clear()
         return msg
@@ -605,8 +648,66 @@ class FakeGame:
     def send(self, command: str) -> None:
         late, self.late = self.late, None
         self._send(command)
+        if self.next is not None:
+            self.next = self._out(self.next)  # (the reply to the wire's request, when one is due)
         if late is not None:
             self.surplus.append(late)  # read before this command's reply (a human's ``"surplus"``)
+
+    # ---- the recovery's wire (class docs) -------------------------------------------------------------
+    def canon_request(self, datagram: dict) -> bool:
+        """The agent's request for the game's state (``{"canon": {"seq": N}}``): with the bridge mod's version 20 on the
+        reply rides a later message (`_out`); an older mod drops it."""
+        if self.canon_drop > 0:
+            self.canon_drop -= 1  # (lost on the way)
+            return True
+        seq = int(datagram["canon"]["seq"])
+        self.canon_requests.append((len(self.sent), seq))
+        if self.mod >= 20 and seq not in self.canon_answered:
+            self.canon_pending = [seq, int(self.canon_delay)]
+        return True
+
+    def _out(self, msg: dict) -> dict:
+        """A message the game sends, built from its engine as it stands: the reply to the pending request rides it when
+        the moment is dumpable (a state of the run, idle, no tip up, ``canon_delay`` messages after the request)."""
+        if self.canon_pending is None or self.ep is None or "game_state" not in msg or "error" in msg \
+                or self.tip_phase is not None or not msg.get("in_game", True):
+            return msg
+        if self.canon_pending[1] > 0:
+            self.canon_pending[1] -= 1
+            return msg
+        if not self.idle:
+            return msg
+        seq, self.canon_pending = self.canon_pending[0], None
+        self.canon_answered.add(seq)
+        reply = self._canon(seq)
+        if self.canon_skew:
+            st = self.state()["rng"]["monsterHpRng"]
+            self.ep.set_rng("monsterHpRng", *_xs128_step(st, 1))  # (the game moved on from the state written)
+            if self.canon_skew == "after":
+                self.moved_on = self.current()  # (read after the carrier, in the same batch: `recv`)
+            else:
+                msg = self.current()
+        msg["game_state"].setdefault("selfsts", {})["canon"] = reply
+        return msg
+
+    def _canon(self, seq: int) -> dict:
+        """The reply of request ``seq`` from the engine as it stands (class docs)."""
+        from sts_env._native import canonical_fields_json
+
+        from sts_bridge.recover import ENGINE_WIDTH, fnv1a64
+
+        self.canon_replies.append({"seq": seq, "input": self.ep.step, "kind": self.ep.kind, "sent": len(self.sent)})
+        if self.canon_error is not None:
+            return {"seq": seq, "error": self.canon_error}
+        state = mod_state(self.ep.state_json())
+        if self.canon_width != ENGINE_WIDTH:
+            state = widened(state, self.canon_width)
+        h = fnv1a64(state.encode("utf-8"))
+        if self.canon_corrupt:
+            h = f"0x{int(h, 16) ^ 1:016x}"
+        return {"seq": seq, "state": state, "hash": h, "extras": without_nulls(json.loads(self.ep.extras_json())),
+                "fields_digest": canonical_fields_json()[1], "width": self.canon_width, "height": self.canon_width * 9 // 16,
+                "ms": 2, "fields_ms": 197}
 
     def _send(self, command: str) -> None:
         self.sent.append(command)
@@ -927,6 +1028,56 @@ class FakeGame:
         else:
             self.next = {"error": f"Invalid command: {command} (at the tip)", "in_game": True,
                          "game_state": self.current()["game_state"]}
+
+
+# The other characters' starter relics, and one twice: the real game's ``relicsToRemoveOnStart`` is its session's
+# history (every character object it built adds its starter relic: 18 entries where the engine's run holds one).
+SESSION_RELICS = ["Burning Blood", "Ring of the Snake", "Cracked Core", "PureWater", "Ring of the Snake"]
+
+
+def mod_state(state_json: str) -> str:
+    """A canonical state as the bridge mod writes it: a registry of its own (``orphans`` empty, the orphans' card
+    records, the card table's last ``len(orphans)``, dropped) and the game session's ``run.relics_to_remove_on_start``
+    (`SESSION_RELICS` before the run's own)."""
+    from sts_bridge.recover import RELICS_TO_REMOVE, dumps, no_orphans
+
+    s = no_orphans(json.loads(state_json))
+    s["run"] = {**s["run"], RELICS_TO_REMOVE: SESSION_RELICS + list(s["run"].get(RELICS_TO_REMOVE) or [])}
+    return dumps(s)
+
+
+def without_nulls(v):
+    """``v`` with every null object value left out, recursively: what CommunicationMod's Gson writes of it."""
+    if isinstance(v, dict):
+        return {k: without_nulls(x) for k, x in v.items() if x is not None}
+    return [without_nulls(x) for x in v] if isinstance(v, list) else v
+
+
+def widened(state_json: str, width: int) -> str:
+    """A canonical state's text with the player's and every monster's ``draw_x`` as a window ``width`` wide would hold
+    it: for each, the float32 nearest ``x * width / 1280`` whose rescale (`recover.rescale_x`) gives ``x`` back (the
+    nearest few on either side tried in order), so the agent's rescale must restore the engine's own value."""
+    import struct
+
+    from sts_bridge.recover import ENGINE_WIDTH, dumps, f32_of_bits, rescale_x
+
+    def wide(bits):
+        if bits is None:
+            return None
+        start = struct.unpack(">I", struct.pack(">f", f32_of_bits(bits) * width / ENGINE_WIDTH))[0]
+        for k in (0, 1, -1, 2, -2, 3, -3):
+            g = f"0x{(start + k) & 0xFFFFFFFF:08x}"
+            if rescale_x(g, width) == bits:
+                return g
+        raise AssertionError(f"no draw_x at width {width} rescales to {bits}")
+
+    s = json.loads(state_json)
+    if "draw_x" in s["player"]:
+        s["player"]["draw_x"] = wide(s["player"]["draw_x"])
+    for m in s.get("monsters") or []:
+        if "draw_x" in m:
+            m["draw_x"] = wide(m["draw_x"])
+    return dumps(s)
 
 
 def recorded() -> list[dict]:

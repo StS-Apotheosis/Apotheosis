@@ -102,6 +102,37 @@ impl PyEngineEpisode {
         self.ep.last().state.to_canonical()
     }
 
+    /// The values the canonical state leaves out and a reader needs beside it
+    /// (`sts_engine::canonical::load::extras`: what the bridge mod writes with a state), as
+    /// canonical JSON.
+    fn extras_json(&self) -> String {
+        sts_engine::canonical::load::extras(&self.ep.game).to_canonical()
+    }
+
+    /// The golden test's bridge only (its recovery): the episode becomes one standing at the
+    /// canonical state `state_json` (the real game's, written by the bridge mod; `extras_json`
+    /// the values it leaves out, `extras_json()`'s keys; `hints_json` what a replica still knew,
+    /// `EnvEpisode.hints_json`'s text, default none), of this episode's run
+    /// (`Episode::adopt_with`). `step` restarts at 0; `state_json()` is then the loaded game's own
+    /// dump, equal to the state given when the load is exact (the caller compares). Returns what
+    /// could not be carried over or rebuilt (the env's bookkeeping; `Loaded::approximate`).
+    /// Raises `ValueError` and changes nothing when the state is refused: the message starts
+    /// with `unsupported` for a state outside the reader's scope (a screen up, an action in
+    /// progress: try again at a later moment), with `malformed` for one that is not canonical.
+    #[pyo3(signature = (state_json, extras_json, hints_json=None))]
+    fn adopt(
+        &mut self,
+        state_json: &str,
+        extras_json: &str,
+        hints_json: Option<&str>,
+    ) -> PyResult<Vec<&'static str>> {
+        let (state, extra, hints) = parse_state(state_json, extras_json, hints_json)?;
+        let (ep, approximate) = Episode::adopt_with(&self.ep.game, &state, &extra, &hints)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        self.ep = ep;
+        Ok(approximate)
+    }
+
     /// Sets RNG stream `name` (a Java field name, one of the 13 `AbstractDungeon` streams) to
     /// the generator state `(s0, s1)` and `counter`, and re-dumps the current state.
     fn set_rng(&mut self, name: &str, s0: i64, s1: i64, counter: i32) -> PyResult<()> {
@@ -274,4 +305,30 @@ pub(crate) fn unseeded_dict<'py>(
     d.set_item("last_range", u.last_range)?;
     d.set_item("overrides", u.overrides.clone())?;
     Ok(d)
+}
+
+/// A canonical state, its side values and the hints (null for none) from their JSON texts
+/// (`adopt`'s arguments); `ValueError` (`malformed ...`) for text that is not JSON.
+#[allow(clippy::type_complexity)]
+pub(crate) fn parse_state(
+    state_json: &str,
+    extras_json: &str,
+    hints_json: Option<&str>,
+) -> PyResult<(
+    sts_engine::canonical::Value,
+    sts_engine::canonical::Value,
+    sts_engine::canonical::Value,
+)> {
+    let parse = |what: &str, text: &str| {
+        sts_engine::canonical::json::parse(text)
+            .map_err(|e| PyValueError::new_err(format!("malformed {what}: {e:?}")))
+    };
+    Ok((
+        parse("state", state_json)?,
+        parse("extras", extras_json)?,
+        match hints_json {
+            Some(h) => parse("hints", h)?,
+            None => sts_engine::canonical::Value::Null,
+        },
+    ))
 }

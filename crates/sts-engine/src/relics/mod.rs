@@ -743,6 +743,22 @@ macro_rules! relic_classes {
             }
         }
 
+        /// The private fields of a relic of class `id` from its canonical `f` object
+        /// ([`JavaFields::load`]; the state reader, `crate::canonical::load`): the variant the
+        /// class's constructor makes ([`new_data`]), `None` for a class without fields.
+        pub fn load_f(
+            id: RelicId,
+            f: &Value,
+            cx: &crate::canonical::load::LoadCx<'_>,
+        ) -> Result<RelicData, crate::canonical::load::LoadError> {
+            match new_data(id) {
+                RelicData::None => Ok(RelicData::None),
+                $( RelicData::$id(_) => Ok(RelicData::$id(
+                    <<$t as RelicClass>::Fields as JavaFields>::load(f, cx)?,
+                )), )*
+            }
+        }
+
         /// Changes every private field ([`JavaFields::perturb`]; for the env's
         /// non-interference tests).
         pub fn perturb_f(d: &mut RelicData) {

@@ -2024,6 +2024,17 @@ fn preview_spec() -> String {
     sts_env::preview::spec_value().to_string()
 }
 
+/// `canonical_fields.json` (docs/contracts/canonical_state.md §13): the per-class private fields
+/// this engine dumps and loads, as canonical JSON, with its digest (`0x…`, FNV-1a-64 of those
+/// bytes). The bridge hands the list to the mod's state writer, so the mod writes the fields of
+/// the very engine that will load its state, and a state names the digest it was written under.
+#[pyfunction]
+fn canonical_fields_json() -> (String, String) {
+    let json = sts_engine::canonical::fields_json().to_canonical();
+    let digest = sts_engine::canonical::hash_hex(sts_engine::canonical::fields_digest());
+    (json, digest)
+}
+
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyVecEnv>()?;
@@ -2041,6 +2052,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(splitmix64, m)?)?;
     m.add_function(wrap_pyfunction!(vocab_names, m)?)?;
     m.add_function(wrap_pyfunction!(export_episode, m)?)?;
+    m.add_function(wrap_pyfunction!(canonical_fields_json, m)?)?;
     m.add_function(wrap_pyfunction!(replay_games, m)?)?;
     m.add_function(wrap_pyfunction!(replay_episodes, m)?)?;
     m.add_function(wrap_pyfunction!(row_sizes, m)?)?;

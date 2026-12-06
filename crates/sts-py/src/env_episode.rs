@@ -707,6 +707,65 @@ impl PyEnvEpisode {
         })
     }
 
+    /// The values the canonical state leaves out (`EngineEpisode.extras_json`), of the episode's
+    /// game.
+    fn extras_json(&self) -> String {
+        sts_engine::canonical::load::extras(self.slot.game.game()).to_canonical()
+    }
+
+    /// The golden test's bridge only (its recovery): what this episode still knows that the
+    /// canonical state `state_json` does not hold (`StsGame::hints`: the monsters' seen moves, the
+    /// known draw-pile cards, HP lost this combat, while it provably still describes the state),
+    /// as canonical JSON, for `adopt` here and in every copy of the episode. `ValueError` for
+    /// text that is not JSON.
+    fn hints_json(&self, state_json: &str) -> PyResult<String> {
+        let state = sts_engine::canonical::json::parse(state_json)
+            .map_err(|e| PyValueError::new_err(format!("malformed state: {e:?}")))?;
+        Ok(self.slot.game.hints(&state).to_canonical())
+    }
+
+    /// The golden test's bridge only (its recovery): the episode's game becomes the one the
+    /// canonical state `state_json` holds (`EngineEpisode.adopt`'s arguments and errors;
+    /// `StsGame::adopt`), then the decision is settled as a step's end settles it (the mask, the
+    /// env's auto chain, the observation): `inputs()` restarts and lists the chain's inputs, if
+    /// any. An episode that had ended (a cap while the real game played on) is live again at the
+    /// state's decision. Returns `(ended, approximate)`: whether the chain ended the episode, and
+    /// what could not be carried over or rebuilt. A refusal (`ValueError`) changes nothing;
+    /// `RuntimeError` on an engine panic in the chain (the episode then over).
+    #[pyo3(signature = (state_json, extras_json, hints_json=None))]
+    fn adopt(
+        &mut self,
+        state_json: &str,
+        extras_json: &str,
+        hints_json: Option<&str>,
+    ) -> PyResult<(bool, Vec<&'static str>)> {
+        let (state, extra, hints) =
+            crate::engine_episode::parse_state(state_json, extras_json, hints_json)?;
+        let approximate = self
+            .slot
+            .game
+            .adopt(&state, &extra, &hints)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        self.slot.reset_guards();
+        self.ended = false;
+        let r = {
+            let mut view = self.ring.view();
+            let (mut out, _) = view.slot(0, None);
+            let mut row = out.row(0);
+            self.slot.settle_decision(&mut row, &self.cfg)
+        };
+        match r {
+            Ok(ended) => {
+                self.ended = ended;
+                Ok((ended, approximate))
+            }
+            Err(m) => {
+                self.ended = true;
+                Err(PyRuntimeError::new_err(format!("engine error: {m}")))
+            }
+        }
+    }
+
     /// Runs the env's auto chain at the current decision, as a step's end runs it (the game's
     /// forced actions, the single-legal auto-applies, the caps; `EnvSlot::settle_decision`), then
     /// re-reads the decision; `True` when the chain ended the episode. For after the edits: a
