@@ -52,8 +52,8 @@ alone); with a named ``--w-model`` none unless ``--v-model PATH`` names one; ``-
 shadow plays Match and Keep's flips by the engine's expectimax over the board's public facts, each card priced by a W
 fit's change (`match_values`), in place of the rule training plays (training's configs never turn it on). Its W is
 the display's when one is on, else `DEFAULT_W_MODEL` (``--w-model PATH`` names another); a W of another class, a
-missing export or an engine wheel without the solver refuse the launch, naming ``--no-match-solver``
-(`match_solver_path`).
+missing export or an engine wheel without the solver (the v1.1.0 release's) play the rule by default, with one
+``[launch]`` line saying why; an explicit ``--match-solver`` refuses the launch instead (`match_solver_path`).
 
 **Heart runs by default** (the user's decision, 2026-10-07): the final act is on, in the game (the
 profile's ``_WIN`` overlay, `gamedir`) and in the shadow (`shadow`): the keys from Act 1 on, and in a
@@ -870,9 +870,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                          f"player's turns, its points added to the sparkline; 'none' turns them off. Default: {DEFAULT_V_MODEL} "
                          "with the default display (the default network in a whole A20 heart run), none with a named "
                          "--w-model; a path needs the display on")
-    ap.add_argument("--match-solver", action=argparse.BooleanOptionalAction, default=True,
+    ap.add_argument("--match-solver", action=argparse.BooleanOptionalAction, default=None,
                     help="Match and Keep's flips by the engine's solver, each card priced by a W fit (the display's, else "
-                         f"{DEFAULT_W_MODEL}; sts_bridge.match_values); --no-match-solver plays the rule training plays")
+                         f"{DEFAULT_W_MODEL}; sts_bridge.match_values); --no-match-solver plays the rule training plays. "
+                         "Default: on when the installed engine and W export can run it, else the rule (one line says "
+                         "why); --match-solver refuses the launch instead")
     ap.add_argument("--advisor", action=argparse.BooleanOptionalAction, default=True,
                     help="the advisor (sts_bridge.advisor; the bridge mod's version 13): the P key in the game window "
                          "hands the run to you and back; while you play, the network's choice is marked on the game's own "
@@ -984,13 +986,15 @@ def main(argv: list[str] | None = None) -> int:
         if note:
             print(f"[launch] {note}", flush=True)
     match_solver = None
-    if args.mode == "shadow" and args.match_solver:
+    if args.mode == "shadow" and args.match_solver is not False:
         try:
             match_solver = match_solver_path(w_model, args.w_model, model, args.policy, args.ascension, args.stop,
                                              final_act, character)
         except SystemExit as e:
-            print(f"[launch] {e}", flush=True)
-            return 2
+            if args.match_solver:  # asked for by name: refuse
+                print(f"[launch] {e}", flush=True)
+                return 2
+            print(f"[launch] Match and Keep plays by the rule: {e}", flush=True)
     root = gamedir.repo_root()
     out = root / "runs/bridge" / f"{args.name}_{int(time.time())}"
     out.mkdir(parents=True)
