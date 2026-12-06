@@ -24,7 +24,7 @@ a JSON object overriding `STYLE`'s keys, read again whenever it changes, so the 
 ``color`` and ``alt`` (hex RRGGBB: the choice's and the alternatives' marks), ``glow`` and ``alt_glow`` (strength, 0 to
 3), ``pulse`` (seconds), ``labels`` and ``top_label`` (the percent labels, the choice's own), ``prob_labels`` (the
 policy's probability on the marks: off, a mark carries the win rate alone), ``min_p`` and
-``max_marks`` (which alternatives are marked), ``lines`` (the panel's text lines), the log panel's ``log``,
+``max_marks`` (which alternatives are marked; ``shop_all``: at the shop, every item), ``lines`` (the panel's text lines), the log panel's ``log``,
 ``log_title``, ``log_lines``, ``log_width``, ``log_y`` and ``log_on_screens``, and the deck panel's ``deck``,
 ``deck_scale``, ``deck_min_scale``, ``deck_sort``, ``deck_upgraded``, ``deck_rare``, ``deck_uncommon``, ``deck_title``,
 ``deck_rows`` and ``deck_intents`` (`STYLE`'s comments).
@@ -75,8 +75,12 @@ LOST_POLLS = 30  # idle polls of a state no move explains before the agent says 
 HAND_WAITS = 3  # polls a human's last input settles for before the pause loop takes the difference (`agent._play`)
 THOUGHT = 0.3  # seconds of the agent's own choice past which it asks whether the key was pressed meanwhile
 KEEPALIVE = 1.0
+SHOP_MARKS = 12  # the most marks the mod draws (its Advisor.MAX_MARKS)
 STYLE = {"color": "5cff7a", "alt": "5cff7a", "glow": 1.0, "alt_glow": 0.45, "pulse": 1.6, "labels": True,
          "top_label": True, "min_p": 0.10, "max_marks": 4, "lines": True,
+         # At the shop, mark every item the human can take (to `SHOP_MARKS`), whatever the policy's probability: each
+         # gets its win rate, where ``min_p`` and ``max_marks`` would show the network's pick alone.
+         "shop_all": True,
          # The policy's probability on each mark (the green label). Off (the user, 2026-12-05: with many options
          # marked the two numbers are "quite busy"): a mark is sent without its ``p``, so the mod draws the win rate
          # alone (any version: a mark without ``p`` has no probability label); the panel's lines keep the percent.
@@ -109,7 +113,7 @@ MOD_STYLE = ("color", "alt", "glow", "alt_glow", "pulse", "labels", "top_label")
 # What each style key takes (`Advisor._style` keeps the default for anything else: the file is edited by hand while
 # the game runs, and neither a typo nor a null may stop the display, let alone the run).
 _KINDS = {**{k: ("bool", "true or false") for k in ("labels", "top_label", "prob_labels", "lines", "log", "log_on_screens",
-                                                    "deck", "win", "match")},
+                                                    "deck", "win", "match", "shop_all")},
           **{k: ("number", "a number") for k in ("glow", "alt_glow", "pulse", "min_p", "max_marks", "log_lines", "log_width",
                                                  "deck_scale", "deck_min_scale", "deck_rows", "win_worlds",
                                                  "match_hold")},
@@ -617,9 +621,11 @@ class Advisor:
             kill = kill_for(sh.env, obs, mask, top, self.net.logits)
             top = top if kill is None else int(kill)
         inputs = dict(cands)
+        every = kind == "SHOP" and self.style["shop_all"]
+        floor = 0.0 if every else float(self.style["min_p"])
         order = [top] + [int(a) for a in np.argsort(-p, kind="stable") if int(a) != top and int(a) in inputs
-                         and p[a] >= float(self.style["min_p"])]
-        order = order[: max(1, int(self.style["max_marks"]))]
+                         and p[a] >= floor]
+        order = order[: SHOP_MARKS if every else max(1, int(self.style["max_marks"]))]
         hand = (gs.get("combat_state") or {}).get("hand") or []
         marks, mark_actions, options, shown = [], [], [], []
         for rank, a in enumerate(order):
