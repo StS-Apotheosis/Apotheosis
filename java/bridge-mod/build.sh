@@ -37,6 +37,9 @@
 #   (the shared writer below, on the game's state), selfsts.canon.Extras' side values, the field list's digest
 #   (-Dselfsts.canon.fields names the file) and the window's size. Reads only. AnchorCheck checks every game field the
 #   two shared classes read by reflection, and every effect class they match by name, against the game jar.
+# - Advisor's version 21: one win rate per target: where marks aim one card or potion at different monsters, each mark's
+#   labels are drawn at its monster; label blocks that would overlap are stacked, the leftmost on top (Advisor.stack,
+#   which HudCheck checks). Drawing only.
 # - The launcher (2026-12-02): `selfsts.launch.Launch` (src/selfsts/launch), in a jar of its own, SelfStsLaunch.jar
 #   (installed as ext-tools/lib/SelfStsLaunch.jar): it points ModTheSpire at the game's jar and the mods' folder where
 #   they are and calls its Loader, so the bridge links nothing (python/sts_bridge/launch.py jvm_command). Not a mod and

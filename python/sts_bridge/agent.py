@@ -756,7 +756,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     ``canon_diffs``, ``canon_extras_diffs``, ``canon_no_reply``) and changes no play;
     ``job["recover_adopt_every"]`` adopts it."""
     from .advisor import (ADVISOR_MOD_VERSION, DECK_MOD_VERSION, HAND_WAITS, LOG_MOD_VERSION, LOST_POLLS, POLL_FRAMES, THOUGHT,
-                          WIN_MOD_VERSION, WINIF_MOD_VERSION, autoplay,
+                          TARGETS_MOD_VERSION, WIN_MOD_VERSION, WINIF_MOD_VERSION, autoplay,
                           extra_diffs, hinted, hinted_pair, idle, moves, pct, same_state, two_steps)
     from . import recover
     from .recent import Recent
@@ -813,6 +813,10 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
         link.log(f"the bridge mod is version {mod.get('version', 1)}: while you play, the win rate if an option is taken "
                  f"shows in the advisor's panel alone, not on the marks (they need version {WINIF_MOD_VERSION}: rebuild it "
                  "with java/bridge-mod/build.sh); the run plays on")
+    if adv is not None and adv.win is not None and WINIF_MOD_VERSION <= mod.get("version", 1) < TARGETS_MOD_VERSION:
+        link.log(f"the bridge mod is version {mod.get('version', 1)}: an aimed card's or potion's win rates show stacked on "
+                 f"the card, not at each monster (version {TARGETS_MOD_VERSION} draws them there: rebuild it with "
+                 "java/bridge-mod/build.sh); the run plays on")
     if sh.character != "ironclad" and mod.get("version", 1) < CHARS_MOD_VERSION:
         link.log(f"the bridge mod is version {mod.get('version', 1)}: the stance, the orb slots, Mantra gained, the orbs "
                  f"channelled and the last card's type are not compared (version {CHARS_MOD_VERSION} reports them: rebuild "

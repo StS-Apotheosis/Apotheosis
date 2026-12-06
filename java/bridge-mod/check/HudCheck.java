@@ -128,7 +128,11 @@ public class HudCheck {
     boolean badWin = "Last rooms max=9\n3 Shop | x".equals(java.util.Optional.ofNullable(selfsts.bridge.Advisor.logText(
         "{\"rows\":[{\"f\":\"3\",\"room\":[\"Shop\",\"text\"],\"lines\":[[[\"x\",\"text\"]]],\"w\":[[1,2]]}]}")).orElse(""));
     String deck = DeckCheck.check();
-    boolean ok = got != null && got.equals("self-sts|title\nFight win |text;87%|good\n")
+    // Overlapping target labels stack top-down, left to right; a label clear of the others stays where it is.
+    float[] up = Advisor.stack(new float[] {0, 5, 100, 0}, new float[] {10, 15, 110, 10},
+        new float[] {0, 0, 0, 50}, new float[] {10, 10, 10, 60}, 2);
+    boolean stacked = java.util.Arrays.equals(up, new float[] {12, 0, 0, 0});
+    boolean ok = stacked && got != null && got.equals("self-sts|title\nFight win |text;87%|good\n")
         && deck == null && badWin
         && "Win 62.5% [40%, 70%] 1:0.5,2:0.625".equals(gotW)
         && ("7 advise NONE floor=3 hand=2 | play 2 0 0.75 b win=91.3%; end 0.25; | lines=1 color=5cff7aff labels=false"
@@ -137,7 +141,7 @@ public class HudCheck {
         && "Last rooms max=5\n7 Campfire* [94.8% +9.8] | Smith. Upgraded: Bash -> Bash+".equals(Advisor.latestLogText())
         && canon && HudOverlay.malformedCount() == 5;
     System.out.println("hud overlay: " + (ok ? "the listener keeps the HUD's, the win-probability and the advisor's payloads and the latest canon request, drops 5 malformed; the deck panel's layout holds"
-        : "FAILED: " + got + " / " + gotW + " / " + gotA + " / canon " + selfsts.bridge.HudOverlay.canonRequested() + " malformed " + HudOverlay.malformedCount()
+        : "FAILED: " + (stacked ? "" : "target labels stack " + java.util.Arrays.toString(up) + " / ") + got + " / " + gotW + " / " + gotA + " / canon " + selfsts.bridge.HudOverlay.canonRequested() + " malformed " + HudOverlay.malformedCount()
             + (deck == null ? "" : " / the deck panel's layout: " + deck)));
     System.exit(ok ? 0 : 1);
   }

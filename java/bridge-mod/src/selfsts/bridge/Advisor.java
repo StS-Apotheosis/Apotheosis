@@ -88,6 +88,11 @@ import java.util.List;
  * {@code seq}: nothing fades in again), drawn as a second label above the probability's, in the style's {@code win}
  * colour (blue by default); the panel's segments of colour {@code win} are drawn in it too ({@link #winColor}).
  *
+ * <p><b>One number per target</b> (version 21): where two marks or more aim the same card or potion at different
+ * monsters ({@code play 3 0}, {@code play 3 1}), each mark's labels are drawn at its monster, not stacked on the card
+ * ({@link #fan}); label blocks that would overlap are stacked upward ({@link #stack}), the leftmost on top, so they
+ * read top-down as left-to-right.
+ *
  * <p><b>Render- and input-only.</b> Nothing of the game's is written: the hotkey flips this class's flag, the
  * drawing reads hitboxes and card positions. A failure turns the advisor's drawing off for the run.
  */
@@ -156,6 +161,10 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     boolean target;
     float p;
     String win;
+    Object source;  // a target's card or potion
+    Spot of;  // a target's card or potion spot
+    boolean labeled;  // a target that carries its mark's labels ({@link #fan})
+    boolean quiet;  // a card or potion whose labels are drawn at its targets instead
   }
 
   /** The cards used so far ({@link #receiveCardUsed}): how many, and the uuids of the last {@link #USED_KEPT}. */
@@ -609,6 +618,46 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
         // An index past the screen's list, a slot gone: nothing to mark.
       }
     }
+    fan();
+  }
+
+  /**
+   * The best-ranked aimed card or potion with two targeted marks or more: each of its marks' labels moves to the
+   * mark's monster (one number per target). Other aimed things keep their labels on themselves.
+   */
+  private static void fan() {
+    Spot best = null;
+    for (Spot sp : spots) {
+      if (sp.target && sp.source != null && (best == null || sp.rank < best.rank)) {
+        best = sp;
+      }
+    }
+    if (best == null) {
+      return;
+    }
+    int n = 0;
+    for (Spot sp : spots) {
+      n += sp.target && sp.source == best.source ? 1 : 0;
+    }
+    if (n < 2) {
+      return;
+    }
+    for (Spot sp : spots) {
+      if (sp.target && sp.source == best.source) {
+        sp.labeled = true;
+        if (sp.of != null) {
+          sp.of.quiet = true;
+        }
+      }
+    }
+  }
+
+  /** The spot just added, as the target of {@code source}'s spot {@code of}. */
+  private static void aimed(Object source, Spot of, Mark m) {
+    Spot t = spots.get(spots.size() - 1);
+    t.source = source;
+    t.of = of;
+    t.win = m.win;
   }
 
   private static void card(AbstractCard c, Mark m, int rank) {
@@ -670,7 +719,9 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
         }
         card(c, m, rank);
         if (t.length > 2) {
+          Spot of = spots.get(spots.size() - 1);
           monster(Integer.parseInt(t[2]), m, rank);
+          aimed(c, of, m);
         }
         return;
       }
@@ -681,7 +732,9 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
         AbstractPotion po = pl.potions.get(Integer.parseInt(t[2]));
         box(po.hb, m, rank);
         if (t.length > 3) {
+          Spot of = spots.get(spots.size() - 1);
           monster(Integer.parseInt(t[3]), m, rank);
+          aimed(po, of, m);
         }
         return;
       }
@@ -884,6 +937,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
       float a = fade();
       float s = Settings.scale;
       float breathe = (float) Math.sin(phase(p) * 2.0 * Math.PI);
+      ArrayList<Block> blocks = new ArrayList<>();
       for (Spot sp : spots) {
         Color col = sp.rank == 0 ? p.color : p.alt;
         float strength = clamp((sp.rank == 0 ? p.glow : p.altGlow) * a, 0.0F, 1.0F);
@@ -894,18 +948,19 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
         // The labels, stacked upward from the mark: the policy's probability, then the win rate if the action is
         // taken (it arrives a moment later, so it is the upper one: the probability never moves).
         boolean prob = sp.p >= 0.0F && !(sp.rank == 0 && !p.topLabel);
-        if (sp.target || !p.labels || (!prob && sp.win == null)) {
+        if ((sp.target && !sp.labeled) || sp.quiet || !p.labels || (!prob && sp.win == null)) {
           continue;
         }
-        BitmapFont font = sp.rank == 0 ? header : text;
-        float row = font.getCapHeight() + 14.0F * s;
-        float alpha = sp.rank == 0 ? a : 0.8F * a;
-        int n = 0;
+        Block b = new Block();
+        b.font = sp.rank == 0 ? header : text;
+        float row = b.font.getCapHeight() + 14.0F * s;
+        b.alpha = sp.rank == 0 ? a : 0.8F * a;
         for (int k = 0; k < 2; k++) {
           String label = k == 0 ? (prob ? Math.round(sp.p * 100.0F) + "%" : null) : sp.win;
           if (label == null) {
             continue;
           }
+          int n = b.texts.size();
           float lx, ly;
           if (sp.card != null) {
             float up = AbstractCard.IMG_HEIGHT * sp.card.drawScale / 2.0F + 18.0F * s + n * row;
@@ -916,14 +971,81 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
             lx = sp.cx;
             ly = sp.cy + sp.h / 2.0F + 20.0F * s + n * row;
           }
-          label(sb, font, label, lx, ly, k == 0 ? col : p.win, alpha);
-          n++;
+          float w = FontHelper.getWidth(b.font, label, 1.0F) + 16.0F * s;
+          b.texts.add(label);
+          b.colors.add(k == 0 ? col : p.win);
+          b.xs.add(lx);
+          b.ys.add(ly);
+          b.left = Math.min(b.left, lx - w / 2.0F);
+          b.right = Math.max(b.right, lx + w / 2.0F);
+          b.bottom = Math.min(b.bottom, ly - row / 2.0F);
+          b.top = Math.max(b.top, ly + row / 2.0F);
+        }
+        blocks.add(b);
+      }
+      float[] left = new float[blocks.size()], right = new float[blocks.size()];
+      float[] bottom = new float[blocks.size()], top = new float[blocks.size()];
+      for (int i = 0; i < blocks.size(); i++) {
+        Block b = blocks.get(i);
+        left[i] = b.left;
+        right[i] = b.right;
+        bottom[i] = b.bottom;
+        top[i] = b.top;
+      }
+      float[] up = stack(left, right, bottom, top, 2.0F * s);
+      for (int i = 0; i < blocks.size(); i++) {
+        Block b = blocks.get(i);
+        for (int k = 0; k < b.texts.size(); k++) {
+          label(sb, b.font, b.texts.get(k), b.xs.get(k), b.ys.get(k) + up[i], b.colors.get(k), b.alpha);
         }
       }
     } catch (Throwable e) {
       broken = true;
       System.err.println("selfsts advisor: the drawing is off after " + e);
     }
+  }
+
+  /** One mark's labels, as drawn: each label's centre and colour, and the box around them all. */
+  static final class Block {
+    BitmapFont font;
+    float alpha;
+    final ArrayList<String> texts = new ArrayList<>();
+    final ArrayList<Color> colors = new ArrayList<>();
+    final ArrayList<Float> xs = new ArrayList<>();
+    final ArrayList<Float> ys = new ArrayList<>();
+    float left = Float.MAX_VALUE, right = -Float.MAX_VALUE, bottom = Float.MAX_VALUE, top = -Float.MAX_VALUE;
+  }
+
+  /**
+   * How far up each label block moves so none overlaps another (y grows upward): the blocks are placed from the
+   * rightmost to the leftmost, each at its own height unless it overlaps one already placed, then just above it (and
+   * {@code gap}), again until it overlaps none. A lone block stays where it is; of overlapping ones the leftmost ends
+   * on top, so they read top-down as left-to-right. Pure (the check calls it).
+   */
+  public static float[] stack(float[] left, float[] right, float[] bottom, float[] top, float gap) {
+    int n = left.length;
+    Integer[] order = new Integer[n];
+    for (int i = 0; i < n; i++) {
+      order[i] = i;
+    }
+    java.util.Arrays.sort(order, (i, j) -> Float.compare(left[j] + right[j], left[i] + right[i]));
+    float[] up = new float[n];
+    ArrayList<Integer> placed = new ArrayList<>();
+    for (int i : order) {
+      boolean moved = true;
+      while (moved) {
+        moved = false;
+        for (int j : placed) {
+          if (left[i] < right[j] && left[j] < right[i] && bottom[i] + up[i] < top[j] + up[j]
+              && bottom[j] + up[j] < top[i] + up[i]) {
+            up[i] = top[j] + up[j] + gap - bottom[i];
+            moved = true;
+          }
+        }
+      }
+      placed.add(i);
+    }
+    return up;
   }
 
   private static void label(SpriteBatch sb, BitmapFont font, String msg, float x, float y, Color col, float alpha) {
