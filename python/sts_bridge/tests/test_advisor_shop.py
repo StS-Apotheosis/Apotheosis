@@ -1,12 +1,13 @@
-"""At the shop the advisor marks every item, whatever the policy's probability, so each gets its win rate
-(`STYLE`'s ``shop_all``): run with ``python -m pytest python/sts_bridge/tests/test_advisor_shop.py``."""
+"""The advisor marks every option, whatever the policy's probability, so each gets its win rate (`STYLE`'s ``min_p``
+0 and ``max_marks`` 12): run with ``python -m pytest python/sts_bridge/tests/test_advisor_shop.py``."""
 
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from sts_bridge import advisor
-from sts_bridge.advisor import SHOP_MARKS, Advisor
+from sts_bridge.advisor import Advisor
 
 
 class _Sh:
@@ -41,21 +42,17 @@ def _marked(kind: str, n: int, **style) -> list[int]:
     return rec["mark_actions"]
 
 
-def test_shop_marks_every_item(monkeypatch):
+@pytest.mark.parametrize("kind", ["SHOP", "COMBAT_TURN", "EVENT"])
+def test_every_option_marked(monkeypatch, kind):
     monkeypatch.setattr(advisor, "describe", lambda x, kind, gs, eng: x)
-    assert _marked("SHOP", 9) == list(range(9))
+    assert _marked(kind, 9) == list(range(9))
 
 
-def test_shop_capped_at_the_mods_marks(monkeypatch):
+def test_capped_at_the_mods_marks(monkeypatch):
     monkeypatch.setattr(advisor, "describe", lambda x, kind, gs, eng: x)
-    assert _marked("SHOP", 15) == list(range(SHOP_MARKS))
+    assert _marked("SHOP", 15) == list(range(12))
 
 
-def test_other_screens_keep_min_p(monkeypatch):
+def test_style_min_p_still_filters(monkeypatch):
     monkeypatch.setattr(advisor, "describe", lambda x, kind, gs, eng: x)
-    assert _marked("EVENT", 9) == [0]
-    assert _marked("SHOP", 9, shop_all=False) == [0]
-
-
-def test_shop_all_checked():
-    assert advisor._fits("shop_all", False) and not advisor._fits("shop_all", 1)
+    assert _marked("SHOP", 9, min_p=0.1) == [0]
