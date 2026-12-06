@@ -252,7 +252,7 @@ fn initialize_cards(g: &mut Game) -> Option<Vec<CardRef>> {
 /// two at A15+), the class's start card for the event (`Bash`: BASIC; the Ironclad's Bash, the
 /// other classes' Neutralize, Zap and Eruption, each the one BASIC card a board can hold).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
+pub enum Kind {
     Rare,
     Uncommon,
     Common,
@@ -264,7 +264,7 @@ enum Kind {
 impl Kind {
     /// The kinds in the constructor's draw order, the two curse categories of A15+ as one kind
     /// drawn twice ([`redetermine_board`]).
-    const ORDER: [Kind; 6] = [
+    pub const ORDER: [Kind; 6] = [
         Kind::Rare,
         Kind::Uncommon,
         Kind::Common,
@@ -273,7 +273,7 @@ impl Kind {
         Kind::Bash,
     ];
 
-    fn of(id: CardId) -> Kind {
+    pub fn of(id: CardId) -> Kind {
         let d = id.def();
         match (d.color, d.rarity) {
             (_, CardRarity::Curse) => Kind::Curse,
@@ -285,8 +285,26 @@ impl Kind {
         }
     }
 
+    /// The cards a category of this kind can hold on `g`'s board, before the relics'
+    /// `onPreviewObtainCard` (`initializeCards`, :52-89; the draws of [`initialize_cards`]).
+    pub fn pool(self, g: &Game) -> Vec<CardId> {
+        let of = |p| abstract_dungeon::card_pool(g, p).collect();
+        match self {
+            Kind::Rare => of(abstract_dungeon::CardPool::Rare),
+            Kind::Uncommon => of(abstract_dungeon::CardPool::Uncommon),
+            Kind::Common => of(abstract_dungeon::CardPool::Common),
+            Kind::Colorless => {
+                abstract_dungeon::card_pool(g, abstract_dungeon::CardPool::Colorless)
+                    .filter(|id| id.def().rarity == CardRarity::Uncommon)
+                    .collect()
+            }
+            Kind::Curse => card_library::curses().collect(),
+            Kind::Bash => vec![g.player.class.def().start_card_for_event],
+        }
+    }
+
     /// How many categories of this kind the constructor draws at `ascension`.
-    fn categories(self, ascension: i32) -> u32 {
+    pub fn categories(self, ascension: i32) -> u32 {
         match self {
             Kind::Colorless => (ascension < 15) as u32,
             Kind::Curse => 1 + (ascension >= 15) as u32,
