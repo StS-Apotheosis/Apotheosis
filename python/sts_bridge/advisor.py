@@ -76,7 +76,9 @@ LOST_POLLS = 30  # idle polls of a state no move explains before the agent says 
 HAND_WAITS = 3  # polls a human's last input settles for before the pause loop takes the difference (`agent._play`)
 THOUGHT = 0.3  # seconds of the agent's own choice past which it asks whether the key was pressed meanwhile
 KEEPALIVE = 1.0
-STYLE = {"color": "5cff7a", "alt": "5cff7a", "glow": 1.0, "alt_glow": 0.45, "pulse": 1.6, "labels": True,
+# The bot's own (greedy) choice glows green and pulses; the alternatives glow grey and faint (the user, 2026-12-06:
+# "highlight actual choice bot would make with greedy play ... even in combat too").
+STYLE = {"color": "5cff7a", "alt": "aab4be", "glow": 1.0, "alt_glow": 0.3, "pulse": 1.6, "labels": True,
          "top_label": True, "min_p": 0.0, "lines": True,
          # Every option the human can take is marked, whatever the policy's probability, so each gets its win rate
          # (the user, 2026-12-06: "no min p at all we want to show everything"), to the mod's twelve (its Advisor.MAX_MARKS).
@@ -116,7 +118,7 @@ MOD_STYLE = ("color", "alt", "glow", "alt_glow", "pulse", "labels", "top_label")
 # What each style key takes (`Advisor._style` keeps the default for anything else: the file is edited by hand while
 # the game runs, and neither a typo nor a null may stop the display, let alone the run).
 # The panel's key (style ``legend``): what each colour's number is, and the win rate's ``~``.
-LEGEND = [[["pick %", "adv"], ["  how often the network would pick it", "dim"]],
+LEGEND = [[["pick %", "adv"], ["  how often the network picks it;  ", "dim"], ["green glow", "adv"], [" = what the bot plays", "dim"]],
           [["win %", "win"], ["  chance to win the run if you take it  (", "dim"], ["~", "win"],
            [" = tied with the best, within noise)", "dim"]]]
 
