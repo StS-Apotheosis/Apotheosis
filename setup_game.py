@@ -14,8 +14,9 @@ changes. ``game.json`` holds absolute paths, and you may edit it by hand (JSON: 
      "java": ".../jre/bin/java",                   the game's own Java 8 (jre\\bin\\java.exe on Windows)
      "modthespire": ".../ModTheSpire.jar", "basemod": ".../BaseMod.jar", "communicationmod": ".../CommunicationMod.jar"}
 
-and optionally ``bridge_mod`` and ``launcher`` (default ``mod/SelfStsBridge.jar`` and ``mod/SelfStsLaunch.jar`` here)
-and ``game_dir`` (default ``bridge-game/`` here). ``./play`` runs the game from that folder with its own profile and
+and optionally ``bridge_mod`` and ``launcher`` (default ``mod/SelfStsBridge.jar`` and ``mod/SelfStsLaunch.jar`` here),
+``game_dir`` (default ``bridge-game/`` here) and ``rngfix`` (the RNG Fix mod's ``rngFix.jar``, for ``./play --rng-fix``:
+written when the jar is found beside the others). ``./play`` runs the game from that folder with its own profile and
 settings and small copies of the three mods' jars, so your saves, your profile and your ModTheSpire settings are never
 read or written (``sts_bridge.gamedir``).
 
@@ -37,6 +38,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 MODS = {"mts": "ModTheSpire.jar", "basemod": "BaseMod.jar", "commod": "CommunicationMod.jar"}
 MOD_KEYS = {"mts": "modthespire", "basemod": "basemod", "commod": "communicationmod"}  # game.json's keys
+RNG_FIX = "rngFix.jar"  # the RNG Fix mod (Steam Workshop 2181005326): optional, for ./play --rng-fix
 COMMOD_VERSION = "1.2.1"  # the bridge mod patches CommunicationMod 1.2.1's command executor
 STS_APP_ID = "646570"
 
@@ -169,6 +171,16 @@ def find_mods(dirs: list[Path]) -> dict[str, Path]:
     return found
 
 
+def find_jar(dirs: list[Path], name: str) -> Path | None:
+    """``name`` in ``dirs``, searched as `find_mods` searches them (an optional mod's jar), or None."""
+    for d in dirs:
+        if d.exists():
+            for hit in [d / name, *sorted(d.glob(f"*/{name}")), *sorted(d.glob(f"*/*/{name}"))]:
+                if hit.is_file():
+                    return hit
+    return None
+
+
 def commod_version(jar: Path) -> str | None:
     try:
         with zipfile.ZipFile(jar) as z:
@@ -181,7 +193,7 @@ def discover(game_arg: Path | None, mod_dirs: list[Path], given: dict[str, Path 
              libraries: list[Path] | None = None, home: Path | None = None) -> tuple[dict | None, str | None]:
     """``(game.json's required entries, None)``, or ``(None, what was not found)``: the game from ``game_arg`` or
     `find_game`, the mods from ``mod_dirs``, the Steam Workshop's folders, the game's folder and its ``mods/``, each
-    replaced by a jar named in ``given``."""
+    replaced by a jar named in ``given``. With them ``rngfix`` when the RNG Fix mod's jar is in one of those folders."""
     libraries = steam_libraries() if libraries is None else libraries
     game = game_folder(game_arg.expanduser().absolute()) if game_arg else find_game(libraries, home)
     if game is None:
@@ -191,7 +203,8 @@ def discover(game_arg: Path | None, mod_dirs: list[Path], given: dict[str, Path 
     if not java.exists():
         return None, f"{game} has no {java.relative_to(game)} (the game's own Java 8): is it the game's folder?"
     workshop = [lib / f"workshop/content/{STS_APP_ID}" for lib in libraries]
-    mods = find_mods([*(d.expanduser().absolute() for d in mod_dirs), *workshop, game, game / "mods"])
+    dirs = [*(d.expanduser().absolute() for d in mod_dirs), *workshop, game, game / "mods"]
+    mods = find_mods(dirs)
     for key in MODS:
         if given.get(key):
             mods[key] = given[key].expanduser().absolute()
@@ -200,7 +213,9 @@ def discover(game_arg: Path | None, mod_dirs: list[Path], given: dict[str, Path 
         return None, (f"not found: {', '.join(missing)}. Subscribe to ModTheSpire, BaseMod and CommunicationMod "
                       "in the Steam Workshop (start the game once from Steam so they download), or pass --mods DIR, a "
                       "folder holding the three jars (README.md says where to get them without Steam).")
-    return {"game_jar": game / "desktop-1.0.jar", "java": java, **{MOD_KEYS[k]: mods[k] for k in MODS}}, None
+    rng_fix = find_jar(dirs, RNG_FIX)
+    return {"game_jar": game / "desktop-1.0.jar", "java": java, **{MOD_KEYS[k]: mods[k] for k in MODS},
+            **({"rngfix": rng_fix} if rng_fix else {})}, None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -227,6 +242,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"the game:          {files.game_jar.parent}")
     for key in MODS:
         print(f"{MODS[key] + ':':<18} {found[MOD_KEYS[key]]}")
+    if found.get("rngfix"):
+        print(f"{RNG_FIX + ':':<18} {found['rngfix']} (optional: ./play --rng-fix)")
     print(f"written to {args.out}")
 
     ok = True

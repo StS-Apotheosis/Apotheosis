@@ -124,6 +124,27 @@ impl RngBundle {
             logic_unseeded: StsRandom::new(seed ^ 0x5EED_C0DE),
             neow: None,
         }
+        .rng_fixed(seed)
+    }
+
+    /// Under the RNG Fix mod (`super::fix`): the twelve streams of `generateSeeds` each on a seed of its own.
+    fn rng_fixed(mut self, seed: i64) -> Self {
+        if super::fix::enabled() {
+            let k = super::fix::stream_seeds(seed);
+            self.monster = StsRandom::new(k[0]);
+            self.event = StsRandom::new(k[1]);
+            self.merchant = StsRandom::new(k[2]);
+            self.card = StsRandom::new(k[3]);
+            self.treasure = StsRandom::new(k[4]);
+            self.relic = StsRandom::new(k[5]);
+            self.potion = StsRandom::new(k[6]);
+            self.monster_hp = StsRandom::new(k[7]);
+            self.ai = StsRandom::new(k[8]);
+            self.shuffle = StsRandom::new(k[9]);
+            self.card_random = StsRandom::new(k[10]);
+            self.misc = StsRandom::new(k[11]);
+        }
+        self
     }
 
     pub fn get(&self, s: Stream) -> &StsRandom {
@@ -189,5 +210,15 @@ impl RngBundle {
         self.card_random = StsRandom::new(s);
         self.misc = StsRandom::new(s);
         self.logic_unseeded = StsRandom::new(s ^ 0x5EED_C0DE);
+        if super::fix::enabled() {
+            // The RNG Fix mod's insert, right after the game's own reseed: each on its own seed plus the floor.
+            let k = super::fix::stream_seeds(seed);
+            let f = floor_num as i64;
+            self.monster_hp = StsRandom::new(k[7].wrapping_add(f));
+            self.ai = StsRandom::new(k[8].wrapping_add(f));
+            self.shuffle = StsRandom::new(k[9].wrapping_add(f));
+            self.card_random = StsRandom::new(k[10].wrapping_add(f));
+            self.misc = StsRandom::new(k[11].wrapping_add(f));
+        }
     }
 }

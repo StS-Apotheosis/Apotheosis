@@ -18,7 +18,13 @@ use crate::ui::proceed_button;
 pub fn on_player_entry(g: &mut Game) {
     proceed_button::hide(g);
     crate::world::mark(g, crate::world::WorldRead::Seed); // not Java: crate::world (the seed read)
-    let mut dup = StsRandom::with_counter(g.seed, g.rng.event.counter);
+    // (Under the RNG Fix mod this duplicate has a seed of its own: crate::rng::fix.)
+    let dup_seed = if crate::rng::fix::enabled() {
+        crate::rng::fix::event_pick_seed(g.seed)
+    } else {
+        g.seed
+    };
+    let mut dup = StsRandom::with_counter(dup_seed, g.rng.event.counter);
     events::generate_event(g, &mut dup);
     events::on_enter_room(g);
 }

@@ -188,7 +188,7 @@ fn mini_blessing(g: &mut Game) {
 /// screen 3.
 fn blessing(g: &mut Game) {
     crate::world::mark(g, crate::world::WorldRead::Seed); // not Java: crate::world (the seed read)
-    g.rng.neow = Some(StsRandom::new(g.seed));
+    g.rng.neow = Some(StsRandom::new(crate::rng::fix::neow_base(g.seed)));
     for category in 0..4 {
         let r = NeowReward::new(g, category);
         NeowEvent::f_mut(g).rewards.push(r);
