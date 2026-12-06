@@ -35,9 +35,10 @@ class Page:
         self.at_secret_portal_choice = at
 
 
-def obs_at(floor):
-    sc = np.zeros((1, 16), dtype=np.float32)
+def obs_at(floor, keys=(1, 1, 1)):
+    sc = np.zeros((1, 64), dtype=np.float32)
     sc[0, pv.FLOOR] = floor
+    sc[0, list(pv.KEYS)] = keys
     return {"scalars": sc}
 
 
@@ -56,6 +57,20 @@ def test_the_hook_plays_the_higher_value(monkeypatch, p_take, p_leave, want):
     assert values.decisions[0]["take"]["p"] == p_take and values.decisions[0]["leave"]["p"] == p_leave
     # the worlds are the floor's (`winif.world_seeds`), never the game's seed
     assert seen == [(pv.world_seeds(11, 40, 4), "heart")]
+
+
+@pytest.mark.parametrize("keys", [(0, 1, 1), (1, 0, 1), (1, 1, 0), (0, 0, 0)])
+def test_a_heart_run_missing_a_key_leaves_unvalued(monkeypatch, keys):
+    monkeypatch.setattr(pv, "portal_values", lambda *a, **k: pytest.fail("valued without the keys"))
+    values = PortalValues(simple_policy, None, None)
+    assert values.take(Page(True), obs_at(40, keys), None, LEAVE) == LEAVE
+    assert values.decisions[0]["whys"] == [(TAKE, "keys")]
+
+
+def test_an_act3_run_values_without_keys(monkeypatch):
+    monkeypatch.setattr(pv, "portal_values", lambda *a, **k: summary(0.6, 0.2))
+    values = PortalValues(simple_policy, None, None, goal="act3")
+    assert values.take(Page(True), obs_at(40, (0, 0, 0)), None, LEAVE) == TAKE
 
 
 def test_the_hook_is_silent_off_the_page(monkeypatch):

@@ -17,7 +17,8 @@ where W or V is valid at once, so each is read at the first one it does reach, i
 Each world is a copy of the episode with its hidden information resampled (``EnvEpisode.determinize``: the draw order,
 every RNG stream, the run's unseen lists), so neither number reads the true seed or what the game will roll. The
 portal is taken only when both options have a number (`winif.summarize`: half the worlds decided for both) and
-``W(take) > W(leave)``; a tie, a cut or a refused world leaves, as the rule does.
+``W(take) > W(leave)``; a tie, a cut or a refused world leaves, as the rule does. A heart run missing a key leaves
+without valuing: taking forfeits the Heart (W read one such page as 1.000 and the run lost at the door).
 
     values = PortalValues(net.greedy, wnet, vnet)   # wnet: models/w_p3c10, vnet: models/v_c10
     k = values.take(env, obs, mask, a)              # before every env.step: the option to play, or None
@@ -32,6 +33,13 @@ from .winif import FLOOR, WORLDS, estimate, world_seeds
 
 TAKE = CHOOSE_OPTION_BASE + 0  # J:events/beyond/SecretPortal.java:25-29, OPTIONS 0: take the portal
 LEAVE = CHOOSE_OPTION_BASE + 1  # J:events/beyond/SecretPortal.java:25-29, OPTIONS 1: leave
+KEYS = (49, 50, 51)  # scalars' ruby_key, emerald_key, sapphire_key (frozen since schema 1.16: crates/sts-env/src/schema.rs)
+
+
+def holds_all_keys(obs) -> bool:
+    """The three keys held: the portal skips the rest of Act 3, where a missing key is the last chance to earn, and the
+    Act 3 boss leads on to Act 4 only with all three (J:ui/buttons/ProceedButton.java, the final-act key check)."""
+    return all(obs["scalars"][0][k] > 0.5 for k in KEYS)
 
 
 def portal_values(ep, policy, wnet, vnet, seeds: list[int], goal: str = "heart") -> dict:
@@ -60,6 +68,9 @@ class PortalValues:
         if not ep.at_secret_portal_choice:
             return None
         floor = int(obs["scalars"][0][FLOOR])
+        if self.goal == "heart" and not holds_all_keys(obs):
+            self.decisions.append({"floor": floor, "take": None, "leave": None, "choice": LEAVE, "whys": [(TAKE, "keys")]})
+            return LEAVE
         seeds = world_seeds(self.base, floor, self.worlds)
         values = portal_values(ep, self.policy, self.wnet, self.vnet, seeds, self.goal)
         choice = choose(values)
