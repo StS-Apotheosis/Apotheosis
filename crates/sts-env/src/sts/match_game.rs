@@ -9,8 +9,8 @@
 //! colorless uncommon below A15 or a second curse at A15+, a curse, and the class's start card for
 //! the event, each twice, J:events/shrines/GremlinMatchGame.java:52-89). A never-seen card's
 //! identity is never read: the hidden cards are a uniform permutation of the categories not yet
-//! pinned by a seen card (the constructor's shuffle, :46), the same belief the determinizer
-//! re-rolls (`gremlin_match_game::redetermine_board`).
+//! pinned by a seen card (the constructor's shuffle, :46), at A15+ with the curses by id ("Curses
+//! at A15+" below).
 //!
 //! **Value.** A matched pair obtains one copy of the card, and a kept set is worth the sum of its
 //! cards' values. A card's value is the table's: the win-probability delta of obtaining that card
@@ -21,15 +21,26 @@
 //! (the relics that price curses price them all), else the curse prior. A card the table does not
 //! price panics: the solver never values a card by a rule of its own.
 //!
+//! **Curses at A15+.** The two curse draws are independent and uniform over the curse pool
+//! (`returnRandomCurse`, `CardLibrary.getCurse` on `cardRng`, J:CardLibrary.java:1028-1041), so
+//! with probability 1/N (N the pool's size) the board holds four copies of one curse, any two of
+//! which match (the match compares ids, J:GremlinMatchGame.java:211). The solver tracks the
+//! curses as ids, not categories: X (the first curse id observed) and Y (the other), each with
+//! its copies seen on the board and its pairs matched. The posterior that both draws are X is
+//! 1/N while at most one X copy has been observed (seen or matched), 3/(N+2) after two (both
+//! hypotheses explain one copy equally; two copies are from one category with odds 1/3 when the
+//! draws differ), 1 after three, and 0 once a Y is observed; a hidden curse card is X with that
+//! posterior plus, when the draws differ, X's unobserved share of the hidden curses. Below A15
+//! the one curse category is a category like the others.
+//!
 //! **Ties** go to the move that keeps information flowing: at a first flip a hidden card before a
 //! seen one; at a second flip a hidden card, then a seen non-match, then a known match (so a pair
 //! is completed only when that is strictly better, and a known wanted pair may be deferred to a
 //! later attempt).
 //!
 //! **Approximation.** A hidden category is valued at its prior, not branched over its pool's
-//! cards: the pick re-solves at every flip with the seen cards' own values. At A15+ the two curse
-//! categories can draw the same curse (four copies of one id, any two of which match); the belief
-//! treats them as two distinct pairs.
+//! cards: the pick re-solves at every flip with the seen cards' own values. A curse id not yet
+//! observed is worth the observed curse's entry (else the curse prior).
 
 use std::collections::HashMap;
 
@@ -43,6 +54,12 @@ const RH: u8 = 1;
 const RR: u8 = 2;
 const GONE: u8 = 3;
 const CATS: usize = 6;
+/// The A15+ curse ids X and Y (module docs "Curses at A15+"), after the categories.
+const CX: usize = CATS;
+const CY: usize = CATS + 1;
+const GROUPS: usize = CATS + 2;
+/// The curse cards an A15+ board is dealt: two draws, each with its copy.
+const SPLIT_CURSE_CARDS: u8 = 4;
 const TIE: f64 = 1e-9;
 
 /// The caller's per-card values for one Match and Keep event (module docs "Value"): valid on
@@ -84,36 +101,17 @@ pub fn pools(g: &Game) -> Vec<(Kind, Vec<CardId>)> {
         .collect()
 }
 
-/// Per category, its status: HH (both copies unseen), RH (one seen), RR (both seen) or GONE.
-type State = [u8; CATS];
-
-fn hidden(s: &State) -> u32 {
-    s.iter()
-        .map(|&st| match st {
-            HH => 2,
-            RH => 1,
-            _ => 0,
-        })
-        .sum()
+/// The board between flips: per category its status, HH (both copies unseen), RH (one seen),
+/// RR (both seen) or GONE; at A15+ per curse id X, Y its copies seen on the board and its pairs
+/// matched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct State {
+    cats: [u8; CATS],
+    seen: [u8; 2],
+    matched: [u8; 2],
 }
 
-fn seen(s: &State) -> u32 {
-    s.iter()
-        .map(|&st| match st {
-            RH => 1,
-            RR => 2,
-            _ => 0,
-        })
-        .sum()
-}
-
-fn with(s: &State, c: usize, st: u8) -> State {
-    let mut t = *s;
-    t[c] = st;
-    t
-}
-
-/// A first flip: a hidden card, or a seen card of category `c`.
+/// A first flip: a hidden card, or a seen card of group `g`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum First {
     Hidden,
@@ -129,7 +127,11 @@ enum Second {
 }
 
 struct Solver {
-    values: [f64; CATS],
+    values: [f64; GROUPS],
+    /// The curse cards tracked as ids: [`SPLIT_CURSE_CARDS`] at A15+, else 0.
+    curse_cards: u8,
+    /// The curse pool's size, N.
+    pool: f64,
     memo: HashMap<(State, u8), f64>,
 }
 
@@ -144,11 +146,122 @@ fn argmax<T: Copy>(options: &[(T, f64)]) -> Option<(T, f64)> {
 }
 
 impl Solver {
-    fn new(values: [f64; CATS]) -> Self {
+    fn new(values: [f64; GROUPS], curse_cards: u8, pool: usize) -> Self {
         Self {
             values,
+            curse_cards,
+            pool: pool as f64,
             memo: HashMap::new(),
         }
+    }
+
+    fn observed(s: &State, i: usize) -> u8 {
+        s.seen[i] + 2 * s.matched[i]
+    }
+
+    fn hidden_curses(&self, s: &State) -> u8 {
+        self.curse_cards - Self::observed(s, 0) - Self::observed(s, 1)
+    }
+
+    fn hidden(&self, s: &State) -> u32 {
+        let cats: u32 = s
+            .cats
+            .iter()
+            .map(|&st| match st {
+                HH => 2,
+                RH => 1,
+                _ => 0,
+            })
+            .sum();
+        cats + u32::from(self.hidden_curses(s))
+    }
+
+    /// The copies of group `g` seen on the board.
+    fn seen_of(s: &State, g: usize) -> u8 {
+        match g {
+            CX | CY => s.seen[g - CX],
+            _ => match s.cats[g] {
+                RH => 1,
+                RR => 2,
+                _ => 0,
+            },
+        }
+    }
+
+    fn seen_total(s: &State) -> u32 {
+        (0..GROUPS).map(|g| u32::from(Self::seen_of(s, g))).sum()
+    }
+
+    /// The posterior that both curse draws are X (module docs "Curses at A15+").
+    fn p_same(&self, s: &State) -> f64 {
+        if Self::observed(s, 1) > 0 {
+            return 0.0;
+        }
+        match Self::observed(s, 0) {
+            0 | 1 => 1.0 / self.pool,
+            2 => 3.0 / (self.pool + 2.0),
+            _ => 1.0,
+        }
+    }
+
+    /// Per curse id X, Y, the probability that a hidden curse card is that id.
+    fn curse_odds(&self, s: &State) -> [f64; 2] {
+        let (tx, ty) = (Self::observed(s, 0), Self::observed(s, 1));
+        if tx == 0 {
+            return [1.0, 0.0];
+        }
+        let p = self.p_same(s);
+        let hc = f64::from(self.hidden_curses(s));
+        [
+            p + (1.0 - p) * f64::from(2u8.saturating_sub(tx)) / hc,
+            (1.0 - p) * f64::from(2u8.saturating_sub(ty)) / hc,
+        ]
+    }
+
+    /// A hidden card's group and its probability, the categories first.
+    fn hidden_outcomes(&self, s: &State) -> Vec<(usize, f64)> {
+        let h = self.hidden(s) as f64;
+        let mut out = Vec::with_capacity(GROUPS);
+        for c in 0..CATS {
+            match s.cats[c] {
+                HH => out.push((c, 2.0 / h)),
+                RH => out.push((c, 1.0 / h)),
+                _ => {}
+            }
+        }
+        let hc = self.hidden_curses(s);
+        if hc > 0 {
+            let odds = self.curse_odds(s);
+            for (i, q) in odds.into_iter().enumerate() {
+                if q > 0.0 {
+                    out.push((CX + i, f64::from(hc) / h * q));
+                }
+            }
+        }
+        out
+    }
+
+    /// `s` with one more copy of group `g` seen.
+    fn reveal(s: &State, g: usize) -> State {
+        let mut t = *s;
+        match g {
+            CX | CY => t.seen[g - CX] += 1,
+            _ => t.cats[g] = if s.cats[g] == HH { RH } else { RR },
+        }
+        t
+    }
+
+    /// `s` with a pair of group `g` matched, `from_seen` of its copies seen before.
+    fn take_pair(s: &State, g: usize, from_seen: u8) -> State {
+        let mut t = *s;
+        match g {
+            CX | CY => {
+                t.seen[g - CX] -= from_seen;
+                t.matched[g - CX] += 1;
+            }
+            _ => t.cats[g] = GONE,
+        }
+        t
     }
 
     /// The expected value of the board `s` at an attempt's start with `a` attempts left.
@@ -167,58 +280,55 @@ impl Solver {
 
     fn first_options(&mut self, s: &State, a: u8) -> Vec<(First, f64)> {
         let mut out = Vec::new();
-        let h = hidden(s);
-        if h > 0 {
+        if self.hidden(s) > 0 {
             let mut ev = 0.0;
-            for c in 0..CATS {
-                match s[c] {
-                    HH => ev += 2.0 / h as f64 * self.after_first(&with(s, c, RH), c, RH, a),
-                    RH => ev += 1.0 / h as f64 * self.after_first(&with(s, c, RR), c, RR, a),
-                    _ => {}
-                }
+            for (g, p) in self.hidden_outcomes(s) {
+                ev += p * self.after_first(&Self::reveal(s, g), g, a);
             }
             out.push((First::Hidden, ev));
         }
-        for c in 0..CATS {
-            if s[c] == RH || s[c] == RR {
-                out.push((First::Seen(c), self.after_first(s, c, s[c], a)));
+        for g in 0..GROUPS {
+            if Self::seen_of(s, g) > 0 {
+                out.push((First::Seen(g), self.after_first(s, g, a)));
             }
         }
         out
     }
 
-    /// The value once a card of category `c` (status `st` in `s`) is face up.
-    fn after_first(&mut self, s: &State, c: usize, st: u8, a: u8) -> f64 {
-        let options = self.second_options(s, c, st, a);
+    /// The value once a card of group `g` is face up (counted seen in `s`).
+    fn after_first(&mut self, s: &State, g: usize, a: u8) -> f64 {
+        let options = self.second_options(s, g, a);
         argmax(&options).map_or(0.0, |(_, v)| v)
     }
 
-    fn second_options(&mut self, s: &State, c: usize, st: u8, a: u8) -> Vec<(Second, f64)> {
+    fn second_options(&mut self, s: &State, g: usize, a: u8) -> Vec<(Second, f64)> {
         let mut out = Vec::new();
-        let h = hidden(s);
+        let h = self.hidden(s);
+        let up_seen = Self::seen_of(s, g);
         if h > 0 {
             let mut ev = 0.0;
-            if st == RH {
-                ev += (self.values[c] + self.value(with(s, c, GONE), a - 1)) / h as f64;
+            if g < CATS && s.cats[g] == RH {
+                ev += (self.values[g] + self.value(Self::take_pair(s, g, 1), a - 1)) / h as f64;
             }
-            for d in 0..CATS {
-                match s[d] {
-                    HH => ev += 2.0 / h as f64 * self.value(with(s, d, RH), a - 1),
-                    RH if !(st == RH && d == c) => {
-                        ev += 1.0 / h as f64 * self.value(with(s, d, RR), a - 1)
-                    }
-                    _ => {}
+            for (d, p) in self.hidden_outcomes(s) {
+                if d == g && g < CATS {
+                    continue;
                 }
+                ev += p * if d == g {
+                    self.values[g] + self.value(Self::take_pair(s, g, 1), a - 1)
+                } else {
+                    self.value(Self::reveal(s, d), a - 1)
+                };
             }
             out.push((Second::Hidden, ev));
         }
-        if seen(s) > 1 + u32::from(st == RR) {
+        if Self::seen_total(s) > u32::from(up_seen) {
             out.push((Second::Waste, self.value(*s, a - 1)));
         }
-        if st == RR {
+        if up_seen >= 2 {
             out.push((
                 Second::Match,
-                self.values[c] + self.value(with(s, c, GONE), a - 1),
+                self.values[g] + self.value(Self::take_pair(s, g, 2), a - 1),
             ));
         }
         out
@@ -241,6 +351,8 @@ pub struct Board<'a> {
     /// The card values ([`MatchValues`]) and each kind's blind prior ([`MatchValues::prior`]).
     pub values: &'a MatchValues,
     pub priors: &'a [(Kind, f64)],
+    /// The curse pool's size ([`Kind::pool`]): each curse draw is uniform over it.
+    pub curse_pool: usize,
 }
 
 /// A category on the board: the seen card that pins it, if any, and its status.
@@ -252,20 +364,33 @@ struct Cat {
 }
 
 impl Board<'_> {
+    /// Whether the curses are tracked as ids X, Y (A15+, two curse draws), not as a category.
+    fn split_curses(&self) -> bool {
+        Kind::Curse.categories(self.ascension) == 2
+    }
+
     fn copies_seen(&self, id: CardId) -> usize {
         self.seen.iter().filter(|&&s| s == Some(id)).count()
     }
 
     fn categories(&self) -> Vec<Cat> {
+        let split = self.split_curses();
+        let tracked = |kind: Kind| !(split && kind == Kind::Curse);
         let mut remaining = [0u32; 6];
-        for k in Kind::ORDER {
+        for k in Kind::ORDER.into_iter().filter(|&k| tracked(k)) {
             remaining[k as usize] = k.categories(self.ascension);
         }
         for &id in self.matched {
             let k = Kind::of(id) as usize;
             remaining[k] = remaining[k].saturating_sub(1);
         }
-        let mut ids: Vec<CardId> = self.seen.iter().flatten().copied().collect();
+        let mut ids: Vec<CardId> = self
+            .seen
+            .iter()
+            .flatten()
+            .copied()
+            .filter(|&id| tracked(Kind::of(id)))
+            .collect();
         ids.sort_by_key(|id| id.index());
         ids.dedup();
         let mut cats = Vec::with_capacity(CATS);
@@ -305,6 +430,45 @@ impl Board<'_> {
         cats
     }
 
+    /// At A15+, the curse ids X and Y (module docs "Curses at A15+"): X the first curse seen
+    /// on the board, else the first matched; their seen copies and matched pairs.
+    fn curses(&self) -> ([Option<CardId>; 2], [u8; 2], [u8; 2]) {
+        let mut ids = [None; 2];
+        let (mut seen, mut matched) = ([0u8; 2], [0u8; 2]);
+        if !self.split_curses() {
+            return (ids, seen, matched);
+        }
+        let on_board = self.seen.iter().flatten().map(|&id| (id, true));
+        let gone = self.matched.iter().map(|&id| (id, false));
+        for (id, here) in on_board.chain(gone) {
+            if Kind::of(id) != Kind::Curse {
+                continue;
+            }
+            let i = match ids.iter().position(|&x| x == Some(id)) {
+                Some(i) => i,
+                None => {
+                    let i = ids.iter().position(Option::is_none).unwrap_or_else(|| {
+                        panic!("match_game_solver: three curse ids observed on one board")
+                    });
+                    ids[i] = Some(id);
+                    i
+                }
+            };
+            if here {
+                seen[i] += 1;
+            } else {
+                matched[i] += 1;
+            }
+        }
+        let observed = |i: usize| seen[i] + 2 * matched[i];
+        assert!(
+            observed(0) + observed(1) <= SPLIT_CURSE_CARDS
+                && (observed(1) == 0 || observed(0).max(observed(1)) <= 2),
+            "match_game_solver: curses observed {seen:?} seen, {matched:?} matched pairs"
+        );
+        (ids, seen, matched)
+    }
+
     fn prior(&self, kind: Kind) -> f64 {
         self.priors
             .iter()
@@ -335,13 +499,31 @@ impl Board<'_> {
     /// The solver's pick: the board position to flip; `None` when no card is face down.
     pub fn pick(&self) -> Option<usize> {
         let cats = self.categories();
-        let mut state: State = [GONE; CATS];
-        let mut values = [0.0; CATS];
+        let (curse_ids, curse_seen, curse_matched) = self.curses();
+        let mut state = State {
+            cats: [GONE; CATS],
+            seen: curse_seen,
+            matched: curse_matched,
+        };
+        let mut values = [0.0; GROUPS];
+        let mut ids = [None; GROUPS];
         for (i, c) in cats.iter().enumerate() {
-            state[i] = c.status;
+            state.cats[i] = c.status;
             values[i] = self.value_of(c);
+            ids[i] = c.id;
         }
-        let mut solver = Solver::new(values);
+        let unknown_curse =
+            curse_ids[0].map_or_else(|| self.prior(Kind::Curse), |id| self.values.of(id));
+        for i in 0..2 {
+            ids[CX + i] = curse_ids[i];
+            values[CX + i] = curse_ids[i].map_or(unknown_curse, |id| self.values.of(id));
+        }
+        let curse_cards = if self.split_curses() {
+            SPLIT_CURSE_CARDS
+        } else {
+            0
+        };
+        let mut solver = Solver::new(values, curse_cards, self.curse_pool);
         let hidden_pos = self.lowest(|i| self.seen[i].is_none());
         let a = self.attempts.max(1);
         let up = self
@@ -349,11 +531,11 @@ impl Board<'_> {
             .and_then(|p| self.seen.get(p).copied().flatten());
         match up {
             Some(up) => {
-                let c = (0..cats.len())
-                    .filter(|&i| cats[i].id == Some(up))
-                    .max_by_key(|&i| cats[i].status)
-                    .expect("the face-up card's category");
-                let options = solver.second_options(&state, c, cats[c].status, a);
+                let g = (0..GROUPS)
+                    .filter(|&i| ids[i] == Some(up))
+                    .max_by_key(|&i| Solver::seen_of(&state, i))
+                    .expect("the face-up card's group");
+                let options = solver.second_options(&state, g, a);
                 match argmax(&options).map(|(m, _)| m)? {
                     Second::Match => self.lowest(|i| self.seen[i] == Some(up)),
                     Second::Hidden => hidden_pos,
@@ -364,7 +546,7 @@ impl Board<'_> {
                 let options = solver.first_options(&state, a);
                 match argmax(&options).map(|(m, _)| m)? {
                     First::Hidden => hidden_pos,
-                    First::Seen(c) => self.lowest(|i| self.seen[i] == cats[c].id),
+                    First::Seen(g) => self.lowest(|i| self.seen[i] == ids[g]),
                 }
             }
         }
@@ -398,10 +580,15 @@ pub fn solver_pick(g: &Game, values: Option<&MatchValues>) -> Option<usize> {
         "match_game_solver: the value table was set for floor {}, the board is on floor {}",
         values.floor, g.floor_num
     );
-    let priors: Vec<(Kind, f64)> = pools(g)
-        .into_iter()
-        .map(|(k, pool)| (k, values.prior(&pool, k)))
+    let pools = pools(g);
+    let priors: Vec<(Kind, f64)> = pools
+        .iter()
+        .map(|(k, pool)| (*k, values.prior(pool, *k)))
         .collect();
+    let curse_pool = pools
+        .iter()
+        .find(|(k, _)| *k == Kind::Curse)
+        .map_or(0, |(_, pool)| pool.len());
     let seen: Vec<Option<CardId>> = f
         .cards
         .iter()
@@ -431,6 +618,7 @@ pub fn solver_pick(g: &Game, values: Option<&MatchValues>) -> Option<usize> {
         attempts: f.attempt_count.clamp(0, u8::MAX as i32) as u8,
         values,
         priors: &priors,
+        curse_pool,
     }
     .pick()
 }
@@ -462,6 +650,9 @@ mod tests {
         (MatchValues { floor: 0, cards }, priors)
     }
 
+    /// The size of the curse pool on an Ironclad board (`card_library::curses`).
+    const CURSE_POOL: usize = 10;
+
     fn pick(
         t: &(MatchValues, Vec<(Kind, f64)>),
         seen: &[Option<CardId>],
@@ -470,8 +661,20 @@ mod tests {
         matched: &[CardId],
         attempts: u8,
     ) -> Option<usize> {
+        pick_at(20, t, seen, face_down, face_up, matched, attempts)
+    }
+
+    fn pick_at(
+        ascension: i32,
+        t: &(MatchValues, Vec<(Kind, f64)>),
+        seen: &[Option<CardId>],
+        face_down: &[bool],
+        face_up: Option<usize>,
+        matched: &[CardId],
+        attempts: u8,
+    ) -> Option<usize> {
         Board {
-            ascension: 20,
+            ascension,
             seen,
             face_down,
             face_up,
@@ -479,8 +682,111 @@ mod tests {
             attempts,
             values: &t.0,
             priors: &t.1,
+            curse_pool: CURSE_POOL,
         }
         .pick()
+    }
+
+    /// A seen curse pair with one copy face up, a seen common, last attempt. At A15+ both curse
+    /// draws may be this curse, so a blind second flip can match a third copy: the solver wastes
+    /// the flip on the common. Below A15 the curse pair is the only curse, so the blind flip is
+    /// free and may complete the common.
+    #[test]
+    fn a_blind_flip_can_match_a_duplicate_curse_draw() {
+        let t = table(&[]);
+        let mut seen = [None; 12];
+        seen[0] = Some(CURSE);
+        seen[3] = Some(CURSE);
+        seen[5] = Some(COMMON);
+        let mut down = [true; 12];
+        down[0] = false;
+        assert_eq!(pick(&t, &seen, &down, Some(0), &[], 1), Some(5));
+        assert_eq!(pick_at(14, &t, &seen, &down, Some(0), &[], 1), Some(1));
+    }
+
+    /// Board::curses reads a matched curse pair as two observed copies of X.
+    #[test]
+    fn a_matched_curse_pair_pins_x() {
+        let t = table(&[]);
+        let seen = [None; 10];
+        let board = Board {
+            ascension: 20,
+            seen: &seen,
+            face_down: &[true; 10],
+            face_up: None,
+            matched: &[CURSE],
+            attempts: 4,
+            values: &t.0,
+            priors: &t.1,
+            curse_pool: CURSE_POOL,
+        };
+        assert_eq!(board.curses(), ([Some(CURSE), None], [0, 0], [1, 0]));
+    }
+
+    /// The solver's curse odds equal the engine deal's posterior: two i.i.d. uniform draws over
+    /// a pool of `n`, each dealt twice, the four curse cards in a uniform order; conditioned on
+    /// the ids of the first curse cards observed, the next one's id.
+    #[test]
+    fn the_curse_odds_match_the_deal_by_enumeration() {
+        const ORDERS: [[usize; 4]; 6] = [
+            [0, 0, 1, 1],
+            [0, 1, 0, 1],
+            [0, 1, 1, 0],
+            [1, 0, 0, 1],
+            [1, 0, 1, 0],
+            [1, 1, 0, 0],
+        ];
+        let observations: [&[usize]; 7] = [
+            &[],
+            &[0],
+            &[0, 0],
+            &[0, 1],
+            &[0, 0, 0],
+            &[0, 0, 1],
+            &[0, 1, 0],
+        ];
+        for n in [2usize, 3, 10] {
+            for obs in observations {
+                let mut next = [0.0f64; 2];
+                for d0 in 0..n {
+                    for d1 in 0..n {
+                        for order in ORDERS {
+                            let ids = order.map(|k| [d0, d1][k]);
+                            let x = ids[0];
+                            let fits = obs.iter().zip(&ids).all(|(&o, &id)| match o {
+                                0 => id == x,
+                                _ => id != x,
+                            });
+                            if !fits {
+                                continue;
+                            }
+                            let nxt = ids[obs.len()];
+                            let k = usize::from(nxt != x);
+                            next[k] += 1.0;
+                        }
+                    }
+                }
+                let total = next[0] + next[1];
+                let mut seen = [0u8; 2];
+                for &o in obs {
+                    seen[o] += 1;
+                }
+                let solver = Solver::new([0.0; GROUPS], SPLIT_CURSE_CARDS, n);
+                let state = State {
+                    cats: [GONE; CATS],
+                    seen,
+                    matched: [0; 2],
+                };
+                let odds = solver.curse_odds(&state);
+                for i in 0..2 {
+                    assert!(
+                        (odds[i] - next[i] / total).abs() < 1e-12,
+                        "n {n} obs {obs:?}: solver {odds:?}, deal {:?}",
+                        next.map(|v| v / total)
+                    );
+                }
+            }
+        }
     }
 
     #[test]
