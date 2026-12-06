@@ -128,7 +128,8 @@ public class HudCheck {
     boolean badWin = "Last rooms max=9\n3 Shop | x".equals(java.util.Optional.ofNullable(selfsts.bridge.Advisor.logText(
         "{\"rows\":[{\"f\":\"3\",\"room\":[\"Shop\",\"text\"],\"lines\":[[[\"x\",\"text\"]]],\"w\":[[1,2]]}]}")).orElse(""));
     String gotLog = Advisor.latestLogText();  // (the payload the next one replaces)
-    // Version 22: Match and Keep's marks, twelve of them (MAX_MARKS), flagged `match` (drawn whoever plays).
+    // Version 22: Match and Keep's marks, twelve of them, flagged `match` (drawn whoever plays); a thirteenth is read too
+    // (version 23 reads MAX_ROWS rows: an aimed card's targets are rows of one option).
     StringBuilder twelve = new StringBuilder();
     for (int k = 0; k < 13; k++) {
       twelve.append(k == 0 ? "" : ",").append("{\"cmd\":\"choose ").append(k).append("\",\"win\":\"").append(30 + k).append(".0%\"}");
@@ -141,9 +142,26 @@ public class HudCheck {
       Thread.sleep(20);
     }
     boolean match = gotM != null && gotM.startsWith("8 auto match EVENT floor=6 hand=-1 | choose 0 -1.0 win=30.0%; ")
-        && gotM.contains("choose 11 -1.0 win=41.0%; |") && !gotM.contains("choose 12");
+        && gotM.contains("choose 11 -1.0 win=41.0%; choose 12 -1.0 win=42.0%; |");
     String deck = DeckCheck.check();
-    boolean ok = match && got != null && got.equals("self-sts|title\nFight win |text;87%|good\n")
+    // Overlapping target labels stack top-down, left to right; a label clear of the others stays where it is.
+    float[] up = Advisor.stack(new float[] {0, 5, 100, 0}, new float[] {10, 15, 110, 10},
+        new float[] {0, 0, 0, 50}, new float[] {10, 10, 10, 60}, new boolean[4], 2);
+    // Below a belt potion they give way downward, away from the top bar.
+    float[] dn = Advisor.stack(new float[] {0, 5}, new float[] {10, 15}, new float[] {0, 0}, new float[] {10, 10},
+        new boolean[] {true, true}, 2);
+    boolean stacked = java.util.Arrays.equals(up, new float[] {12, 0, 0, 0})
+        && java.util.Arrays.equals(dn, new float[] {-12, 0});
+    // A belt potion's two labels (1080p, scale 1: its 64 px box in the top bar) lie below it and on the screen; a shop
+    // potion's (mid-screen) stay above it.
+    float ceil = 1080 - Advisor.TOPBAR_H, row = 36;
+    float belt0 = Advisor.labelY(1040, 64, 0, 2, row, 1, ceil), belt1 = Advisor.labelY(1040, 64, 1, 2, row, 1, ceil);
+    boolean below = belt0 + row / 2 <= 1040 - 32 && belt1 < belt0 && belt1 - row / 2 >= 0
+        && Advisor.labelY(500, 64, 1, 2, row, 1, ceil) - row / 2 >= 500 + 32;
+    // A card's best target wins by value, written as the agent wrote it (~: tied with the best within noise).
+    String bestWin = Advisor.best(new String[] {"91.3%", null, "~95.1%", "9.0%", "x"});
+    boolean best = "~95.1%".equals(bestWin) && Advisor.best(new String[] {null}) == null;
+    boolean ok = stacked && best && below && match && got != null && got.equals("self-sts|title\nFight win |text;87%|good\n")
         && deck == null && badWin
         && "Win 62.5% [40%, 70%] 1:0.5,2:0.625".equals(gotW)
         && ("7 advise NONE floor=3 hand=2 | play 2 0 0.75 b win=91.3%; end 0.25; | lines=1 color=5cff7aff labels=false"
@@ -151,8 +169,9 @@ public class HudCheck {
             + " deck[scale=0.8..0.76 sort=type upgraded=bold title=Cards rows=5 rare=f1d27c uncommon=9fd4ee intents=playing]").equals(gotA)
         && "Last rooms max=5\n7 Campfire* [94.8% +9.8] | Smith. Upgraded: Bash -> Bash+".equals(gotLog)
         && canon && HudOverlay.malformedCount() == 5;
-    System.out.println("hud overlay: " + (ok ? "the listener keeps the HUD's, the win-probability and the advisor's payloads (Match and Keep's twelve marks too) and the latest canon request, drops 5 malformed; the deck panel's layout holds"
-        : "FAILED: " + got + " / " + gotW + " / " + gotA + " / match " + gotM + " / canon " + selfsts.bridge.HudOverlay.canonRequested() + " malformed " + HudOverlay.malformedCount()
+    System.out.println("hud overlay: " + (ok ? "the listener keeps the HUD's, the win-probability and the advisor's payloads and the latest canon request, drops 5 malformed; the deck panel's layout holds"
+        : "FAILED: " + (stacked ? "" : "target labels stack " + java.util.Arrays.toString(up) + " / ") + (best ? "" : "best win " + bestWin + " / ")
+            + (below ? "" : "belt potion labels at " + belt0 + ", " + belt1 + " / ") + got + " / " + gotW + " / " + gotA + " / match " + gotM + " / canon " + selfsts.bridge.HudOverlay.canonRequested() + " malformed " + HudOverlay.malformedCount()
             + (deck == null ? "" : " / the deck panel's layout: " + deck)));
     System.exit(ok ? 0 : 1);
   }

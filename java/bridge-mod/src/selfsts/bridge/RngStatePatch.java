@@ -79,11 +79,15 @@ public class RngStatePatch {
    * state on the agent's request ({@link CanonReply}: a datagram's {@code canon} asks, and the first state message built
    * at a moment {@code selfsts.canon.Dumpable} allows carries {@code canon} in {@code selfsts}: the oracle's own writer
    * on the game's state, the reader's side values, the field list's digest and the window's size; reads only;
-   * 2026-12-05); 22 Match and Keep's win rates ({@link Advisor}: a payload's {@code match} marks the face-down cards by
-   * their {@code choose}, each with its {@code win}, drawn whoever plays; drawing only; 2026-12-05; 21 is the version
-   * another change claims).
+   * 2026-12-05); 21 one win rate per target ({@link Advisor}: where marks aim one card or potion at different monsters,
+   * each mark's labels are drawn at its monster, and overlapping label blocks are stacked, the leftmost on top; drawing
+   * only; 2026-12-05); 22 Match and Keep's win rates ({@link Advisor}: a payload's {@code match} marks the face-down cards by
+   * their {@code choose}, each with its {@code win}, drawn whoever plays; drawing only; 2026-12-05); 23 one label per card, a win rate per target ({@link Advisor}: an aimed card's or potion's
+   * targets fold into one label on it, their probabilities summed and the best win rate, framed as aimed; the targets'
+   * win rates are drawn at the monsters, in pills, for the hovered, dragged or chosen card or potion only; labels that
+   * would reach the top bar, the belt's potions', stack below their mark; drawing only; 2026-12-06).
    */
-  public static final int VERSION = 22;
+  public static final int VERSION = 23;
 
   public static java.util.HashMap<String, Object> Postfix(java.util.HashMap<String, Object> __result) {
     LinkedHashMap<String, Object> rng = new LinkedHashMap<>();

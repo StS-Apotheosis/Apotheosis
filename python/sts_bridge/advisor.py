@@ -24,7 +24,8 @@ a JSON object overriding `STYLE`'s keys, read again whenever it changes, so the 
 ``color`` and ``alt`` (hex RRGGBB: the choice's and the alternatives' marks), ``glow`` and ``alt_glow`` (strength, 0 to
 3), ``pulse`` (seconds), ``labels`` and ``top_label`` (the percent labels, the choice's own), ``prob_labels`` (the
 policy's probability on the marks: off, a mark carries the win rate alone), ``min_p`` and
-``max_marks`` (which alternatives are marked: by default every one, to the mod's twelve marks), ``lines`` (the panel's text lines), the log panel's ``log``,
+``max_marks`` (which alternatives are marked: a card's or potion's targets count as one, `target_group`), ``lines``
+(the panel's text lines), the log panel's ``log``,
 ``log_title``, ``log_lines``, ``log_width``, ``log_y`` and ``log_on_screens``, and the deck panel's ``deck``,
 ``deck_scale``, ``deck_min_scale``, ``deck_sort``, ``deck_upgraded``, ``deck_rare``, ``deck_uncommon``, ``deck_title``,
 ``deck_rows`` and ``deck_intents`` (`STYLE`'s comments).
@@ -47,7 +48,12 @@ option's probability, the estimated probability that the run kills the Heart if 
 network plays on from there: a mark's second label and the panel line's ``win 91.3%``, in blue (the style's
 ``win_color``; the mod's version 19). It needs the display's two networks (``job["w_model"]`` and ``job["v_model"]``:
 the default run's), is computed in `winif`'s worker processes after the recommendation is on screen, and arrives a
-moment later in the same payload (the same ``seq``: the marks do not fade in again). The style's ``win`` turns it off,
+moment later in the same payload (the same ``seq``: the marks do not fade in again). A card or potion aimed at a
+monster is ONE option to ``min_p`` and ``max_marks`` (the user, 2026-12-06: at 2 Lice the recommended Headbutt showed no
+number on itself, Strike and Defend a bare 1% with no target named): its probability is the sum over its targets
+(`target_group`), and every target of a marked card is a mark of its own with its own win rate. The mod's version 23
+draws one label on the card (the summed probability and the best target's win rate, framed as aimed) and each
+target's win rate alone at its monster, for the card under the mouse or else the recommended one. The style's ``win`` turns it off,
 ``win_worlds`` sets the worlds it averages over. A ``~`` before a win rate says its gap to the best is within the
 worlds' noise (`winif._ties`), and the panel's ``legend`` says what each colour's number is. The recommendation stays the network's own choice: where a number says
 another option is better, both are shown as they are.
@@ -71,6 +77,11 @@ from .recover import decision_index
 
 # The bridge mod's version with the advisor (``selfsts.autoplay``, the hotkey, the marks).
 ADVISOR_MOD_VERSION = 13
+# The mod's version that sums an aimed card's or potion's targets into one label on it and draws each target's win
+# rate at its monster (older ones draw one label per mark: on the card, or from 21 the choice's at its monsters).
+TARGETS_MOD_VERSION = 23
+MARKS = 12  # the most options marked, a card's targets counted once (the mod's Advisor.MAX_MARKS)
+MARK_ROWS = 64  # the most marks sent, every target its own (the mod's Advisor.MAX_ROWS; older mods keep the first 8)
 POLL_FRAMES = 6  # the pause loop's ``wait`` (0.1 s at 60 fps): how soon a click or the key is seen
 LOST_POLLS = 30  # idle polls of a state no move explains before the agent says it has lost track (about 3 s)
 HAND_WAITS = 3  # polls a human's last input settles for before the pause loop takes the difference (`agent._play`)
@@ -133,14 +144,28 @@ def win_text(o: dict) -> str:
 _KINDS = {**{k: ("bool", "true or false") for k in ("labels", "top_label", "prob_labels", "lines", "log", "log_on_screens",
                                                     "deck", "win", "match", "legend")},
           **{k: ("number", "a number") for k in ("glow", "alt_glow", "pulse", "min_p", "max_marks", "log_lines", "log_width",
-                                                 "deck_scale", "deck_min_scale", "deck_rows", "win_worlds",
-                                                 "match_hold")},
+                                                 "deck_scale", "deck_min_scale", "deck_rows", "win_worlds", "match_hold")},
           **{k: ("hex", "six hex digits (RRGGBB)") for k in ("color", "alt", "deck_rare", "deck_uncommon", "win_color")},
           "log_title": ("text", "text or null"), "log_y": ("fraction", "a number or null"),
           "deck_title": ("text", "text or null"),
           "deck_sort": ("choice", '"rarity", "name" or "type"', ("rarity", "name", "type")),
           "deck_upgraded": ("choice", '"bold", "name", "plus" or "none"', ("bold", "name", "plus", "none")),
           "deck_intents": ("choice", '"playing", "always" or "never"', ("playing", "always", "never"))}
+
+
+def target_group(x: str, legal: list[str]) -> list[str]:
+    """The engine inputs among ``legal`` that aim the same card or potion as ``x`` at a monster (``play h tK``,
+    ``potion s tK``; ``x`` included): one option to the advisor's cutoffs. ``[x]`` for anything else (a card-select
+    screen's ``pick`` is a card of its own)."""
+    k = aimed(x)
+    return [x] if k is None else [y for y in legal if aimed(y) == k]
+
+
+def aimed(x: str) -> tuple | None:
+    """The card or potion an engine input aims at a monster (``play h tK``, ``potion s tK``: its first two words), or
+    None (an untargeted play, anything else)."""
+    tok = x.split()
+    return tuple(tok[:2]) if tok[0] in ("play", "potion") and len(tok) > 2 and tok[2] != "tn" else None
 
 
 def _fits(key: str, value) -> bool:
@@ -362,6 +387,27 @@ def probabilities(logits, mask) -> np.ndarray:
 
 def pct(p: float) -> str:
     return f"{int(np.floor(p * 100 + 0.5))}%"
+
+
+def grouped(top: int, inputs: dict, p: np.ndarray, min_p: float, max_marks: int) -> list[int]:
+    """The actions marked, in order: options (a card's or potion's targets one option, `target_group`, its probability
+    their sum) of at least ``min_p``, the choice's first and the rest by probability, to ``max_marks`` (at least the
+    choice's) and `MARKS` options; each option's actions together, the choice's own first, then by probability, while
+    the marks fit `MARK_ROWS` (a whole option or none)."""
+    groups: dict[tuple, list[int]] = {}
+    for a, x in inputs.items():
+        groups.setdefault(aimed(x) or (x,), []).append(int(a))
+    mass = {k: float(sum(p[a] for a in g)) for k, g in groups.items()}
+    head = [k for k, g in groups.items() if top in g]
+    rest = sorted((k for k in groups if k not in head and mass[k] >= min_p), key=lambda k: -mass[k])
+    keys = (head + rest)[: max(1, min(max_marks, MARKS))]
+    order: list[int] = []
+    for k in keys:
+        g = sorted(groups[k], key=lambda a: (a != top, -float(p[a])))
+        if order and len(order) + len(g) > MARK_ROWS:
+            break
+        order += g[:MARK_ROWS]
+    return order
 
 
 class Advisor:
@@ -640,9 +686,7 @@ class Advisor:
             kill = kill_for(sh.env, obs, mask, top, self.net.logits)
             top = top if kill is None else int(kill)
         inputs = dict(cands)
-        order = [top] + [int(a) for a in np.argsort(-p, kind="stable") if int(a) != top and int(a) in inputs
-                         and p[a] >= float(self.style["min_p"])]
-        order = order[: max(1, int(self.style["max_marks"]))]
+        order = grouped(top, inputs, p, float(self.style["min_p"]), int(self.style["max_marks"]))
         hand = (gs.get("combat_state") or {}).get("hand") or []
         marks, mark_actions, options, shown = [], [], [], []
         for rank, a in enumerate(order):

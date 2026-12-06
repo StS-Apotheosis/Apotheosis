@@ -772,7 +772,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     ``canon_diffs``, ``canon_extras_diffs``, ``canon_no_reply``) and changes no play;
     ``job["recover_adopt_every"]`` adopts it."""
     from .advisor import (ADVISOR_MOD_VERSION, DECK_MOD_VERSION, HAND_WAITS, LOG_MOD_VERSION, LOST_POLLS, POLL_FRAMES, THOUGHT,
-                          MATCH_MOD_VERSION, WIN_MOD_VERSION, WINIF_MOD_VERSION, autoplay,
+                          MATCH_MOD_VERSION, TARGETS_MOD_VERSION, WIN_MOD_VERSION, WINIF_MOD_VERSION, autoplay,
                           extra_diffs, hinted, hinted_pair, idle, moves, pct, same_state, two_steps)
     from . import recover
     from .recent import Recent
@@ -829,6 +829,10 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
         link.log(f"the bridge mod is version {mod.get('version', 1)}: while you play, the win rate if an option is taken "
                  f"shows in the advisor's panel alone, not on the marks (they need version {WINIF_MOD_VERSION}: rebuild it "
                  "with java/bridge-mod/build.sh); the run plays on")
+    if adv is not None and adv.win is not None and WINIF_MOD_VERSION <= mod.get("version", 1) < TARGETS_MOD_VERSION:
+        link.log(f"the bridge mod is version {mod.get('version', 1)}: an aimed card's or potion's targets show as a label "
+                 f"each, not one summed label on the card with each target's win rate at its monster (version "
+                 f"{TARGETS_MOD_VERSION} draws them so: rebuild it with java/bridge-mod/build.sh); the run plays on")
     # Match and Keep's numbers on the cards (`show_match`): the advisor's display, the solver, an engine with its trace.
     match_overlay = adv is not None and sh.match is not None and hasattr(sh.env, "match_game_trace")
     if match_overlay and mod.get("version", 1) < MATCH_MOD_VERSION:
