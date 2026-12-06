@@ -60,6 +60,7 @@ import time
 from pathlib import Path
 
 from .estimate import ACT, TURN, Mirror, for_worker, recoverable, simple_policy
+from .match_values import no_match_solver
 
 FLOOR = 3  # scalars' column (frozen: crates/sts-env/src/schema.rs; `estimate`'s ACT and TURN beside it)
 
@@ -193,13 +194,14 @@ def _follow(ep, prev_turn, prev_floor, act, policy, wnet, vnet, goal, take, max_
 
 
 class World:
-    """One determinized world of a root (an `EnvEpisode` at a decision): `line` plays one option in it, the values of
-    the states its lines passed shared (`follow`'s ``seen``). Raises ValueError when the determinizer refuses the root
-    (Runic Dome in combat)."""
+    """One determinized world of a root (an `EnvEpisode` at a decision): `line` plays one option in it, Match and Keep
+    by the rule (`no_match_solver`), the values of the states its lines passed shared (`follow`'s ``seen``). Raises
+    ValueError when the determinizer refuses the root (Runic Dome in combat)."""
 
     def __init__(self, root, det_seed: int):
         self.seen: dict = {}
         self.base = root.copy()
+        no_match_solver(self.base)
         sc = self.base.observation()["scalars"][0]
         self.turn, self.floor, self.act = int(sc[TURN]), int(sc[FLOOR]), int(sc[ACT])
         self.base.determinize(int(det_seed))
@@ -212,7 +214,8 @@ class World:
 
 
 def summarize(actions: list[int], results: list[dict], worlds: int) -> dict:
-    """An estimate from its lines' results (``{"k", "a", "p", ...}``): per option ``{"p", "n", "cut", "sd"}``. An option
+    """An estimate from its lines' results (``{"k", "a", "p", ...}``): per option ``{"p", "n", "cut", "sd", "tie"}``
+    (``tie``: `_ties`). An option
     with fewer than half of ``worlds`` decided has no number (``p`` None, ``n`` its decided worlds). The others' numbers
     are the means over the worlds decided for every one of them (``n``: how many; ``sd``: their spread), so two numbers
     shown are always of the same worlds, also once a line was cut; with fewer than half the worlds left in common,
@@ -233,7 +236,30 @@ def summarize(actions: list[int], results: list[dict], worlds: int) -> dict:
                       "sd": math.sqrt(sum((p - mean) ** 2 for p in ps) / len(ps))}
         else:
             out[a] = {"p": None, "n": len(mine), "cut": worlds - len(mine), "sd": None}
+    _ties(out, by, common)
     return out
+
+
+TIE_Z = 0.755  # the half-width of a 55% normal band, in standard errors: the band every interval here is read at
+
+
+def _ties(out: dict, by: dict, common: list[int]) -> None:
+    """``tie`` on every option with a number: whether its gap to the best number is within the worlds' noise, the
+    paired difference's 55% band (`TIE_Z` standard errors of the mean difference over the same worlds). The best
+    itself ties when any other does. Two options whose lines agree in every world tie only at an equal number."""
+    shown = [a for a in out if out[a]["p"] is not None]
+    if not shown:
+        return
+    best = max(shown, key=lambda a: out[a]["p"])
+    out[best]["tie"] = False
+    for a in shown:
+        if a == best:
+            continue
+        d = [by[best][k] - by[a][k] for k in common]
+        m = sum(d) / len(d)
+        se = math.sqrt(sum((x - m) ** 2 for x in d) / (len(d) - 1) / len(d)) if len(d) > 1 else 0.0
+        out[a]["tie"] = m <= TIE_Z * se
+        out[best]["tie"] = out[best]["tie"] or out[a]["tie"]
 
 
 def estimate(root, actions: list[int], seeds: list[int], policy, wnet, vnet, goal: str, take=None,

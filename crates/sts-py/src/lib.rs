@@ -385,6 +385,7 @@ const STS_KEYS: &[&str] = &[
     "deck_select_no_potions",
     "afterstate_nodes",
     "match_game_auto",
+    "match_game_solver",
     "discard_only_for_waiting_potion",
     "run_ends_at_kill",
     "secret_portal_decline",
@@ -647,6 +648,12 @@ fn parse_config(cfg: Option<&Bound<'_, PyDict>>) -> PyResult<(EnvConfig, GameCon
             // position at every MATCH_GAME decision. `StsConfig::match_game_auto`.
             if let Some(v) = get(&t, "match_game_auto")? {
                 sts.match_game_auto = v;
+            }
+            // Match and Keep's picks by the public-belief expectimax instead of the lowest
+            // position (off by default; read only with `match_game_auto`).
+            // `StsConfig::match_game_solver`.
+            if let Some(v) = get(&t, "match_game_solver")? {
+                sts.match_game_solver = v;
             }
             // Discards only for a waiting potion (the user's rule of 2026-10-29; on by default
             // since 2026-11-02, `false` the discards of before; no schema change): DISCARD_POTION
@@ -2028,8 +2035,23 @@ fn canonical_fields_json() -> (String, String) {
     (json, digest)
 }
 
+/// Seeds every game made from now on in this process as the RNG Fix mod does (`sts_engine::rng::fix`), or as the
+/// game itself does. (Also on from the start when the environment has `SELF_STS_RNG_FIX=1`.)
+#[pyfunction]
+fn set_rng_fix(on: bool) {
+    sts_engine::rng::fix::set(on);
+}
+
+/// Whether games are seeded as the RNG Fix mod does.
+#[pyfunction]
+fn rng_fix() -> bool {
+    sts_engine::rng::fix::enabled()
+}
+
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(set_rng_fix, m)?)?;
+    m.add_function(wrap_pyfunction!(rng_fix, m)?)?;
     m.add_class::<PyVecEnv>()?;
     m.add_class::<PyPreviewDiff>()?;
     m.add_function(wrap_pyfunction!(preview_spec, m)?)?;

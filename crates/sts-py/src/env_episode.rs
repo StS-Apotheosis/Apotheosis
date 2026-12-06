@@ -578,6 +578,85 @@ impl PyEnvEpisode {
         })
     }
 
+    /// The cards each Match and Keep category can hold on this run, `{kind: [java_id, ...]}`
+    /// (`sts_env::sts::match_game::pools`): the cards a `set_match_values` table must price. The
+    /// pools are public (the run's class, ascension and card pools), never the board's deal.
+    fn match_game_pools<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let d = PyDict::new(py);
+        for (kind, pool) in self.slot.game.match_game_pools() {
+            let ids: Vec<&str> = pool.iter().map(|c| c.java_id()).collect();
+            d.set_item(format!("{kind:?}"), ids)?;
+        }
+        Ok(d)
+    }
+
+    /// Whether the room's event is Match and Keep (public once the room is entered): where
+    /// `set_match_values` must run before the board's first flip.
+    #[getter]
+    fn in_match_and_keep(&self) -> bool {
+        self.slot.game.in_match_and_keep()
+    }
+
+    /// The run's floor (`AbstractDungeon.floorNum`, counted across acts): the floor a
+    /// `set_match_values` table is stamped with, so one table per event room.
+    #[getter]
+    fn floor(&self) -> i32 {
+        self.slot.game.game().floor_num
+    }
+
+    /// Sets the Match and Keep value table for the current floor, `{java_id: value}` (the value
+    /// of the card as obtained; `StsConfig::match_game_solver` refuses without it). `ValueError`
+    /// for an unknown id or a non-finite value; `RuntimeError` after the episode's end.
+    fn set_match_values(&mut self, values: std::collections::HashMap<String, f64>) -> PyResult<()> {
+        self.live()?;
+        let mut cards = std::collections::HashMap::with_capacity(values.len());
+        for (j, v) in values {
+            let id = CardId::from_java_id(&j)
+                .ok_or_else(|| PyValueError::new_err(format!("no card with the Java id {j:?}")))?;
+            if !v.is_finite() {
+                return Err(PyValueError::new_err(format!("{j:?} is valued {v}")));
+            }
+            cards.insert(id, v);
+        }
+        self.slot.game.set_match_values(cards);
+        Ok(())
+    }
+
+    /// The solver's Match and Keep flips since the value table was set, in order:
+    /// `[(input, position, values)]`, `input` the flip's index in `inputs()`, `values` per board
+    /// position the event's value if that card is flipped next (the table's units: the kept pairs'
+    /// worth plus the solver's expected gains; `None` for a card not face down). The pick holds the
+    /// maximum. Empty with the solver off.
+    fn match_game_trace(&self) -> Vec<(usize, usize, Vec<Option<f64>>)> {
+        self.slot
+            .game
+            .match_game_trace()
+            .iter()
+            .map(|f| (f.at, f.pick, f.values.clone()))
+            .collect()
+    }
+
+    /// `StsConfig::match_game_solver` for this episode from here on, and for its later `copy`s:
+    /// the bridge's played episode turns it on, its lookahead copies turn it off (they play Match
+    /// and Keep by the rule, holding no table for a floor they reach). `ValueError` turning it on
+    /// without `match_game_auto` (the solver drives the auto-steps alone).
+    #[getter]
+    fn match_game_solver(&self) -> bool {
+        self.slot.game.match_game_solver()
+    }
+
+    #[setter]
+    fn set_match_game_solver(&mut self, on: bool) -> PyResult<()> {
+        if on && !self.sts.match_game_auto {
+            return Err(PyValueError::new_err(
+                "match_game_solver needs match_game_auto: the solver picks Match and Keep's auto-steps",
+            ));
+        }
+        self.sts.match_game_solver = on;
+        self.slot.game.set_match_game_solver(on);
+        Ok(())
+    }
+
     /// Removes the master deck's card at `index` (`masterDeck.removeCard`: Parasite's max HP, the
     /// relics' `onMasterDeckChange`, a bottled card kept by its relic), then re-reads the decision;
     /// returns the removed card's id. Any card (the caller picks among `deck()`'s; Necronomicurse's

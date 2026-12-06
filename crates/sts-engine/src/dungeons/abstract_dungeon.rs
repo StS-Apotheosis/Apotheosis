@@ -351,7 +351,13 @@ pub fn next_room_transition(g: &mut Game) {
             // so its state is not the live stream's (notes/design.md); drawing on the replaced
             // stream is the same as drawing on the duplicate and then assigning it.
             crate::world::mark(g, crate::world::WorldRead::Seed); // not Java: crate::world (the seed read)
-            let dup = StsRandom::with_counter(g.seed, g.rng.event.counter);
+            // (Under the RNG Fix mod the duplicate's seed is `eventRng`'s own there: crate::rng::fix.)
+            let dup_seed = if crate::rng::fix::enabled() {
+                crate::rng::fix::event_roll_seed(g.seed)
+            } else {
+                g.seed
+            };
+            let dup = StsRandom::with_counter(dup_seed, g.rng.event.counter);
             g.rng.event = dup;
             // The draw is recorded under the duplicate's construction-site label (traces.md
             // §3.3 rule 4): Java assigns the duplicate to `eventRng` only after the roll.

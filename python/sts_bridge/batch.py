@@ -59,6 +59,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--search-procs", type=int, default=None, help=f"launch --search-procs (default {launch.SEARCH_PROCS})")
     ap.add_argument("--search-seed", type=int, default=None, help="launch --search-seed")
     ap.add_argument("--w-model", default="none", help="launch --w-model (default none: no win-probability display)")
+    ap.add_argument("--match-solver", action=argparse.BooleanOptionalAction, default=None,
+                    help="launch --match-solver (default: launch's, the solver where the engine can run it, else the rule)")
     args = ap.parse_args(argv)
     full = not args.act1
     search_args = []
@@ -98,6 +100,7 @@ def main(argv: list[str] | None = None) -> int:
             "--w-model", args.w_model, "--no-advisor", "--predict-auto",  # (the prediction as ever: a batch's check)
             *([] if args.take_free_kills else ["--no-take-free-kills"]),
             *([] if args.open_portal else ["--no-open-portal"]),
+            *({None: [], True: ["--match-solver"], False: ["--no-match-solver"]}[args.match_solver]),
             *search_args,
         ])
         found = sorted(set(runs.glob(f"{args.name}{i:03d}_*")) - before)

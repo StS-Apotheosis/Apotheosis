@@ -56,25 +56,30 @@ pub fn get_copy(p: &Player, id: CardId, upgrade_time: i32, misc: i32, ids: &mut 
 /// of the Bell and Pride, one picked on `cardRng.random(0, size - 1)` (the library instance's id;
 /// the caller makes the copy).
 pub fn get_curse(g: &mut Game) -> CardId {
-    let drawable = |id: &CardId| {
-        !matches!(
-            id,
-            CardId::AscendersBane | CardId::Necronomicurse | CardId::CurseOfTheBell | CardId::Pride
-        )
-    };
     // Counted, not collected: no allocation (the determinizer's Match and Keep re-roll).
-    let list = pools::hash_order::CARD_LIBRARY_CURSES;
-    let n = list.iter().filter(|id| drawable(id)).count();
+    let n = curses().count();
     let k = rng!(
         g,
         CardRng.random_range(0, n as i32 - 1),
         site!("CardLibrary#getCurse")
     );
-    list.iter()
+    curses().nth(k as usize).expect("k below the count")
+}
+
+/// The curses [`get_curse`] draws from, in its order.
+pub fn curses() -> impl Iterator<Item = CardId> {
+    pools::hash_order::CARD_LIBRARY_CURSES
+        .iter()
         .copied()
-        .filter(drawable)
-        .nth(k as usize)
-        .expect("k below the count")
+        .filter(|id| {
+            !matches!(
+                id,
+                CardId::AscendersBane
+                    | CardId::Necronomicurse
+                    | CardId::CurseOfTheBell
+                    | CardId::Pride
+            )
+        })
 }
 
 /// `CardLibrary.getCurse(prohibitedCard, rng)` (:1043-1057): as [`get_curse`] without the

@@ -197,6 +197,15 @@ identity. The event's one-button pages (INTRO, RULE_EXPLANATION, COMPLETE) are E
 rows under ``afterstate_nodes``). A rule of play (the bridge plays by the checkpoint's; `eval.warn_auto_claim_potions` warns
 on a mismatch, a checkpoint from before the default, whose configs leave the key out, included). A trace set or a config
 recorded before 2026-10-31 that leaves the key out played the agent's picks: it replays under ``false`` alone.
+``match_game_solver`` (**false** by default, so training and evaluation play the rule; the bridge's played episode turns
+it on, ``launch --no-match-solver`` off; read only with ``match_game_auto`` on): the same auto-steps pick by an exact
+expectimax over the public belief of the board (the face-down mask, the cards seen face up, the matched pairs, the attempts
+left, the ascension, the run's pools; never a hidden card's identity) instead of the lowest position, a kept set worth
+the sum of its cards' values. The values are the caller's: ``EnvEpisode.set_match_values({java_id: value})`` once per
+event, pricing every card of ``EnvEpisode.match_game_pools()`` (the bridge's ``sts_bridge.match_values``: the W delta of
+the card obtained at the last map screen); a hidden card takes its pool's mean. It REFUSES (an engine error) at a board
+without a table for its floor or with a card the table does not price (`sts::match_game`). The agent still never sees
+MATCH_GAME; off, the env is unchanged.
 ``discard_only_for_waiting_potion`` (**true** since 2026-11-02, the day it was built, the env's default, "one set of
 defaults"; ``false`` is the env of before: a held potion's DISCARD_POTION legal at every decision; the user's rule of
 2026-10-29; no schema change; `sts::mod`'s docs "Discards only for a waiting potion"; a trace set or a config recorded before
