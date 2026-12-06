@@ -622,6 +622,20 @@ impl PyEnvEpisode {
         Ok(())
     }
 
+    /// The solver's Match and Keep flips since the value table was set, in order:
+    /// `[(input, position, values)]`, `input` the flip's index in `inputs()`, `values` per board
+    /// position the event's value if that card is flipped next (the table's units: the kept pairs'
+    /// worth plus the solver's expected gains; `None` for a card not face down). The pick holds the
+    /// maximum. Empty with the solver off.
+    fn match_game_trace(&self) -> Vec<(usize, usize, Vec<Option<f64>>)> {
+        self.slot
+            .game
+            .match_game_trace()
+            .iter()
+            .map(|f| (f.at, f.pick, f.values.clone()))
+            .collect()
+    }
+
     /// `StsConfig::match_game_solver` for this episode from here on, and for its later `copy`s:
     /// the bridge's played episode turns it on, its lookahead copies turn it off (they play Match
     /// and Keep by the rule, holding no table for a floor they reach). `ValueError` turning it on

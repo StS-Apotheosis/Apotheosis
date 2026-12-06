@@ -37,6 +37,9 @@
 #   (the shared writer below, on the game's state), selfsts.canon.Extras' side values, the field list's digest
 #   (-Dselfsts.canon.fields names the file) and the window's size. Reads only. AnchorCheck checks every game field the
 #   two shared classes read by reflection, and every effect class they match by name, against the game jar.
+# - Advisor's version 22: Match and Keep's win rates (python/sts_bridge/match_values.py): a payload's `match` marks the
+#   board's face-down cards (CommunicationMod's `choose j`, GremlinMatchGamePatch.getOrderedCards), each boxed with its
+#   `win`, drawn whoever plays; the face-down cards are in the fingerprint, so a flip hides them.
 # - The launcher (2026-12-02): `selfsts.launch.Launch` (src/selfsts/launch), in a jar of its own, SelfStsLaunch.jar
 #   (installed as ext-tools/lib/SelfStsLaunch.jar): it points ModTheSpire at the game's jar and the mods' folder where
 #   they are and calls its Loader, so the bridge links nothing (python/sts_bridge/launch.py jvm_command). Not a mod and

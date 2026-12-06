@@ -100,14 +100,19 @@ STYLE = {"color": "5cff7a", "alt": "5cff7a", "glow": 1.0, "alt_glow": 0.45, "pul
          "deck_intents": "playing",
          # The win rate if an option is taken (`sts_bridge.winif`; the mod's version 19 draws the marks' labels):
          # computed and shown at all, its colour (hex RRGGBB) and the determinized worlds each number averages over.
-         "win": True, "win_color": "6fc3ff", "win_worlds": 8}
+         "win": True, "win_color": "6fc3ff", "win_worlds": 8,
+         # Match and Keep (`sts.match_game_solver`; the mod's version 22): each face-down card's win rate if flipped next
+         # (W at the map copy plus the solver's value of the flip) shown at all, and the seconds the agent holds each
+         # flip for while the numbers show.
+         "match": True, "match_hold": 1.0}
 MOD_STYLE = ("color", "alt", "glow", "alt_glow", "pulse", "labels", "top_label")
 # What each style key takes (`Advisor._style` keeps the default for anything else: the file is edited by hand while
 # the game runs, and neither a typo nor a null may stop the display, let alone the run).
 _KINDS = {**{k: ("bool", "true or false") for k in ("labels", "top_label", "prob_labels", "lines", "log", "log_on_screens",
-                                                    "deck", "win")},
+                                                    "deck", "win", "match")},
           **{k: ("number", "a number") for k in ("glow", "alt_glow", "pulse", "min_p", "max_marks", "log_lines", "log_width",
-                                                 "deck_scale", "deck_min_scale", "deck_rows", "win_worlds")},
+                                                 "deck_scale", "deck_min_scale", "deck_rows", "win_worlds",
+                                                 "match_hold")},
           **{k: ("hex", "six hex digits (RRGGBB)") for k in ("color", "alt", "deck_rare", "deck_uncommon", "win_color")},
           "log_title": ("text", "text or null"), "log_y": ("fraction", "a number or null"),
           "deck_title": ("text", "text or null"),
@@ -142,6 +147,9 @@ WIN_MOD_VERSION = 17
 # The bridge mod's version that draws a mark's win label and knows the colour ``win`` (an older one ignores a mark's
 # ``win`` and draws the panel's ``win`` segments in the text's colour).
 WINIF_MOD_VERSION = 19
+# The bridge mod's version that draws marks on Match and Keep's face-down cards while the agent plays (an older one
+# draws none there: its marks find no event button, and autoplay hides them).
+MATCH_MOD_VERSION = 22
 # The largest payload sent (bytes): macOS refuses a UDP datagram past 9,216 (net.inet.udp.maxdgram), and `hud.Sender`
 # swallows the refusal, so a payload past it would silently never arrive.
 MAX_DATAGRAM = 8000
@@ -468,6 +476,14 @@ class Advisor:
             return
         self.auto, self.rec = auto, None
         self._send({"auto": auto, "marks": [], **({"lines": lines} if lines else {})})
+
+    def match_marks(self, gs: dict, marks: list[dict], auto: bool) -> None:
+        """Match and Keep's marks on the bridge's own flips (``marks``: ``{cmd, win}``, the pick first; ``auto``: the
+        agent holds the run): the mod draws them on the face-down cards though autoplay hides other marks (``match``).
+        The next `mode` or `recommend` replaces them."""
+        self._send({"auto": auto, "match": True, "screen": gs.get("screen_type") or "", "floor": gs.get("floor", -1),
+                    "marks": marks})
+        self.auto, self.rec = None, None
 
     def recommend(self, sh, msg: dict, kind: str, cands: list[tuple[int, str]], command, eng=None) -> dict | None:
         """The recommendation at the human's decision: computed, sent and returned (None without a network or on a

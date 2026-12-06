@@ -127,17 +127,32 @@ public class HudCheck {
     // A row's win that is not text costs that row its win, not the panel its rows.
     boolean badWin = "Last rooms max=9\n3 Shop | x".equals(java.util.Optional.ofNullable(selfsts.bridge.Advisor.logText(
         "{\"rows\":[{\"f\":\"3\",\"room\":[\"Shop\",\"text\"],\"lines\":[[[\"x\",\"text\"]]],\"w\":[[1,2]]}]}")).orElse(""));
+    String gotLog = Advisor.latestLogText();  // (the payload the next one replaces)
+    // Version 22: Match and Keep's marks, twelve of them (MAX_MARKS), flagged `match` (drawn whoever plays).
+    StringBuilder twelve = new StringBuilder();
+    for (int k = 0; k < 13; k++) {
+      twelve.append(k == 0 ? "" : ",").append("{\"cmd\":\"choose ").append(k).append("\",\"win\":\"").append(30 + k).append(".0%\"}");
+    }
+    send(port, "{\"adv\":{\"seq\":8,\"auto\":true,\"match\":true,\"screen\":\"EVENT\",\"floor\":6,\"marks\":[" + twelve + "]}}");
+    String gotM = null;
+    long matchEnd = System.nanoTime() + 3_000_000_000L;
+    while (System.nanoTime() < matchEnd && (gotM == null || !gotM.startsWith("8 "))) {
+      gotM = Advisor.latestText();
+      Thread.sleep(20);
+    }
+    boolean match = gotM != null && gotM.startsWith("8 auto match EVENT floor=6 hand=-1 | choose 0 -1.0 win=30.0%; ")
+        && gotM.contains("choose 11 -1.0 win=41.0%; |") && !gotM.contains("choose 12");
     String deck = DeckCheck.check();
-    boolean ok = got != null && got.equals("self-sts|title\nFight win |text;87%|good\n")
+    boolean ok = match && got != null && got.equals("self-sts|title\nFight win |text;87%|good\n")
         && deck == null && badWin
         && "Win 62.5% [40%, 70%] 1:0.5,2:0.625".equals(gotW)
         && ("7 advise NONE floor=3 hand=2 | play 2 0 0.75 b win=91.3%; end 0.25; | lines=1 color=5cff7aff labels=false"
             + " win=3399ffff lost log=1"
             + " deck[scale=0.8..0.76 sort=type upgraded=bold title=Cards rows=5 rare=f1d27c uncommon=9fd4ee intents=playing]").equals(gotA)
-        && "Last rooms max=5\n7 Campfire* [94.8% +9.8] | Smith. Upgraded: Bash -> Bash+".equals(Advisor.latestLogText())
+        && "Last rooms max=5\n7 Campfire* [94.8% +9.8] | Smith. Upgraded: Bash -> Bash+".equals(gotLog)
         && canon && HudOverlay.malformedCount() == 5;
-    System.out.println("hud overlay: " + (ok ? "the listener keeps the HUD's, the win-probability and the advisor's payloads and the latest canon request, drops 5 malformed; the deck panel's layout holds"
-        : "FAILED: " + got + " / " + gotW + " / " + gotA + " / canon " + selfsts.bridge.HudOverlay.canonRequested() + " malformed " + HudOverlay.malformedCount()
+    System.out.println("hud overlay: " + (ok ? "the listener keeps the HUD's, the win-probability and the advisor's payloads (Match and Keep's twelve marks too) and the latest canon request, drops 5 malformed; the deck panel's layout holds"
+        : "FAILED: " + got + " / " + gotW + " / " + gotA + " / match " + gotM + " / canon " + selfsts.bridge.HudOverlay.canonRequested() + " malformed " + HudOverlay.malformedCount()
             + (deck == null ? "" : " / the deck panel's layout: " + deck)));
     System.exit(ok ? 0 : 1);
   }
