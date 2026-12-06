@@ -422,6 +422,11 @@ def run_shadow(job: dict, link: Link) -> dict:
     win-probability V) also at the start of each of the player's turns in a fight, from that third network, and
     the run's own end as the last point. Display only: it changes no play (tests/test_wtrack.py).
 
+    ``job["match_solver"]`` (``launch``'s default since 2026-12-05; ``--no-match-solver`` leaves it out): a W fit's export
+    pricing Match and Keep's cards for the engine's solver (`shadow`'s module docs, `match_values`), in the shadow and its
+    prediction alike; the tables set are the run's ``match_sets``, so its export line is refused (the actions alone replay
+    the rule). An export that cannot load ends the run before the game starts.
+
     ``job["take_free_kills"]`` (``launch``'s default; ``--no-take-free-kills`` off; the network's
     policy only): the bridge plays a free kill where the network's action would draw the
     training's free-kill penalty (`sts_bridge.take`), in the prediction too. Each take is logged,
@@ -519,6 +524,17 @@ def run_shadow(job: dict, link: Link) -> dict:
         # The job's class (``launch --character``; absent: the base's, the Ironclad's by default).
         env_base = with_character(env_base, job.get("character", character_of(env_base)))
 
+    wmatch = None
+    if job.get("match_solver"):
+        # Match and Keep's solver (``launch``'s default; `shadow`'s module docs): the W fit that prices the event's
+        # cards, in the played episode and its prediction alike. One that cannot load stops the run before the game.
+        from .net import Net
+
+        try:
+            wmatch = Net.load(job["match_solver"])
+        except (OSError, ValueError) as e:
+            return {"ok": False, "class": "match_solver",
+                    "why": f"Match and Keep's solver: cannot load {job['match_solver']} ({e}); --no-match-solver plays the rule"}
     search_kw = None
     if policy == "net" and job.get("search") == "full":
         # The full-strength search by the trainer's own code (`search_torch`'s module docs; torch: this interpreter is
@@ -551,7 +567,7 @@ def run_shadow(job: dict, link: Link) -> dict:
         try:  # a failing prediction ends the run (as before the search): its workers and the run's stop first
             ahead = Taker(ahead_choose, logits) if take else ahead_choose
             predicted = simulate(job["seed_long"], job["ascension"], ahead, env_base=env_base, stop=stop,
-                                 final_act=final_act, free_kill=False)
+                                 final_act=final_act, free_kill=False, match_solver=wmatch)
             if take:
                 # The decisions of its takes (the run's must be the same), and any that did not end a fight.
                 predicted["free_kills_taken"] = [t["decision"] for t in ahead.taken]
@@ -577,7 +593,7 @@ def run_shadow(job: dict, link: Link) -> dict:
     # HUD and the taker run it on copies (`take.detect`), so the env the network plays is the same
     # with the HUD on and off by construction (the review, 2026-10-07; the HUD off, the default, means no extra work).
     sh = Shadow(job["seed_long"], job["ascension"], env_base=env_base, stop=stop, final_act=final_act,
-                free_kill=False)
+                free_kill=False, match_solver=wmatch)
     if policy == "net":
         # Schema minors only append (notes/design.md "Interface freeze"): an older checkpoint
         # reads a newer env's tables at its own offsets. Values can still move: 1.20 changes
@@ -798,6 +814,9 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
         if sh.unmasked:
             return ("no export line: the run holds a human's moves the env's own actions do not spell "
                     "(`unmasked`: the action's index, whether it was taken unmasked, the input in place of its own)")
+        if sh.match_sets:
+            return ("no export line: Match and Keep's solver played with value tables the env's actions do not carry "
+                    f"({len(sh.match_sets)} set: `match_sets`)")
         try:
             from sts_env import export_episode
 

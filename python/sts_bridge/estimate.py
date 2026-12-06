@@ -60,6 +60,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .match_values import no_match_solver
+
 FIGHT, RUN = "fight", "run"
 
 # The scalars columns read here (frozen: crates/sts-env/src/schema.rs): the act, the HP, the combat
@@ -127,14 +129,16 @@ def snapshot(sh, resyncs: list[list]) -> dict:
     `Shadow.cut_sets`, ``[at, updates]``: armed after ``at`` actions), the Courier's unseeded overrides (``[n, k]``,
     `Shadow.unseeded_overrides`: set from the episode's start), and for the mirror's check the env's streams, its count of unseeded draws
     (``unseeded``) and a digest of its observation (`obs_digest`); and the steps taken as a human's move (``human``:
-    ``[index in actions, unmasked, the input in place of the action's own or None]``, `Shadow.unmasked`, the advisor's).
-    Cheap: lists of ints and one hash."""
+    ``[index in actions, unmasked, the input in place of the action's own or None]``, `Shadow.unmasked`, the advisor's);
+    and Match and Keep's value tables (``match_sets``: `Shadow.match_sets`, ``[at, {java_id: value}]``: set after ``at``
+    actions). Cheap: lists of ints, one hash and a table of about 120 floats per event."""
     return {
         "actions": list(sh.actions),
         "human": [[j, bool(u), x] for j, (u, x) in sorted(getattr(sh, "unmasked", {}).items())],
         "resyncs": [list(r) for r in resyncs],
         "card_sets": [list(c) for c in getattr(sh, "card_sets", [])],
         "cut_sets": [list(c) for c in getattr(sh, "cut_sets", [])],
+        "match_sets": [[at, dict(t)] for at, t in getattr(sh, "match_sets", [])],
         "overrides": [list(o) for o in sh.unseeded_overrides],
         "unseeded": sh.env.unseeded()["count"],
         "rng": {k: list(v) for k, v in sh.env_rng().items()},
@@ -144,11 +148,12 @@ def snapshot(sh, resyncs: list[list]) -> dict:
 
 # ---- one copy -----------------------------------------------------------------------------------
 class Rollout:
-    """One determinized copy of ``root`` (an `EnvEpisode` at a decision), played by `advance`.
-    Raises ValueError when the determinizer refuses the root (Runic Dome in combat)."""
+    """One determinized copy of ``root`` (an `EnvEpisode` at a decision), played by `advance`, Match and Keep by the
+    rule (`no_match_solver`). Raises ValueError when the determinizer refuses the root (Runic Dome in combat)."""
 
     def __init__(self, root, det_seed: int, kind: str, goal: str, max_decisions: int):
         self.ep = root.copy()
+        no_match_solver(self.ep)
         self.ep.determinize(int(det_seed))
         self.kind, self.goal, self.max_decisions = kind, goal, max_decisions
         sc = self.ep.observation()["scalars"][0]
@@ -260,7 +265,8 @@ def simple_policy(obs, mask) -> int:
 class Mirror:
     """The worker's own env at the bridge's seed and config (the free-kill detector off: it changes
     no play), with the Courier's unseeded overrides set from its start, stepped along the
-    snapshots' actions with the bridge's resyncs, soul-race repairs and tail cuts where they happened."""
+    snapshots' actions with the bridge's resyncs, soul-race repairs, tail cuts and Match and Keep tables where they
+    happened."""
 
     def __init__(self, cfg: dict, seed: int):
         import copy
@@ -282,12 +288,13 @@ class Mirror:
         self.resyncs: list[list] = []
         self.card_sets: list[list] = []
         self.cut_sets: list[list] = []
+        self.match_sets: list[list] = []
 
-    def _resync(self, upto: list[list], cards: list[list], cuts: list[list] = ()) -> None:
+    def _resync(self, upto: list[list], cards: list[list], cuts: list[list] = (), tables: list[list] = ()) -> None:
         """The one place the shadow's RNG resyncs from the real game, its soul-race repairs
-        (``cards``) and its fight ends' tail cuts (``cuts``: armed for the next action) are replayed,
-        each after the action count it came at (the RNG ones first, then the cards', then the cuts',
-        as `Shadow.sets`; the Courier's unseeded overrides apply from the start: `reset`)."""
+        (``cards``), its fight ends' tail cuts (``cuts``: armed for the next action) and its Match and Keep tables
+        (``tables``) are replayed, each after the action count it came at (the RNG ones first, then the cards', then
+        the cuts', then the tables, as `Shadow.sets`; the Courier's unseeded overrides apply from the start: `reset`)."""
         for r in upto[len(self.resyncs):]:
             if r[0] != len(self.actions):
                 break
@@ -303,6 +310,11 @@ class Mirror:
                 break
             self.ep.set_tail_cut(int(c[1]))
             self.cut_sets.append(c)
+        for t in tables[len(self.match_sets):]:
+            if t[0] != len(self.actions):
+                break
+            self.ep.set_match_values(t[1])
+            self.match_sets.append(t)
 
     def sync(self, snap: dict) -> None:
         """Brings the mirror to the snapshot's decision (new Courier overrides, or a resync, repair or
@@ -314,15 +326,17 @@ class Mirror:
         actions, resyncs = snap["actions"], [list(r) for r in snap["resyncs"]]
         cards = [list(c) for c in snap.get("card_sets") or []]
         cuts = [list(c) for c in snap.get("cut_sets") or []]
+        tables = [list(t) for t in snap.get("match_sets") or []]
         overrides = [list(o) for o in snap.get("overrides") or []]
         n = len(self.actions)
         if actions[:n] != self.actions or resyncs[: len(self.resyncs)] != self.resyncs or \
                 any(r[0] < n for r in resyncs[len(self.resyncs):]) or overrides != self.overrides or \
                 cards[: len(self.card_sets)] != self.card_sets or any(c[0] < n for c in cards[len(self.card_sets):]) or \
-                cuts[: len(self.cut_sets)] != self.cut_sets or any(c[0] < n for c in cuts[len(self.cut_sets):]):
+                cuts[: len(self.cut_sets)] != self.cut_sets or any(c[0] < n for c in cuts[len(self.cut_sets):]) or \
+                tables[: len(self.match_sets)] != self.match_sets or any(t[0] < n for t in tables[len(self.match_sets):]):
             self.overrides = overrides
             self.reset()
-        self._resync(resyncs, cards, cuts)
+        self._resync(resyncs, cards, cuts, tables)
         human = {int(j): (bool(u), x) for j, u, x in snap.get("human") or []}
         for a in actions[len(self.actions):]:
             if len(self.actions) in human:  # a human's move (`Shadow.step`): unmasked, or another copy's input
@@ -335,7 +349,7 @@ class Mirror:
                 # the next fight end of every copy.
                 self.actions = [-1]
                 raise RuntimeError("the mirror's tail cut was not spent by its action")
-            self._resync(resyncs, cards, cuts)
+            self._resync(resyncs, cards, cuts, tables)
         got = {k: list(v) for k, v in self.ep.rng().items()}
         if got != {k: list(v) for k, v in snap["rng"].items()}:
             self.actions = [-1]  # replay from the start next time

@@ -197,7 +197,8 @@ identity. The event's one-button pages (INTRO, RULE_EXPLANATION, COMPLETE) are E
 rows under ``afterstate_nodes``). A rule of play (the bridge plays by the checkpoint's; `eval.warn_auto_claim_potions` warns
 on a mismatch, a checkpoint from before the default, whose configs leave the key out, included). A trace set or a config
 recorded before 2026-10-31 that leaves the key out played the agent's picks: it replays under ``false`` alone.
-``match_game_solver`` (**false** by default; read only with ``match_game_auto`` on): the same auto-steps pick by an exact
+``match_game_solver`` (**false** by default, so training and evaluation play the rule; the bridge's played episode turns
+it on, ``launch --no-match-solver`` off; read only with ``match_game_auto`` on): the same auto-steps pick by an exact
 expectimax over the public belief of the board (the face-down mask, the cards seen face up, the matched pairs, the attempts
 left, the ascension, the run's pools; never a hidden card's identity) instead of the lowest position, a kept set worth
 the sum of its cards' values. The values are the caller's: ``EnvEpisode.set_match_values({java_id: value})`` once per

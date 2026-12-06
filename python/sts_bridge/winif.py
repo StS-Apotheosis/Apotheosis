@@ -57,6 +57,7 @@ import time
 from pathlib import Path
 
 from .estimate import ACT, TURN, Mirror, recoverable, simple_policy
+from .match_values import no_match_solver
 
 FLOOR = 3  # scalars' column (frozen: crates/sts-env/src/schema.rs; `estimate`'s ACT and TURN beside it)
 
@@ -149,11 +150,12 @@ def follow(ep, prev_turn: int, prev_floor: int, act: int, policy, wnet, vnet, go
 
 
 class World:
-    """One determinized world of a root (an `EnvEpisode` at a decision): `line` plays one option in it. Raises
-    ValueError when the determinizer refuses the root (Runic Dome in combat)."""
+    """One determinized world of a root (an `EnvEpisode` at a decision): `line` plays one option in it, Match and Keep
+    by the rule (`no_match_solver`). Raises ValueError when the determinizer refuses the root (Runic Dome in combat)."""
 
     def __init__(self, root, det_seed: int):
         self.base = root.copy()
+        no_match_solver(self.base)
         sc = self.base.observation()["scalars"][0]
         self.turn, self.floor, self.act = int(sc[TURN]), int(sc[FLOOR]), int(sc[ACT])
         self.base.determinize(int(det_seed))

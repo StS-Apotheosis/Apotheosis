@@ -622,6 +622,27 @@ impl PyEnvEpisode {
         Ok(())
     }
 
+    /// `StsConfig::match_game_solver` for this episode from here on, and for its later `copy`s:
+    /// the bridge's played episode turns it on, its lookahead copies turn it off (they play Match
+    /// and Keep by the rule, holding no table for a floor they reach). `ValueError` turning it on
+    /// without `match_game_auto` (the solver drives the auto-steps alone).
+    #[getter]
+    fn match_game_solver(&self) -> bool {
+        self.slot.game.match_game_solver()
+    }
+
+    #[setter]
+    fn set_match_game_solver(&mut self, on: bool) -> PyResult<()> {
+        if on && !self.sts.match_game_auto {
+            return Err(PyValueError::new_err(
+                "match_game_solver needs match_game_auto: the solver picks Match and Keep's auto-steps",
+            ));
+        }
+        self.sts.match_game_solver = on;
+        self.slot.game.set_match_game_solver(on);
+        Ok(())
+    }
+
     /// Removes the master deck's card at `index` (`masterDeck.removeCard`: Parasite's max HP, the
     /// relics' `onMasterDeckChange`, a bottled card kept by its relic), then re-reads the decision;
     /// returns the removed card's id. Any card (the caller picks among `deck()`'s; Necronomicurse's

@@ -47,6 +47,13 @@ bridge played before (the API's default here: a caller names the final act).
 character)``), and ``Shadow.character`` names it. The real game is started as that class (`agent.start_command`,
 branch ``mc/bridge-chars``): a network's class is its export's (``agent.json``'s ``env_config``), a random policy's
 the job's (`with_character`, ``launch --character``).
+
+**Match and Keep's solver** (``match_solver``, a W network; ``launch``'s default since 2026-12-05, off with
+``--no-match-solver``): the env runs ``sts.match_game_solver`` (the engine's ``match_game`` module: an expectimax over the
+board's public belief in place of the lowest-position rule) and `MatchValues` sets each event's value table on arrival at
+the event's first decision (the map click's afterstate, before the first flip), recorded in ``match_sets`` and replayed
+by `rebuild_env` as the other sets are. Training plays the rule: its configs leave the key out (the env's default,
+false), and the bridge's lookahead copies (`match_values.no_match_solver`) play the rule too, holding no table for a later event.
 """
 
 from __future__ import annotations
@@ -57,6 +64,8 @@ import json
 import numpy as np
 
 from sts_env._native import EngineEpisode, EnvEpisode
+
+from .match_values import MatchValues
 
 _MASK64 = (1 << 64) - 1
 
@@ -134,19 +143,52 @@ def env_config(ascension: int, base: dict | None = None, stop: str = "act_end", 
     return cfg
 
 
+def match_solver_refusal(cfg: dict) -> str | None:
+    """Why the installed engine or ``cfg`` cannot run Match and Keep's solver (module docs), or None: an engine wheel
+    from before the solver (the v1.1.0 release's) lacks the config key and the episode's table and switch."""
+    missing = [n for n in ("set_match_values", "match_game_solver", "match_game_pools") if not hasattr(EnvEpisode, n)]
+    if missing:
+        return (f"the installed engine has no Match and Keep solver (EnvEpisode lacks {', '.join(missing)}): rebuild the "
+                "engine from this checkout (README.md, \"Building from source\") or play by the rule (--no-match-solver)")
+    sts = cfg.get("sts") or {}
+    if sts.get("match_game_auto") is False:
+        return "the config plays Match and Keep's picks itself (sts.match_game_auto false): the solver drives the auto-steps"
+    if sts.get("afterstate_nodes") is False:
+        return ("the config auto-applies Match and Keep's intro (sts.afterstate_nodes false): the board would flip before "
+                "the event's table could be set")
+    return None
+
+
+def with_match_solver(cfg: dict) -> dict:
+    """``cfg`` with ``sts.match_game_solver`` on (a copy); raises RuntimeError naming the gap where the installed
+    engine or the config cannot run it (`match_solver_refusal`)."""
+    why = match_solver_refusal(cfg)
+    if why is not None:
+        raise RuntimeError(why)
+    out = copy.deepcopy(cfg)
+    out.setdefault("sts", {})["match_game_solver"] = True
+    return out
+
+
 class Shadow:
     """The env and the engine replica at one seed (the game's long) and ascension, played to
     ``stop``, with the final act on or off (``final_act``; module docs) and the free-kill export
     as ``free_kill`` says (`env_config`)."""
 
     def __init__(self, seed: int, ascension: int, env_base: dict | None = None, stop: str = "act_end",
-                 final_act: bool = False, free_kill: bool | None = None):
+                 final_act: bool = False, free_kill: bool | None = None, match_solver=None):
         self.seed_u64 = seed & _MASK64
         self.seed = self.seed_u64 - (1 << 64) if self.seed_u64 >> 63 else self.seed_u64
         self.ascension = ascension
         self.stop = stop
         self.final_act = final_act
         self.cfg = env_config(ascension, env_base, stop, final_act, free_kill)
+        # Match and Keep's solver (module docs): ``match_solver`` the W network that prices each event's cards.
+        self.match = MatchValues(match_solver) if match_solver is not None else None
+        if self.match is not None:
+            self.cfg = with_match_solver(self.cfg)
+        # Every value table set (`MatchValues`) as (agent actions taken then, {java_id: value}): replayed as `rng_sets`.
+        self.match_sets: list[tuple[int, dict[str, float]]] = []
         content = self.cfg["sts"].get("content", "exact")
         self.env = EnvEpisode(self.cfg, self.seed_u64)
         self._obs = self.env.observation()
@@ -173,6 +215,15 @@ class Shadow:
         # The steps taken as a human's move (`step`'s ``unmasked`` and ``input``; `sts_bridge.advisor`), by index in
         # ``actions``: (unmasked, the input in place of the action's own or None). `rebuild_env` replays them the same way.
         self.unmasked: dict[int, tuple[bool, str | None]] = {}
+        self._arrive()
+
+    def _arrive(self) -> None:
+        """At each new decision: Match and Keep's table where the event's first decision is reached (module docs)."""
+        if self.match is None or self.env.done:
+            return
+        table = self.match.at_decision(self.env, self._obs, self._obs["mask"])
+        if table is not None:
+            self.match_sets.append((len(self.actions), table))
 
     @property
     def done(self) -> bool:
@@ -218,6 +269,7 @@ class Shadow:
         self.actions.append(int(action))
         if not ended:
             self._obs = self.env.observation()
+            self._arrive()
 
     def take_inputs(self) -> list[str]:
         """The env's engine inputs not taken yet, in order (the replica has not applied them)."""
@@ -252,13 +304,14 @@ class Shadow:
         self._obs = self.env.observation()
 
     def sets(self) -> list[tuple]:
-        """Every `set_rng`, `set_card_cost` and tail cut in the order to replay them, each with the
-        agent action count it came after (``rng_sets``', ``card_sets``' and ``cut_sets``' entries; at
-        one count the RNG sets first, then the cards', then the cut's arming: the three touch
+        """Every `set_rng`, `set_card_cost`, tail cut and Match and Keep table in the order to replay them, each with
+        the agent action count it came after (``rng_sets``', ``card_sets``', ``cut_sets``' and ``match_sets``' entries;
+        at one count the RNG sets first, then the cards', then the cut's arming, then the table: the four touch
         different fields)."""
-        order = {"rng": 0, "card": 1, "cut": 2}
+        order = {"rng": 0, "card": 1, "cut": 2, "match": 3}
         return sorted([("rng", *r) for r in self.rng_sets] + [("card", *c) for c in self.card_sets]
-                      + [("cut", *c) for c in self.cut_sets], key=lambda e: (e[1], order[e[0]]))
+                      + [("cut", *c) for c in self.cut_sets] + [("match", *m) for m in self.match_sets],
+                      key=lambda e: (e[1], order[e[0]]))
 
     def rebuild_env(self, overrides: list[tuple[int, int]]) -> EnvEpisode:
         """A new env of this seed and config with the unseeded ``overrides`` (`EnvEpisode.
@@ -271,7 +324,7 @@ class Shadow:
         its queue still busy). Changes nothing here: `use_env` adopts it."""
         env = EnvEpisode(self.cfg, self.seed_u64)
         env.set_unseeded_overrides(overrides)
-        apply = {"rng": env.set_rng, "card": env.set_card_cost, "cut": env.set_tail_cut}
+        apply = {"rng": env.set_rng, "card": env.set_card_cost, "cut": env.set_tail_cut, "match": env.set_match_values}
         sets = iter(self.sets())
         nxt = next(sets, None)
         for j, a in enumerate(self.actions + [None]):
@@ -303,6 +356,7 @@ class Shadow:
         self.taken = self.replica.step
         if not env.done:
             self._obs = env.observation()
+            self._arrive()
         self.rebuilds += 1
 
     def env_rng(self) -> dict:
@@ -320,13 +374,14 @@ def heart_killed(state: dict) -> bool:
 
 
 def simulate(seed: int, ascension: int, choose, env_base: dict | None = None, stop: str = "act_end",
-             final_act: bool = False, free_kill: bool | None = None) -> dict:
+             final_act: bool = False, free_kill: bool | None = None, match_solver=None) -> dict:
     """The simulator's prediction for a seed: the env alone plays the run with ``choose(shadow)
     -> action`` to its end (``stop``, ``final_act``: module docs). Returns the terminal (``DEATH``,
     ``ACT_END``, a run's ``VICTORY``, or ``TRUNCATED``), the agent decisions, the engine inputs, and
     the floor and HP at the end (from the replica), and for a run (``stop`` ``"none"``) the act and,
-    under the final act, whether the Heart died (``heart_killed``). ``free_kill``: `env_config`'s."""
-    sh = Shadow(seed, ascension, env_base, stop, final_act, free_kill)
+    under the final act, whether the Heart died (``heart_killed``). ``free_kill``: `env_config`'s; ``match_solver``:
+    `Shadow`'s (the played run's, so the prediction plays Match and Keep as the game will)."""
+    sh = Shadow(seed, ascension, env_base, stop, final_act, free_kill, match_solver)
     while not sh.done:
         sh.step(choose(sh))
     for x in sh.take_inputs():

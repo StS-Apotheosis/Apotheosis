@@ -159,7 +159,8 @@
 //!   room shows; COMPLETE the outcome's, the deck after the matches), so the two conventions
 //!   compose without a special case. The potion verbs (legal at MATCH_GAME as at every decision)
 //!   wait for the next decision, as at a single-legal step.
-//!   With [`StsConfig::match_game_solver`] (off by default) the same auto-steps pick by an
+//!   With [`StsConfig::match_game_solver`] (off by default: training and evaluation play the
+//!   rule; the bridge's played episode turns it on, [`StsGame::set_match_game_solver`]) the same auto-steps pick by an
 //!   exact expectimax over the public belief of the board instead ([`match_game`]), valuing a
 //!   kept set as the sum of its cards' values from a table the caller sets per event
 //!   ([`StsGame::set_match_values`]: one value per card of the run's category pools, the win-net
@@ -443,7 +444,8 @@ pub struct StsConfig {
     pub match_game_auto: bool,
     /// Match and Keep's picks by an expectimax over the public belief of the board instead of the
     /// lowest-position rule (module docs "Match and Keep by rule"; [`match_game::Board::pick`]):
-    /// **default `false`**, read only with [`StsConfig::match_game_auto`] on, so the agent still
+    /// **default `false`** (training and evaluation play the rule; the bridge's played episode
+    /// sets it), read only with [`StsConfig::match_game_auto`] on, so the agent still
     /// never sees a MATCH_GAME decision. It REQUIRES the floor's value table
     /// ([`StsGame::set_match_values`]) and panics without it. Like the rule, it reads public facts
     /// alone (the face-down mask, the cards seen face up, the matched pairs, the attempts left,
@@ -2305,6 +2307,18 @@ impl StsGame {
             floor: self.g.floor_num,
             cards,
         });
+    }
+
+    /// Turns [`StsConfig::match_game_solver`] on or off for this episode from here on: the
+    /// bridge's played episode turns it on, its lookahead copies (rollouts, what-ifs) turn it off
+    /// and play Match and Keep by the rule, since no table is set for a floor they reach.
+    pub fn set_match_game_solver(&mut self, on: bool) {
+        self.cfg.match_game_solver = on;
+    }
+
+    /// Whether this episode's Match and Keep picks by the solver ([`StsConfig::match_game_solver`]).
+    pub fn match_game_solver(&self) -> bool {
+        self.cfg.match_game_solver
     }
 
     /// The cards each Match and Keep category can hold on the current run
@@ -4246,5 +4260,20 @@ mod tests {
         ] {
             assert!(split_move(id).is_none(), "{id:?}");
         }
+    }
+
+    #[test]
+    fn the_match_game_solver_is_off_by_default_and_set_per_episode() {
+        // Training's configs leave the key out: the rule plays. The bridge's played episode turns
+        // the solver on, its lookahead copies turn it back off; the setter reaches the field the
+        // forced action reads.
+        let cfg = StsConfig::default();
+        assert!(cfg.match_game_auto && !cfg.match_game_solver);
+        let mut g = <StsGame as EnvGame>::new(&cfg);
+        assert!(!g.match_game_solver());
+        g.set_match_game_solver(true);
+        assert!(g.match_game_solver() && g.cfg.match_game_solver);
+        g.set_match_game_solver(false);
+        assert!(!g.cfg.match_game_solver);
     }
 }

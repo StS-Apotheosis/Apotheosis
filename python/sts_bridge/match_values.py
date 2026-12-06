@@ -7,7 +7,9 @@ a curse Omamori negates is worth about nothing and an egg's upgrade is in its ca
 category by its pool's mean and a kept set by the sum of its cards; it refuses a board without the floor's table.
 
     tracker = MatchValues(wnet)                 # wnet: Net.load("models/w_p3c10")
-    tracker.before_step(env, obs, mask)         # before every env.step: keeps the map copy, sets the table at the event
+    tracker.at_decision(env, obs, mask)         # at every decision reached: keeps the map copy, sets the table at the event
+
+The bridge's played episode runs it by default (`sts_bridge.shadow`, ``launch --no-match-solver`` off); training never does.
 """
 
 from __future__ import annotations
@@ -40,9 +42,18 @@ def match_values(map_ep, wnet) -> dict[str, float]:
     return values
 
 
+def no_match_solver(ep) -> None:
+    """Turns Match and Keep's solver off on a lookahead copy (a rollout, a what-if world): it plays the rule, since it
+    holds no table for an event it reaches (the solver refuses one). An approximation of the played episode's picks
+    only at the event itself; a no-op on an engine without the solver or a copy already off."""
+    if getattr(ep, "match_game_solver", False):
+        ep.match_game_solver = False
+
+
 class MatchValues:
-    """Keeps a copy of the episode at every map screen and, at the first decision inside Match and Keep, sets the
-    table built from that copy (``EnvEpisode.set_match_values``). Keyed by the event's floor, not by a map screen
+    """Keeps a copy of the episode at every map screen and, at the first decision inside Match and Keep (the map click's
+    afterstate under ``sts.afterstate_nodes``, before the board's first flip), sets the table built from that copy
+    (``EnvEpisode.set_match_values``). Keyed by the event's floor, not by a map screen
     seen in between: a single-path map move is auto-applied, so two Match and Keep rooms can follow with no map
     screen between them, and the second needs its own table (the solver refuses one stamped for another floor)."""
 
@@ -52,10 +63,12 @@ class MatchValues:
         self.set_floor: int | None = None
         self.tables: list[dict[str, float]] = []
 
-    def before_step(self, env, obs, mask) -> None:
+    def at_decision(self, env, obs, mask) -> dict[str, float] | None:
+        """Called at every decision ``env`` reaches (``obs``, ``mask``: that decision's); returns the table it set
+        there, or None."""
         if self.wnet.map_screen(obs, mask):
             self.map_ep = env.copy()
-            return
+            return None
         if env.in_match_and_keep and env.floor != self.set_floor:
             if self.map_ep is None:
                 raise RuntimeError("Match and Keep before any map screen: no state to value its cards at")
@@ -63,3 +76,5 @@ class MatchValues:
             env.set_match_values(table)
             self.tables.append(table)
             self.set_floor = env.floor
+            return table
+        return None

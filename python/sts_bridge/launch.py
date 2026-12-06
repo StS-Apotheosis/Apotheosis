@@ -48,6 +48,13 @@ run that ends adds the truth as the last point (1 at the Heart's kill, else 0). 
 default display (missing, launch prints the ``rclone copy`` that fetches it and the display shows the map screens
 alone); with a named ``--w-model`` none unless ``--v-model PATH`` names one; ``--v-model none`` turns it off.
 
+**Match and Keep's solver** (`shadow`'s module docs; on by default since 2026-12-05, ``--no-match-solver`` off): the
+shadow plays Match and Keep's flips by the engine's expectimax over the board's public facts, each card priced by a W
+fit's change (`match_values`), in place of the rule training plays (training's configs never turn it on). Its W is
+the display's when one is on, else `DEFAULT_W_MODEL` (``--w-model PATH`` names another); a W of another class, a
+missing export or an engine wheel without the solver refuse the launch, naming ``--no-match-solver``
+(`match_solver_path`).
+
 **Heart runs by default** (the user's decision, 2026-10-07): the final act is on, in the game (the
 profile's ``_WIN`` overlay, `gamedir`) and in the shadow (`shadow`): the keys from Act 1 on, and in a
 full run holding all three at the Act-3 boss, SpireHeart's door into Act 4 (TheEnding) to the Heart
@@ -392,6 +399,37 @@ def search_spec(value: str) -> str:
         except ValueError as e:
             raise argparse.ArgumentTypeError(str(e)) from None
     return value
+
+
+def match_solver_path(w_model: str | None, spec: str | None, model: str, policy: str, ascension: int, stop: str,
+                      final_act: bool, character: str, root: Path | None = None, cwd: Path | None = None) -> str:
+    """The W export Match and Keep's solver prices its cards with (module docs): the display's ``w_model`` when on, else
+    ``--w-model``'s ``spec`` (``none``: the display only), else ``root``'s `DEFAULT_W_MODEL`. Raises SystemExit naming
+    ``--no-match-solver`` when the export is missing or refused (`wtrack.refusal`, `class_refusal`), or when the installed
+    engine or the run's env config cannot run the solver (`shadow.match_solver_refusal`)."""
+    from .net import model_files, resolve_model
+    from .shadow import env_config, match_solver_refusal
+    from .wtrack import refusal
+
+    off = "; or play Match and Keep by the rule (--no-match-solver)"
+    path = w_model
+    if path is None:
+        named = spec is not None and spec.strip().lower() != "none"
+        root = gamedir.repo_root() if root is None else Path(root)
+        where = spec if named else str(root / DEFAULT_W_MODEL)
+        try:
+            path = str(resolve_model(spec if named else root / DEFAULT_W_MODEL, cwd))
+        except FileNotFoundError as e:
+            fetch = "" if named else f"; {fetch_line(DEFAULT_W_MODEL_R2, root / DEFAULT_W_MODEL)}"
+            raise SystemExit(f"Match and Keep's solver: no W export at {where} ({e}){fetch}{off}") from None
+        why = refusal(path) or class_refusal(path, character)
+        if why:
+            raise SystemExit(f"Match and Keep's solver: {where}: {why}{off}")
+    base = json.loads(model_files(model)[0].read_text())["env_config"] if policy == "net" else None
+    why = match_solver_refusal(env_config(ascension, base, stop, final_act))
+    if why:
+        raise SystemExit(f"Match and Keep's solver: {why}")
+    return path
 
 
 def search_job(model: str, args) -> dict:
@@ -797,6 +835,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                          f"player's turns, its points added to the sparkline; 'none' turns them off. Default: {DEFAULT_V_MODEL} "
                          "with the default display (the default network in a whole A20 heart run), none with a named "
                          "--w-model; a path needs the display on")
+    ap.add_argument("--match-solver", action=argparse.BooleanOptionalAction, default=True,
+                    help="Match and Keep's flips by the engine's solver, each card priced by a W fit (the display's, else "
+                         f"{DEFAULT_W_MODEL}; sts_bridge.match_values); --no-match-solver plays the rule training plays")
     ap.add_argument("--advisor", action=argparse.BooleanOptionalAction, default=True,
                     help="the advisor (sts_bridge.advisor; the bridge mod's version 13): the P key in the game window "
                          "hands the run to you and back; while you play, the network's choice is marked on the game's own "
@@ -882,6 +923,14 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         if note:
             print(f"[launch] {note}", flush=True)
+    match_solver = None
+    if args.mode == "shadow" and args.match_solver:
+        try:
+            match_solver = match_solver_path(w_model, args.w_model, model, args.policy, args.ascension, args.stop,
+                                             final_act, character)
+        except SystemExit as e:
+            print(f"[launch] {e}", flush=True)
+            return 2
     root = gamedir.repo_root()
     out = root / "runs/bridge" / f"{args.name}_{int(time.time())}"
     out.mkdir(parents=True)
@@ -906,6 +955,8 @@ def main(argv: list[str] | None = None) -> int:
         job["final_act"] = True  # a heart run (agent.run_shadow); left out under --act3-only, as before
     if args.open_portal:
         job["open_portal"] = True  # the JVM opens Secret Portal's gate (agent.run_shadow logs an older jar)
+    if match_solver:
+        job["match_solver"] = match_solver  # sts_bridge.match_values' W; left out under --no-match-solver, the rule
     if args.policy == "net" and args.take_free_kills:
         job["take_free_kills"] = True  # sts_bridge.take; left out under --no-take-free-kills, the network alone
     if search is not None:
