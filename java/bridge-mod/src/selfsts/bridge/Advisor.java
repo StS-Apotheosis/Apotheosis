@@ -423,6 +423,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
   /** The hotkey, and this frame's marks (resolved here, drawn by {@link #cardGlow} and {@link #render}). */
   @Override
   public void receivePostUpdate() {
+    selfsts.canon.Extras.observe(); // the recovery's side value shop_seen: every frame, whatever the advisor's state
     spots.clear();
     cardSpots.clear();
     if (broken) {

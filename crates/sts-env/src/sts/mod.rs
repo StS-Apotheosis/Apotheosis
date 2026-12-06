@@ -2387,7 +2387,8 @@ impl StsGame {
     /// monsters' seen moves and order while it stands in the same fight and turn, the known
     /// draw-pile cards while the pile is the same, the hidden rolls' records), plus the env's
     /// own `hp_lost_combat` for the state while the fight is the same (the count so far and the
-    /// HP difference), else null. A value [`StsGame::adopt`] takes, so that every copy of the
+    /// HP difference), else null, and its skip memory of the room (`reopens`,
+    /// [`reopen::Reopens::hint`]) while it stands in the state's room, else null. A value [`StsGame::adopt`] takes, so that every copy of the
     /// adopted episode loads alike.
     pub fn hints(&self, state: &sts_engine::canonical::Value) -> sts_engine::canonical::Value {
         use sts_engine::canonical::Value;
@@ -2409,6 +2410,17 @@ impl StsGame {
                 Value::Bool(hp != Some(self.g.player.c.hp as i64)),
             );
             m.insert("hp_lost_combat".to_string(), lost);
+            // The room's skip memory ([`reopen`]), while this episode stands in the state's room:
+            // the skips it saw were made there, whatever was done since.
+            let same_room = m.get("same_room").and_then(Value::as_bool) == Some(true);
+            m.insert(
+                "reopens".to_string(),
+                if same_room {
+                    self.reopens.hint(&self.g)
+                } else {
+                    Value::Null
+                },
+            );
         }
         h
     }
@@ -2419,8 +2431,9 @@ impl StsGame {
     /// bridge mod, `extra` the values the state leaves out, `hints` what a replica still knew,
     /// [`StsGame::hints`]' value or null), at the state's decision. The episode goes on from
     /// there: its input log starts empty (the inputs since the state; an export line of "seed +
-    /// inputs" no longer describes it), the room's skip memory is forgotten (it names cards of
-    /// the game replaced), HP lost this combat is the hints' or Java's own count
+    /// inputs" no longer describes it), the room's skip memory is the hints' ([`reopen`]: a
+    /// replica's that stands in the state's room, else none, named `reopens` at a room's own
+    /// decision), HP lost this combat is the hints' or Java's own count
     /// (`damageReceivedThisCombat`). Nothing changes on a refusal (`Err`: a state outside the
     /// reader's scope, or malformed). Returns what could not be carried over or rebuilt
     /// (`Loaded::approximate`).
@@ -2461,7 +2474,26 @@ impl StsGame {
         };
         self.g = g;
         self.inputs.clear();
-        self.reopens = Reopens::NONE;
+        // The room's skip memory: the hints', each skipped card reward found again on the
+        // loaded game's reward screen; without them nothing is remembered, which at a room's
+        // own decision can leave a reopen in the mask that the skip had taken out (named).
+        let at_room =
+            !in_combat && self.g.ui.screen != sts_engine::generated::enums::CurrentScreen::Map;
+        self.reopens = match hints.get("reopens").filter(|v| !v.is_null()) {
+            Some(v) => {
+                let (reopens, dropped) = Reopens::from_hint(&self.g, v);
+                if dropped {
+                    approximate.push("reopens");
+                }
+                reopens
+            }
+            None => {
+                if at_room {
+                    approximate.push("reopens");
+                }
+                Reopens::NONE
+            }
+        };
         self.input_override = None;
         self.forfeit_keys = 0;
         // The bags' cache names its lists' contents within one game only.

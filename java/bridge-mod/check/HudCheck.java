@@ -65,6 +65,48 @@ public class HudCheck {
     return null;
   }
 
+  /** Null when the recovery's reply carries its side values as text through CommunicationMod's Gson; else why not. */
+  static String replyCheck() {
+    try {
+      java.util.LinkedHashMap<String, Object> side = new java.util.LinkedHashMap<>();
+      side.put("potion", null);
+      side.put("slots", java.util.Arrays.asList(0, null));
+      String want = "{\"potion\":null,\"slots\":[0,null]}";
+      java.util.Map<String, Object> canon =
+          selfsts.bridge.CanonReply.assemble(7L, "{\"orphans\":[]}", "0x0", side, "0x1", 1280, 720, 1L, 2L);
+      if (!(canon.get("extras") instanceof String) || !(canon.get("state") instanceof String)) {
+        return "extras is a " + (canon.get("extras") == null ? "null" : canon.get("extras").getClass().getName())
+            + " in the reply's map, not a String";
+      }
+      if (!want.equals(canon.get("extras"))) {
+        return "extras is " + canon.get("extras") + ", not " + want;
+      }
+      // As CommunicationMod nests it: response.game_state.selfsts.canon, written by toJson(Object).
+      java.util.LinkedHashMap<String, Object> mod = new java.util.LinkedHashMap<>();
+      mod.put("canon", canon);
+      java.util.HashMap<String, Object> state = new java.util.HashMap<>();
+      state.put("selfsts", mod);
+      java.util.HashMap<String, Object> response = new java.util.HashMap<>();
+      response.put("game_state", state);
+      Class<?> gson = Class.forName("com.autoplay.gson.Gson");
+      String wire = (String) gson.getMethod("toJson", Object.class).invoke(gson.getDeclaredConstructor().newInstance(), response);
+      com.google.gson.JsonElement sent = new com.google.gson.JsonParser().parse(wire).getAsJsonObject()
+          .getAsJsonObject("game_state").getAsJsonObject("selfsts").getAsJsonObject("canon").get("extras");
+      if (sent == null || !sent.isJsonPrimitive() || !sent.getAsJsonPrimitive().isString()) {
+        return "CommunicationMod's Gson wrote extras as " + sent + ", not as a JSON string";
+      }
+      com.google.gson.JsonObject back = new com.google.gson.JsonParser().parse(sent.getAsString()).getAsJsonObject();
+      if (!sent.getAsString().equals(want) || !back.has("potion") || !back.get("potion").isJsonNull()) {
+        return "the text CommunicationMod's Gson carried is " + sent.getAsString() + ", not " + want;
+      }
+      return null;
+    } catch (ClassNotFoundException e) {
+      return "CommunicationMod's jar holds no com.autoplay.gson.Gson (its Gson moved: find the class GameStateConverter builds): " + e;
+    } catch (Throwable t) {
+      return t.toString();
+    }
+  }
+
   public static void main(String[] a) throws Exception {
     if (a.length > 0 && a[0].equals("render")) {
       render(a);
@@ -139,7 +181,19 @@ public class HudCheck {
     System.out.println("hud overlay: " + (ok ? "the listener keeps the HUD's, the win-probability and the advisor's payloads and the latest canon request, drops 5 malformed; the deck panel's layout holds"
         : "FAILED: " + got + " / " + gotW + " / " + gotA + " / canon " + selfsts.bridge.HudOverlay.canonRequested() + " malformed " + HudOverlay.malformedCount()
             + (deck == null ? "" : " / the deck panel's layout: " + deck)));
-    System.exit(ok ? 0 : 1);
+    // The recovery's reply (selfsts.bridge.CanonReply.assemble): its side values must be a String in the map handed to
+    // CommunicationMod, as its state is, and CommunicationMod's own Gson must write that as a JSON string whose text
+    // keeps the null members. CommunicationMod writes its message with the Gson copied into its jar under
+    // com.autoplay.gson (its pom.xml's relocation; GameStateConverter.getCommunicationState), not the game's
+    // com.google.gson: a check against the game's proves nothing about the message (an object of ours annotated for
+    // the game's Gson passed such a check and came out as {"json": "..."} in the real game). This check runs that
+    // very Gson on a flat class path; the proof in the game itself is a real-game run with --recover-check whose
+    // recover_check.ndjson shows the side values' own keys (no path "json", no key missing on the mod's side).
+    String reply = replyCheck();
+    System.out.println("reply: " + (reply == null
+        ? "the side values are a string in the map handed to CommunicationMod, and its own Gson (com.autoplay.gson) writes them as a JSON string, null members kept"
+        : "FAILED: " + reply));
+    System.exit(ok && reply == null ? 0 : 1);
   }
 
   // ---- render: the W panel drawn through java.awt from WPanel's layout --------------------------------------------

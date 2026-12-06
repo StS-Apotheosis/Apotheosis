@@ -37,6 +37,17 @@
 #   (the shared writer below, on the game's state), selfsts.canon.Extras' side values, the field list's digest
 #   (-Dselfsts.canon.fields names the file) and the window's size. Reads only. AnchorCheck checks every game field the
 #   two shared classes read by reflection, and every effect class they match by name, against the game jar.
+#   Version 21 (2026-12-06): Dumpable allows every settled decision of the player's (the shop, the reward screens, the
+#   boss relics, the rest site, a chest, grids, hand selects, card choices, events, Neow), not only the map between
+#   rooms and a fight's plain turn; the wire is unchanged. check/dumpable_probe.py checks the oracle's probe of it.
+#   A dump that fails at one of the new kinds does not count toward CanonReply's three-errors latch.
+#   The side values (selfsts.canon.Extras) hold what a room's decision needs beside the state (the overlay's buttons,
+#   the shop's stock, the reward screen's items, the campfire's timer, shop_seen) and reach the agent with their null
+#   members: they go as the state goes, as the canonical writer's text in a string (CanonReply.assemble;
+#   check/HudCheck.java hands the reply to CommunicationMod's own Gson, the copy in its jar under com.autoplay.gson;
+#   the real proof is a real-game run with --recover-check whose records show the side values' own keys).
+#   check/extras_compare.py holds them
+#   against the engine's own at every decision of a lockstep campaign.
 # - The launcher (2026-12-02): `selfsts.launch.Launch` (src/selfsts/launch), in a jar of its own, SelfStsLaunch.jar
 #   (installed as ext-tools/lib/SelfStsLaunch.jar): it points ModTheSpire at the game's jar and the mods' folder where
 #   they are and calls its Loader, so the bridge links nothing (python/sts_bridge/launch.py jvm_command). Not a mod and

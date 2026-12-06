@@ -14,6 +14,13 @@ trace = []
 # 16): which rare mechanics, monster moves and getMove leaves a campaign reached. Observation
 # only, never read by engine logic; without it the `cov!` macros compile away.
 coverage = []
+# The RNG Fix mod's seeding (`rng::fix`), for play only (the project's rule, 2026-12-05: never on in
+# training, the training code bit for bit). Without it the mode compiles away:
+# `rng::fix::enabled()` is a constant `false` and nothing can turn it on. No build of the
+# development repository has it (what every training machine builds); the released engine package
+# alone does (the release's `engine/pyproject.toml`), for `./play --rng-fix`. With it the mode is
+# off until a call turns it on (`rng::fix::set`): the engine reads no environment.
+rng-fix = []
 
 [dependencies]
 # The jar-generated static tables (`cargo xtask gen-data`), re-exported as `sts_engine::generated`.

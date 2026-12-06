@@ -72,16 +72,27 @@ EXHAUST_MOD_VERSION = 12
 # stance seen only through energy, intents and damage.
 CHARS_MOD_VERSION = 18
 # The bridge mod's version that writes the game's state in the canonical format when asked (`sts_bridge.recover`'s
-# wire: the recovery after losing track, ``launch --recover-check`` and ``--recover-adopt-every``).
+# wire: the recovery after losing track, ``launch --recover-check`` and ``--recover-adopt-every``). Version 21 speaks the
+# same wire at more moments (`recover.WIDE_MOD_VERSION`, `recover.may_report`): an older mod recovers at fewer.
 CANON_MOD_VERSION = 20
 # Polls (``wait`` of the advisor's POLL_FRAMES) the agent gives the game's reply at a decision of its own: a state check
 # or adoption under autoplay (``--recover-check``, ``--recover-adopt-every``), the recovery after a divergence under
 # autoplay (``recover: always``). A reply that has not come by then is "no reply".
 PROBE_POLLS = 5
 RECOVER_POLLS = 30
+# With a bridge mod of `recover.WIDE_MOD_VERSION` on, the recovery's polls are ``state`` commands (`_play`'s ``poll``),
+# answered at once whatever the game is doing: polls more that a reply's wait goes on while the newest answer says the
+# game is not ready (`recover.ready`), so that such an answer is not left as the game's last message.
+SETTLE_POLLS = 20
 # The advisor panel's last line while the agent is lost and asks the game for its state (`advisor.Advisor.lost`): the
 # game answers at a moment it can report (a human may stand in an event or a shop for minutes).
 ASKING = "Waiting for the game to report its state, to follow it again"
+# Why the agent asks for the game's state at a screen where it says no loss (`_play`'s `advise`: `PEEK_SCREENS`), and the
+# two of those screens that can be a decision of the game's own, where alone it asks (the others, a deck, pile or
+# settings view, are a look and nothing else: the mod says nothing under them, and a request there would only be
+# sent again and again and answered once the view closes).
+PEEKED = "the game shows a state the agent cannot explain (at a screen the player may only be looking at)"
+PEEK_ASK = frozenset({"MAP", "CARD_REWARD"})
 
 
 class _Adopted(BaseException):
@@ -218,6 +229,11 @@ class Link:
         self.messages.command(round(time.monotonic() - self.t0, 3), command)
         sys.stdout.write(command + "\n")
         sys.stdout.flush()
+
+    def pace(self, seconds: float) -> None:
+        """Lets the game run ``seconds`` before the next ``state`` poll (the agent's own clock: a ``state`` is answered
+        in the frame it arrives, where a ``wait N`` is answered N frames later)."""
+        time.sleep(max(0.0, seconds))
 
     def _take(self, item: tuple[float, str]) -> dict | None:
         t, line = item
@@ -744,17 +760,29 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     game for its state (one request on the overlay's port, ``job["canon_port"]``), keeps polling as before, and takes
     the reply when it comes (`adopt_reply`): adopted, the game's message must equal the adopted replica (else it stays
     lost), and the loop starts again at the adopted decision (`_Adopted`): the env's auto chain there is sent as after
-    any step, the panel's lost lines go, the human's moves are followed again, autoplay plays on. A state outside the
-    reader's scope (a screen up, an event's dialog, a shop) is asked again once the game shows another; anything else
+    any step, the panel's lost lines go, the human's moves are followed again, autoplay plays on. **Where:** a mod of
+    version 20 writes the state at a fight's plain turn and at the map between rooms, so a loss elsewhere waits for
+    one of the two (said once in the log); a mod of version 21 (`recover.WIDE_MOD_VERSION`) at every settled decision,
+    so the loss is recovered where the game stands (the shop screen and the merchant's room, the reward screen and a
+    card reward, a rest site, a chest, the boss relics, a card grid outside a fight: what the engine's reader takes),
+    asked about at once and polled by ``state`` commands, which CommunicationMod always answers (`poll`). A state
+    outside the reader's scope (a screen up in a fight, an event's dialog) is asked again once the game shows another; anything else
     (a hash or digest that does not match, ``malformed``, the mod's error, an adoption that does not explain the
-    game) is recorded and asked again, at most `recover.MAX_FAILURES` times in a row. ``recover.ndjson`` holds every
+    game) is recorded and asked again, at most `recover.MAX_FAILURES` times in a row (at a kind a mod of version 21
+    alone answers at it is not counted, and is asked again only once the game shows another state: a reply that fails
+    the same way at every poll of one unchanged shop must not switch the recovery off for the fights that follow). An
+    answer that holds no state is believed only when a second one says the same (the frame between two acts), and
+    the env's first step of its own after an adoption under the human's hand is sent only after one more look at
+    the game (`before_auto`'s ``fresh``). ``recover.ndjson`` holds every
     request and outcome; the result the adoptions (``adopted``, ``adoptions``: `Shadow.adoptions`) and the outcomes'
     counts (``recover``). Every index of a record stays the run's own across an adoption (`shadow.decision_index`,
     `shadow.input_index`). **For verifying the mod's state writer** (under autoplay, at every Nth decision, the
     shadow and the game in step: `probe`): ``job["recover_check"]`` compares the mod's state with the replica's
     and its side values (``extras``) with the replica's (``recover_check.ndjson``; the result's ``canon_checks``,
     ``canon_diffs``, ``canon_extras_diffs``, ``canon_no_reply``) and changes no play;
-    ``job["recover_adopt_every"]`` adopts it."""
+    ``job["recover_adopt_every"]`` adopts it. Both act at every decision kind the mod answers at
+    (`recover.may_report`: with version 21 the shops, reward screens, rest sites, chests, boss relics, grids, hand
+    selects, card choices and events too; a state the reader refuses is recorded ``unsupported`` and play goes on)."""
     from .advisor import (ADVISOR_MOD_VERSION, DECK_MOD_VERSION, HAND_WAITS, LOG_MOD_VERSION, LOST_POLLS, POLL_FRAMES, THOUGHT,
                           WIN_MOD_VERSION, WINIF_MOD_VERSION, autoplay,
                           extra_diffs, hinted, hinted_pair, idle, moves, pct, same_state, two_steps)
@@ -827,6 +855,9 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     recovery = job.get("recover") or "off"
     check_every = int(job.get("recover_check") or 0)
     adopt_every = int(job.get("recover_adopt_every") or 0)
+    # How many polls a check or a scheduled adoption gives the reply (``launch --recover-check-polls``: a real-game run
+    # that waits longer tells "the mod answers a little later" from "a blocker that never clears").
+    probe_polls = max(1, int(job.get("recover_check_polls") or PROBE_POLLS))
     rq = None
     fields_digest = None
     if recovery != "off" or check_every or adopt_every:
@@ -853,8 +884,26 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                 rq = recover.Requests(ask, link, out, link.log)
                 link.log(f"recover: {recovery}" + (f", the game's state checked every {check_every} decisions" if check_every else "")
                          + (f", adopted every {adopt_every} decisions" if adopt_every else ""))
+                if mod.get("version", 1) < recover.WIDE_MOD_VERSION:
+                    # (Said once: an older mod simply recovers at fewer moments.)
+                    link.log(f"recover: the bridge mod is version {mod.get('version', 1)}: it writes the game's state only at a "
+                             "fight's turn and at the map between rooms, so a recovery waits for one of the two (version "
+                             f"{recover.WIDE_MOD_VERSION} answers at every settled decision, a shop or a reward screen too: "
+                             "rebuild it with java/bridge-mod/build.sh)")
     if rq is None:
         recovery, check_every, adopt_every = "off", 0, 0
+    # A mod that answers at every settled decision (`recover.may_report`): the recovery's polls are ``state`` commands
+    # (`poll`), and a loss under the human's hand is asked about at once.
+    wide = rq is not None and mod.get("version", 1) >= recover.WIDE_MOD_VERSION
+
+    # The game's static screens the shadow has had as its screen in this run (`recover.STATIC_SCREENS`): until it opens
+    # one, the game's fields of that screen are what its session left (`recover.check_diffs`' ``unopened``). An adoption
+    # loads the game's own, so nothing is a leftover after one.
+    opened: set[str] = set()
+
+    def saw_screens(ui: dict) -> None:
+        opened.update(recover.STATIC_SCREENS[k] for k in (ui.get("screen"), ui.get("previous_screen"))
+                      if k in recover.STATIC_SCREENS)
 
     reports = [0]  # the divergence records written so far (`report`)
 
@@ -1051,8 +1100,18 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                     sh.replica.kind == "TERMINAL" and "wait" not in msg.get("available_commands", []):
                 return diffs, waits
             # WAIT_FRAMES at 60 fps; as many seconds at another frame cap.
-            link.send(f"wait {POLL_FRAMES if hand else max(2, round(WAIT_FRAMES * job.get('fps', 60) / 60))}")
-            nxt = link.recv()
+            frames = POLL_FRAMES if hand else max(2, round(WAIT_FRAMES * job.get('fps', 60) / 60))
+            now = msg.get("game_state") or {}
+            if wide and (now.get("screen_type") == "GAME_OVER"
+                         or now.get("room_phase") == "COMBAT" and now.get("screen_type") not in (None, "NONE")):
+                # Behind a fight's screen, or at the death screen, the end turn may be queued (Nilry's Codex's choice;
+                # a death by Burn, Decay or Regret at the turn's end): CommunicationMod never answers a `wait` there
+                # (`sts_bridge.recover`'s module docs), and under autoplay nobody's click would end the wait. The game
+                # stands still behind such a screen, so a `state` answer after the same frames says the same (`poll`).
+                nxt = poll(frames)
+            else:
+                link.send(f"wait {frames}")
+                nxt = link.recv()
             if nxt is None:
                 return diffs, waits
             if hand:
@@ -1085,6 +1144,53 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
         take = getattr(link, "drain", None)
         return take(None) if take is not None else None
 
+    def poll(frames: int) -> dict | None:
+        """One poll of the game on the recovery's paths (`await_reply`, `lost_run`, the pause loop while the agent is lost),
+        ``frames`` after the last: the newest message read (`Link.drain`), or None once the game closed stdin.
+
+        With a mod that answers at every settled decision (``wide``) the poll is a ``state`` command after ``frames`` of the
+        agent's own clock (`Link.pace`): CommunicationMod answers a ``state`` in the frame it arrives
+        (CommandExecutor.java:69-71, 192-194), where a ``wait`` is not always answered (`sts_bridge.recover`'s module docs:
+        with the end turn queued never, yet the mod can write the state there, and only an answer can carry its reply).
+        Such an answer is built whatever the game is doing, so it is not by itself the game's settled state: an adoption
+        takes only the mod's own reply, which the mod attaches at a moment it calls settled, and compares the message
+        that carried it (built in that frame); a message is otherwise taken as the game standing somewhere only when the
+        replica, or one move from it, explains all of it and the mod calls it idle (the pause loop's rules, unchanged);
+        `await_reply` polls on while the newest answer says the game is not ready (`recover.ready`). An answer that holds
+        no state is asked for once more before it is believed (below). With an older mod: the
+        ``wait`` of before (its replies come only where a ``wait`` is answered; `recover.may_report` keeps the autoplay
+        paths from polling anywhere else)."""
+        if not wide:
+            link.send(f"wait {frames}")
+            nxt = link.recv()
+            return nxt if nxt is None else getattr(link, "drain", lambda m: m)(nxt)
+        pace = getattr(link, "pace", time.sleep)
+        take = getattr(link, "drain", lambda m: m)
+        fps = max(1, job.get("fps", 60))
+        pace(frames / fps)
+        for again in (False, True):
+            # What the game reported by itself meanwhile is read first (a reply it carried is kept: `Link.canons`), so
+            # that the message read after the command is its answer, not an older one that would leave every later
+            # answer one poll behind.
+            drained()
+            link.send("state")
+            nxt = link.recv()
+            nxt = nxt if nxt is None else take(nxt)
+            if nxt is None or "game_state" in nxt or "error" in nxt or again:
+                return nxt
+            # An answer without a state: the run was left, or this is the one frame in which a beaten act's fade has
+            # ended and the next act is not built yet (J:core/CardCrawlGame.java:716-718 sets the dungeon to null, the
+            # next update builds the new one, :692-708). Asked once more a few frames on, and believed then (a run
+            # reported as left closes the game's window on the human).
+            pace(POLL_FRAMES / fps)
+        return nxt
+
+    def lost_frames() -> int:
+        """The frames between two polls while the agent is lost: the pause loop's own pace while a request waits for its
+        reply and the polls cost nothing to answer (``wide``: the reply rides the first answer built where the game
+        stands still, so the human sees the network's pick again within a poll or two), else half a second."""
+        return POLL_FRAMES if wide and recovery != "off" and rq.pending is not None else 30
+
     def lost_run(why: str, **extra) -> dict:
         """The agent can no longer follow a run the human holds: said on the panel and in the log, the evidence
         written as a divergence's (``divergence.json``, class ``advisor``), and the report returned only once the game
@@ -1096,12 +1202,12 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                  + ("The agent asks the game for its state (the recovery); play on" if asking else
                     "The network follows no further; play on, the run is reported when it ends"))
         adv.lost(why, ASKING if asking else None)
+        if wide:
+            recover_poll(msg, why)  # (asked at once: the reply rides the first poll's answer where the game stands still)
         while True:
-            link.send("wait 30")
-            nxt = link.recv()
+            nxt = poll(lost_frames())
             if nxt is None:
                 return rep
-            nxt = getattr(link, "drain", lambda m: m)(nxt)
             if "error" in nxt or not nxt.get("in_game", True) or "game_state" not in nxt \
                     or nxt["game_state"].get("screen_type") == "GAME_OVER":
                 return rep
@@ -1127,7 +1233,8 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
         row, `recover.Requests.repeats`), ``mismatch`` (adopted, but the game's message, or the replica's dump, differs
         from the adopted state: the shadow has changed and the agent is still lost), ``unsupported`` or ``failed``
         (nothing changed; also a repeat that would be the `recover.MAX_FAILURES`-th failure: no adoption, the asking
-        stops). An adoption starts the trackers that knew the old shadow's game afresh (its hazards, its exhaust pile's
+        stops). With a mod of version 21, at a kind it alone answers at, a ``failed``, a ``mismatch`` and a repeat are
+        recorded but not counted, and the next request waits for another state of the game (``new_kind`` below). An adoption starts the trackers that knew the old shadow's game afresh (its hazards, its exhaust pile's
         order, its souls and piles, Match and Keep's board: the adopted state is the game's own) and notes where the
         adopted replica's own side values differ from the reply's (``extras_diffs``: a note, not a failure). Returned
         with the outcome: where the adopted replica leaves ``newest`` (the newest message read) different (the game moved
@@ -1139,8 +1246,12 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
         # (The env's episode over by a rule of its own, a cap or the stall rule, while a human plays on: an adoption makes
         # it live again, and the record says so.)
         ended = {"env_ended": True} if sh.done and sh.replica.kind != "TERMINAL" else {}
+        # A reply at one of the kinds a mod of version 21 alone answers at (a shop, a reward screen, ...): a failure
+        # there is not counted toward the stop, and is asked again only once the game shows another state
+        # (`recover.Requests.outcome`'s ``uncounted``). At version 20's two moments the rule of before.
+        new_kind = wide and not recover.narrow(carrier)
         repeat = rq.repeats(canon)
-        if repeat and rq.failures + 1 >= recover.MAX_FAILURES:
+        if repeat and not new_kind and rq.failures + 1 >= recover.MAX_FAILURES:
             why = "the game stands at the state the last adoption took: adopting it again would not help"
             rq.outcome("failed", carrier, why=why, stay=stay, repeat=True, **recover.timings(canon))
             link.log(f"recover: request {p['seq']} at decision {p['decision']}: {why}")
@@ -1149,11 +1260,14 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
         got = recover.take(sh, canon, fields_digest, p["seq"], unsent=unsent)
         times = recover.timings(canon)
         if got.outcome in ("unsupported", "failed"):
-            rq.outcome(got.outcome, carrier, why=got.why, stay=stay, **({"width": got.width} if got.width else {}), **ended,
-                       **times)
-            link.log(f"recover: request {p['seq']} at decision {p['decision']}: {got.outcome}: {got.why}")
+            rq.outcome(got.outcome, carrier, uncounted=new_kind, why=got.why, stay=stay,
+                       **({"width": got.width} if got.width else {}), **ended, **times)
+            link.log(f"recover: request {p['seq']} at decision {p['decision']}: {got.outcome}: {got.why}"
+                     + (" (not counted: asked again once the game shows another state)"
+                        if new_kind and got.outcome == "failed" else ""))
             return got.outcome, []
         rq.last_hash = canon.get("hash")
+        opened.update(recover.STATIC_SCREENS.values())  # (the static screens' fields are the game's own from here)
         unsent_own = False
         sh.adoptions[-1]["why"] = p["why"]  # (lost, autoplay or adopt_every: the summary tells them apart)
         if unsent and taker is not None and taker.last(sh) is not None:
@@ -1168,7 +1282,8 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
             note, tolerated = [{"path": "", "a": f"{type(e).__name__}: {e}"}], []
         floor = sh.replica_state()["run"]["floor"]
         moved = explained(newest) if event == "adopted" and newest is not None and newest is not carrier else []
-        rq.outcome(event, carrier, repeat=repeat, failure=bool(moved) and not held, approximate=got.approximate, width=got.width, stay=stay,
+        rq.outcome(event, carrier, repeat=repeat, failure=bool(moved) and not held, uncounted=new_kind,
+                   approximate=got.approximate, width=got.width, stay=stay,
                    at=decision_index(sh), inputs=input_index(sh), kind=sh.replica.kind, floor=floor,
                    **({"diffs": diffs[:8]} if diffs else {}), **ended,
                    **({"extras_diffs": [{"path": d["path"], "mod": d.get("a"), "shadow": d.get("b")} for d in note[:20]]}
@@ -1201,9 +1316,11 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
             raise _Adopted(m, "the game moved on after it wrote its state", held)
         raise _Adopted(m, None, held)
 
-    def recover_poll(m: dict, why: str) -> None:
+    def recover_poll(m: dict, why: str, said: bool = True) -> None:
         """The recovery's step at each poll while the agent is lost in a run the human holds (``why``; ``m``: the poll's
-        message, the newest read): the reply to the pending request, once it came, taken (`adopt_reply`); while it has
+        message, the newest read; ``said`` false: the loss was not said on the panel, a state unexplained at a screen the
+        player may only be looking at, so nothing is said when the asking stops either): the reply to the pending
+        request, once it came, taken (`adopt_reply`); while it has
         not, the same request sent again every `recover.RESEND_POLLS` polls (waiting is never a failure: the mod stays
         silent while no moment is dumpable); else a request when one is wanted (none pending; after an ``unsupported``
         reply only once the game shows another state; none after `recover.MAX_FAILURES` failures in a row). Raises
@@ -1220,33 +1337,72 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                 rq.ask("lost", decision_index(sh), m, lost=why)
             return
         canon, carrier = got
+        if not said and not (sh.done and sh.replica.kind != "TERMINAL") and not explained(carrier):
+            # No loss was said, and the game wrote its state where the shadow stands (the look was over when the reply
+            # was built; a newer message read with it is the pause loop's to explain by a move): nothing to adopt.
+            rq.back_in_step()
+            return
         outcome, moved = adopt_reply(canon, carrier, m, held=True)
         if outcome == "mismatch":
             raise _Adopted(m, "the state adopted does not explain the game's message", held=True)
         if outcome in ("adopted", "repeat"):
             resume(m, moved, held=True)
-        if rq.stopped and adv is not None:
+        if rq.stopped and adv is not None and said:
             adv.lost(why)  # (the asking stopped: the panel's last line says the network plays no more)
 
+    waited = [0]  # the polls the last `await_reply` sent
+
     def await_reply(polls: int):
-        """The pending request's reply and its message, polling the game (``wait`` of POLL_FRAMES, the newest message
+        """The pending request's reply and its message, polling the game (`poll` at POLL_FRAMES, the newest message
         taken as the game's last, the request sent again every `recover.RESEND_POLLS`) at most ``polls`` times; None when
-        it did not come or the game left the run."""
+        it did not come or the game left the run, and at once, without a poll, where the game's message shows a screen
+        the mod writes no state at (`recover.may_report`, by the mod's version). Where the polls are ``state`` commands
+        (`poll`) and the newest answer says the game is not ready (`recover.ready`: CommunicationMod will report the
+        state it settles into by itself), up to `SETTLE_POLLS` more polls wait for a ready one, so that an answer built
+        mid-change is not left as the game's last message (a key pressed during the polls: the human's first click);
+        when none comes that is said (the log, a ``not_ready`` record) and the last ready message stays the game's."""
         nonlocal msg
+        settled = msg  # the last message that said the game was ready (the one in hand is the agent's own decision's)
+        waited[0] = 0  # the polls this wait sent (`probe`'s records)
+
+        def polled() -> bool:
+            """One more poll; whether its answer was a state of the run (then ``msg``)."""
+            nonlocal msg, settled
+            waited[0] += 1
+            nxt = poll(POLL_FRAMES)
+            if nxt is None or "error" in nxt or "game_state" not in nxt:
+                return False
+            msg = nxt
+            if recover.ready(nxt):
+                settled = nxt
+            return True
+
         for _ in range(polls):
             got = rq.reply()
             if got is not None:
                 return got
+            if not recover.may_report(msg):
+                # (Nobody moves the game here: at a screen the mod writes no state at, no reply can come; and an older
+                # mod's poll is a `wait`, which is not always answered there: `recover.may_report`.)
+                break
             rq.tick()
-            link.send(f"wait {POLL_FRAMES}")
-            nxt = link.recv()
-            if nxt is None:
-                return None
-            nxt = getattr(link, "drain", lambda n: n)(nxt)
-            if "error" in nxt or "game_state" not in nxt:
+            if not polled():
                 return rq.reply()
-            msg = nxt
-        return rq.reply()
+        got = rq.reply()
+        if got is None and wide:
+            for _ in range(SETTLE_POLLS):
+                if recover.ready(msg) or not polled():
+                    break
+            got = rq.reply()
+            if got is None and not recover.ready(msg):
+                # Still not ready: said, and the agent plays on from the last message that was (while the newest says the
+                # agent plays; one that says the human took the run is the pause loop's, which waits for an idle state).
+                rq.record(event="not_ready", decision=decision_index(sh), polls=SETTLE_POLLS, sig=recover.sig(msg))
+                link.log(f"recover: the game still says it is not ready after {SETTLE_POLLS} more polls at decision "
+                         f"{decision_index(sh)}: no reply; the agent goes on from the last message that said it was ready")
+                if autoplay(msg):
+                    msg = settled
+        return got
 
     def recover_autoplay(why: str, **extra) -> dict:
         """A divergence under autoplay with ``recover`` ``always``: the report (``divergence.json``, later ones numbered,
@@ -1262,7 +1418,10 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
             # a cap's loss included, whatever the recovery's option: the user's rule.)
             return give_up(why, rep)
         link.log(f"recover: {why} at decision {decision_index(sh)} under autoplay: asking the game for its state")
-        while not rq.stopped:
+        # (With a mod of version 21 a failure at one of its own kinds is not counted, so the stop would never come here:
+        # no request while the game shows the state such a failure, or an ``unsupported`` reply, was about. Nobody plays
+        # under autoplay: it will not show another.)
+        while not rq.stopped and (not wide or rq.wants(msg)):
             rq.ask("autoplay", decision_index(sh), msg, lost=why)
             got = await_reply(RECOVER_POLLS)
             if got is None:
@@ -1283,24 +1442,30 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
 
     def probe(d: int, check: bool, adopt: bool) -> dict | None:
         """``--recover-check`` (``check``) and ``--recover-adopt-every`` (``adopt``) at decision ``d`` under autoplay, the
-        shadow and the game in step: one request, its reply given `PROBE_POLLS` polls ("no reply" after them, not an
-        error). The check compares the mod's state and side values with the replica's own (`recover.check_diffs`:
+        shadow and the game in step: one request, its reply given ``probe_polls`` polls (`PROBE_POLLS`, or the job's
+        ``recover_check_polls``; "no reply" after them, not an error). Each line of ``recover_check.ndjson`` says where
+        the check stood (the shadow's decision ``kind``, the message's ``screen``, ``room`` and ``floor``), a line
+        without a reply too (which kinds the mod did not answer at in time), and how many ``polls`` it took. The check
+        compares the mod's state and side values with the replica's own (`recover.check_diffs`:
         ``draw_x`` rescaled and one float32 step tolerated, orphans apart, an absent key as null, the colorless pool's
         null) and writes a line of ``recover_check.ndjson``; the adoption takes the state (`adopt_reply`; `_Adopted`
         once taken). A report (a divergence) when an adopted state does not explain the game; else None."""
         seq = rq.ask("adopt_every" if adopt else "check", d, msg)
-        got = await_reply(PROBE_POLLS)
+        got = await_reply(probe_polls)
         if got is None:
             rq.drop("no_reply" if not check else "check_no_reply")
             if check:
-                rq.check_record(decision=d, seq=seq, replied=False)
+                at = msg.get("game_state") or {}  # (the newest message: where the game stood without an answer)
+                rq.check_record(decision=d, seq=seq, replied=False, kind=sh.replica.kind, screen=at.get("screen_type"),
+                                room=at.get("room_type"), floor=at.get("floor"), polls=waited[0])
             return None
         canon, carrier = got
         if check:
-            found = recover.check_diffs(canon, sh.replica.state_json(), sh.replica.extras_json(), fields_digest)
+            found = recover.check_diffs(canon, sh.replica.state_json(), sh.replica.extras_json(), fields_digest,
+                                        unopened=set(recover.STATIC_SCREENS.values()) - opened)
             if isinstance(found, str):
                 rq.counts["check_failed"] += 1
-                rq.check_record(decision=d, seq=seq, replied=True, failed=found)
+                rq.check_record(decision=d, seq=seq, replied=True, kind=sh.replica.kind, polls=waited[0], failed=found)
                 link.log(f"recover check at decision {d}: {found}")
             else:
                 rq.counts["check_compared"] += 1
@@ -1309,7 +1474,17 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                 rq.counts["check_draw_x_ulps"] += found["draw_x_ulps"]
                 rq.counts["check_previous_action"] += found["previous_action"]
                 rq.counts["check_dead_damage"] += found["dead_damage"]
-                rq.check_record(decision=d, seq=seq, replied=True, kind=sh.replica.kind, **found, **recover.timings(canon))
+                rq.counts["check_exhaust_order"] += found["exhaust_order"]
+                rq.counts["check_stale_values"] += found["stale_values"]
+                rq.counts["check_ritual_timer"] += found["ritual_timer"]
+                rq.counts["check_campfire_timer"] += found["campfire_timer"]
+                rq.counts["check_static_leftover"] += found["static_leftover"]
+                for name in recover.REAL_TIME:  # (what is real time at the mod's kinds: `recover.check_diffs`)
+                    rq.counts[f"check_{name}"] += found[name]
+                at = carrier.get("game_state") or {}  # (where the game stood: the kinds a run's checks covered)
+                rq.check_record(decision=d, seq=seq, replied=True, kind=sh.replica.kind, screen=at.get("screen_type"),
+                                room=at.get("room_type"), floor=at.get("floor"), polls=waited[0], **found,
+                                **recover.timings(canon))
                 for what, n, first in (("state", found["n_diffs"], found["diffs"]),
                                        ("side values", found["n_extras_diffs"], found["extras_diffs"])):
                     if n:
@@ -1328,12 +1503,14 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
             return fail(why, diffs=explained(carrier))
         return None
 
-    def before_auto(x: str):
+    def before_auto(x: str, fresh: dict | None = None):
         """In a run the human holds, before the bridge sends the env's own next step ``x`` (the gold's claim, a forced
         END TURN): what the newest message already here says. None: the game stands where the step is for (or nothing
         newer came), so the bridge sends it; a message: the human made that very step first (it is theirs, nothing is
-        sent); a string: something else was clicked first (why the agent cannot go on: the env has taken ``x``)."""
-        m, polls = drained(), 0
+        sent); a string: something else was clicked first (why the agent cannot go on: the env has taken ``x``).
+        ``fresh``: a message asked for just now, in place of what happens to be here (the first of the env's steps
+        after an adoption under the human's hand: `_play`'s loop)."""
+        m, polls = (fresh if fresh is not None else drained()), 0
         shown = (msg.get("game_state") or {}).get("screen_name")
         while m is not None and "game_state" in m and "error" not in m:
             if not differs_safely(sh.replica, m):
@@ -1403,11 +1580,16 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
             adv.mode(False)
         strange, lost, first, searched = (LOST_POLLS, relost, msg, None) if relost is not None else (0, None, None, None)
         while True:
-            link.send(f"wait {POLL_FRAMES if lost is None else 30}")
-            nxt = link.recv()
+            if lost is None:
+                # (In step: a ``wait``, whose answer CommunicationMod builds once the game stands still by its own tests:
+                # the rules below take an idle message no move explains for a loss.)
+                link.send(f"wait {POLL_FRAMES}")
+                nxt = link.recv()
+                nxt = nxt if nxt is None else getattr(link, "drain", lambda m: m)(nxt)
+            else:
+                nxt = poll(lost_frames())  # (lost: the recovery's poll, which a mod of version 21 always answers)
             if nxt is None:
                 return report("the game closed stdin")
-            nxt = getattr(link, "drain", lambda m: m)(nxt)
             if "error" in nxt or not nxt.get("in_game", True) or "game_state" not in nxt:
                 # `wait` refused or the run left (the main menu): nothing more to follow.
                 return report("the game left the run while you played" + (f" (the agent had lost track: {lost})" if lost else ""),
@@ -1415,6 +1597,8 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
             if not unexplained(sh.replica, nxt):  # the game stands at this decision
                 strange = 0
                 msg = nxt
+                if wide and rq.pending is not None and lost is None:
+                    rq.back_in_step()  # (a request sent at a screen the player was only looking at: dropped)
                 if lost is not None or gs is None:
                     if lost is not None:
                         link.log(f"advisor: back in step with the game at decision {decision_index(sh)}")
@@ -1508,6 +1692,16 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                 # (Only for a message no move explains: the recovery; raises `_Adopted` once the shadow took the game's
                 # state.)
                 recover_poll(nxt, lost)
+            elif wide and recovery != "off" and strange >= LOST_POLLS \
+                    and nxt["game_state"].get("screen_name") in PEEK_ASK and (rq.pending is not None or recover.may_report(nxt)):
+                # A state no move explains, for as long as a loss takes, at a screen the player may only be looking at
+                # (`PEEK_SCREENS`: no loss is said there). At the two of them that can be the game's own decision
+                # (`PEEK_ASK`: a card reward whose cards are not the shadow's, the map between rooms) the mod is asked
+                # all the same, and says which it is: over a waiting screen it stays silent (the request is dropped
+                # when the game is explained again, and a reply built where the shadow stands is dropped too:
+                # `recover_poll`); at a decision of its own it answers, and the shadow resumes there with the
+                # network's pick. At a deck, pile or settings view nothing is asked.
+                recover_poll(nxt, PEEKED, said=False)
             strange += 1
             if strange == 1:
                 first = nxt  # the first state no input explained: the repro's evidence
@@ -1531,6 +1725,8 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                     "stay": unexplained(sh.replica, first)[:8], "tried": tried, "actions": sh.actions,
                     "unmasked": {str(k): v for k, v in sh.unmasked.items()}, "game_message": first, "latest_message": nxt,
                     "engine_state": eng}, indent=1) + "\n")
+                if wide:
+                    recover_poll(nxt, lost)  # (asked at once: the reply rides the next poll's answer)
 
     try:
         diffs, waits = settled_diffs()
@@ -1539,6 +1735,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     if diffs:
         return report("divergence at the run's start", diffs=diffs, waits=waits)
     tr = Translator()
+    saw_screens(sh.replica_state()["ui"])
     pending = sh.take_inputs()
     took = None  # the free kill the bridge took at the last decision (its first input's step says so)
     searched = None  # the search at the last decision (its first input's step says so)
@@ -1550,6 +1747,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     in_hand = False
     tracked = -1  # the decision the W display was last told of
     relost = None  # why the agent is still lost after an adoption that did not explain the game (`_Adopted`)
+    confirm_auto = False  # the next step of the env's own is the first after an adoption under the human's hand
     probed = -1  # the decision of the last request under autoplay (`probe`: once a decision)
     while True:
         try:
@@ -1570,7 +1768,19 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                 if x not in sh.replica.legal:
                     return fail(f"the env's input {x!r} is not legal on the replica", input=x)
                 if in_hand and not by_human:
-                    first = before_auto(x)
+                    fresh = None
+                    if confirm_auto:
+                        # The env's first step of its own after an adoption under the human's hand. In step such a step
+                        # goes out as its screen opens; here the human has stood at that screen for seconds, clicking,
+                        # and the adopted state is as old as the load took: one `state` round trip (answered in its
+                        # frame) says what the game shows now, and the step is sent only against a message the adopted
+                        # shadow explains (`before_auto`: their own click of that very step is theirs, any other is a
+                        # loss as at any time, and nothing is sent).
+                        confirm_auto = False
+                        fresh = poll(0)
+                        if fresh is None:
+                            return report("the game closed stdin", input=x)
+                    first = before_auto(x, fresh)
                     if isinstance(first, str):
                         return lost_run(first, input=x)
                     if first is not None:  # the human made the env's own next step themselves
@@ -1661,6 +1871,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                         link.log(f"hazard {h} at input {hazard_at['input']}: the fight ended in the "
                                  "monsters' turn with a half-dead Darkling's turn queued")
                 ended = sh.replica_state()
+                saw_screens(ended["ui"])
                 if tail is not None and not basically_dead(ended):
                     tail = None  # the fight goes on: nothing was cut
                 if replay is not None:
@@ -1860,6 +2071,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
             # `lost_run`, never a result that closes the game. A key pressed while the agent was lost hands the run to
             # the network, which plays on at the next decision after a clean adoption (`advise` reads the key).
             in_hand = e.held or (adv is not None and not autoplay(msg))
+            confirm_auto = wide and in_hand and bool(pending)
             action_start = None  # (no env action stood at the adopted decision: nothing for `discovery_replay`)
             tracked = -1
             if adv is not None:
@@ -3070,22 +3282,24 @@ def main() -> int:
     job_path = Path(sys.argv[1])
     job = json.loads(job_path.read_text())
     out = Path(job["out"])
-    rng_fix = None
-    if job.get("rng_fix"):
-        # The game runs the RNG Fix mod: the shadow seeds its streams as the mod does. (An engine built without it has
-        # no such function, and the run stops here rather than at the first comparison. Before `Link` starts its
-        # thread on stdin: the engine's library is loaded here, and a Windows build of it with the GNU toolchain does
-        # not load while another thread waits in a read of a pipe.)
-        import os
+    # The RNG Fix mod (sts_bridge.rngfix: play only). The job is this run's whole word: with ``rng_fix`` the game runs
+    # the mod and the shadow seeds its streams as the mod does, this process's engine and its workers' (they inherit
+    # the variable); without it the variable is removed. (An engine built without the mode stops the run here rather
+    # than at the first comparison. Before `Link` starts its thread on stdin: the engine's library is loaded here, and
+    # a Windows build of it with the GNU toolchain does not load while another thread waits in a read of a pipe.)
+    import os
 
-        import sts_env._native as native
+    from . import rngfix
 
-        os.environ["SELF_STS_RNG_FIX"] = "1"  # the search's worker processes
-        native.set_rng_fix(True)
-        rng_fix = native.rng_fix()
+    rngfix.ask(os.environ, bool(job.get("rng_fix")))
+    try:
+        rng_fix = rngfix.apply()
+    except SystemExit as e:  # (this environment's engine has no such mode: the run's result says so)
+        (out / "result.json").write_text(json.dumps({"ok": False, "why": f"--rng-fix: {e}"}, indent=2) + "\n")
+        raise
     link = Link(out)
     link.log(f"agent up: {job}")
-    if rng_fix is not None:
+    if job.get("rng_fix"):
         link.log(f"the RNG Fix mod's seeding: {rng_fix}")
     sys.stdout.write("ready\n")
     sys.stdout.flush()

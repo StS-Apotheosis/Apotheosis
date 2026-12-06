@@ -449,6 +449,8 @@ public final class Canon {
       return out;
     }
 
+    // Called a second time by Extras.sideCards, after build(), over the table the side lists continued: each
+    // call builds new records for every card of the table and leaves pendingUuids empty, and must go on doing so.
     List<Object> cardRecords() {
       List<Object> out = Json.arr();
       Map<UUID, Integer> uuids = new HashMap<>();

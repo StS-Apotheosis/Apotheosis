@@ -12,10 +12,15 @@
 //! the state over it; the uncompared values come in beside the state ([`extras`]); the env's
 //! trackers start afresh.
 //!
-//! **Prototype scope:** a state between rooms (the map up, its room complete) or at a turn's
-//! plain decision in a fight (no screen up, no action queued, no effect pending). Anything else
-//! is refused as [`LoadError::unsupported`], never guessed ([`in_scope`], and the refusals of
-//! each block).
+//! **Scope:** a state between rooms (the map up, its room complete), at a turn's plain decision
+//! in a fight (no screen up, no action queued, no effect pending), or at a room's own decision
+//! outside a fight ([`in_scope`] lists them: the merchant's room and the shop screen, the
+//! reward screens, a rest site, a chest, a done room's Proceed, the card grids; of an event's
+//! room only the reward screen of an event that is over). Outside a
+//! fight a decision reads state the canonical state holds only while its screen is the current
+//! one, or not at all (the Proceed and cancel buttons, the stock behind a closed shop screen):
+//! those come as side values too. Anything else is refused as [`LoadError::unsupported`], never
+//! guessed ([`in_scope`], and the refusals of each block).
 
 use crate::actions::game_action_manager::{ActionManager, AmPhase};
 use crate::canonical::dump::FORMAT;
@@ -29,7 +34,7 @@ use crate::dungeons::abstract_dungeon::{CardPool, card_pool};
 use crate::events::{self, DialogOption, EventState, WaitTimer};
 use crate::game::{FinalAct, Game};
 use crate::generated::enums::{
-    CardTarget, CurrentScreen, DamageType, EnemyType, Intent, PowerType, RoomPhase,
+    CardTarget, CurrentScreen, DamageType, EnemyType, Intent, PowerType, RelicTier, RoomPhase,
 };
 use crate::generated::ids::{
     CardId, EncounterId, EventId, MonsterId, OrbId, PotionId, PowerId, RelicId, StanceId,
@@ -40,15 +45,19 @@ use crate::potions;
 use crate::powers::{self, Power, PowerRef};
 use crate::relics::{self, Relic};
 use crate::rewards::chests::{Chest, ChestKind, RelicReward};
-use crate::rewards::reward_item::{RewardItem, RewardType};
+use crate::rewards::reward_item::{HiddenDraw, RelicDraw, RewardItem, RewardType};
 use crate::rng::{Stream, StsRandom};
 use crate::rooms::campfire_ui::CampfireUi;
 use crate::rooms::shop_room::Shop;
 use crate::rooms::{Room, RoomClass};
+use crate::settle::DecisionKind;
+use crate::shop::shop_screen::{ShopCard, ShopScreen};
+use crate::shop::store_potion::StorePotion;
+use crate::shop::store_relic::StoreRelic;
 use crate::trace::TraceOpts;
 use crate::ui::Ui;
 use crate::ui::campfire::{CampfireOption, CampfireOptionKind};
-use crate::vfx::EffectLists;
+use crate::vfx::{Effect, EffectLists};
 
 /// Why a state was not loaded: where in it (`path`, a dotted JSON path) and what. `unsupported`
 /// marks a well-formed state this reader does not cover yet (a fight in progress, an action in
@@ -424,8 +433,68 @@ pub fn reads_pulse(id: RelicId) -> bool {
 /// - `screens`: the logic fields of the static screen objects outside their screen, where the
 ///   state has no block for them (canonical_state.md §6 "The screen blocks": the values are the
 ///   last use's, and the next `open` does not reset all of them): `grid`, `hand_select`,
-///   `card_reward`, `combat_reward` and `boss_relic`, each with its block's keys except the
-///   card and item lists.
+///   `card_reward`, `combat_reward` and `boss_relic`, each with its block's scalar keys. And
+///   the lists a room's decision reads while their screen is not the current one:
+///   - `screens.shop`: in a shop room, `AbstractDungeon.shopScreen`'s record with the keys of
+///     the state's `ui.shop` (the merchant's stock and prices, `purge_available`,
+///     `actual_purge_cost`), whatever the current screen. Read while the screen is not SHOP;
+///   - `screens.combat_reward.rewards`: `combatRewardScreen.rewards` as the state's reward item
+///     records (`ui.combat_reward.rewards`: `relic_link` an index of this list), whatever the
+///     current screen. Read while the screen is not COMBAT_REWARD (a shop's Orrery or Cauldron
+///     left with items: the purge grid closes back to them,
+///     J:dungeons/AbstractDungeon.java:2512-2516);
+///   - `screens.combat_reward.room_slots`: one entry per item of `combatRewardScreen.rewards`,
+///     the index in the room's `rewards` of the same `RewardItem` object
+///     (`setupItemReward` copies the room's list, J:screens/CombatRewardScreen.java:69: the
+///     objects are shared, and a claim marks the room's), or null for an item the screen alone
+///     holds (the card rewards `setupItemReward` adds, Calling Bell's three relics) and for one
+///     whose room is gone (`room.rewards.indexOf(item)` is -1: the list outlives its room
+///     across an act's end; such an item's `relic_link` is written null). Read with either
+///     list (the state's while the screen is COMBAT_REWARD, the side value's otherwise); the
+///     reader checks each item against the room's item its slot names;
+///   - `screens.cards`: the card records (§5.3) of the cards those two lists name that the
+///     state's card table does not hold. In the two lists a card is named by its ordinal in the
+///     state's card table (an int: the same object) or as `"x<k>"`: `screens.cards[k]` (here in
+///     the order the lists first name them, the shop's colored then colorless cards, then the
+///     reward items' cards; the reader takes any). Such a record's `uuid` is the state's class
+///     number when a card of
+///     the state's table holds the same UUID, else `-(1 + j)`, `j` numbering the UUID classes
+///     met only among these cards, in their order;
+///   - `screens.card_reward.r_item`: while the screen is CARD_REWARD, the index in
+///     `combatRewardScreen.rewards` of `cardRewardScreen.rItem` (the item the screen was opened
+///     from, J:screens/CardRewardScreen.java:51: the state says only whether it is set), null
+///     when it is null or the list does not hold it; null on any other screen;
+///   - `screens.grid.selected_count`: `gridSelectScreen.selectedCards.size()`. A closed grid
+///     whose selection no consumer has taken yet (a shop's purge picked while the shop's reward
+///     screen still holds items: docs/DEVIATIONS.md §7) is not in the state: refused;
+///   - `screens.grid.hovered`: while the grid's confirm step is up (`confirmScreenUp`), the
+///     ordinal in the state's card table of `gridSelectScreen.hoveredCard` (private,
+///     J:screens/select/GridCardSelectScreen.java:42: the card the pick chose, which Confirm
+///     adds to `selectedCards`; a master-deck card, so its ordinal is its index in
+///     `master_deck`); null otherwise.
+/// - `ui`: the overlay buttons and the screen swap, which no state holds:
+///   `proceed_hidden` (`AbstractDungeon.overlayMenu.proceedButton.isHidden`, private:
+///   J:ui/buttons/ProceedButton.java:51), `cancel_hidden` (`overlayMenu.cancelButton.isHidden`,
+///   J:ui/buttons/CancelButton.java:32) and `screen_swap` (`AbstractDungeon.screenSwap`,
+///   J:dungeons/AbstractDungeon.java:221; the engine never sets it: a state with it set is
+///   refused). Needed at every state outside the map between rooms and a fight's turn (there the
+///   reader keeps what `DungeonMapScreen.open` leaves and a new overlay's).
+/// - `shop_seen`: in a shop room, whether the shop screen has been the current screen since the
+///   room was entered (not Java: the mod can keep it, one flag a room; the engine's
+///   `Shop::screen_opened`, which tells the determinizer and the world signature that the stock
+///   is public); null elsewhere. The mod sends it at every state in a shop room (absent is an
+///   older mod's). Read wherever a stock is loaded and the state does not say it itself (the
+///   screen SHOP, or behind the current one, says "seen"): in the merchant's room, and between
+///   rooms when `screens.shop` comes. Absent or null there: the hints' ([`hints`]), else "not
+///   seen", named in [`Loaded::approximate`] as `shop.seen`.
+/// - `campfire_hide_timer`: in a rest room, `campfireUI.hideStuffTimer` (private,
+///   J:rooms/CampfireUI.java:38) as a float's bits (`"0x%08x"`): 0.5 until an option is
+///   clicked, then counting down until `hidden` turns true (:132-136). Read between the two
+///   (the Smith's and Toke's grids open there; without it such a state is refused); null
+///   outside a rest room.
+/// - `courier_counter`: not Java (the game's Courier restock picks with unseeded `MathUtils`,
+///   R-COURIER): the draws the engine's stand-in stream has made on this floor. The mod leaves
+///   it out (0: the floor's start; the bridge resyncs each pick as it sees it).
 pub fn extras(g: &Game) -> Value {
     let o = &g.colorless_order;
     let grid = &g.ui.grid;
@@ -433,7 +502,47 @@ pub fn extras(g: &Game) -> Value {
     let cr = &g.ui.card_reward;
     let rw = &g.ui.combat_reward;
     let br = &g.ui.boss_relic;
+    let side = crate::canonical::dump::side_lists(g);
+    let in_shop = g.room.class == RoomClass::ShopRoom;
+    let mut combat_reward = vec![
+        ("has_taken_all", Value::Bool(rw.has_taken_all)),
+        ("label_override", Value::Bool(rw.label_override)),
+        ("mug", Value::Bool(rw.mug)),
+        ("smoke", Value::Bool(rw.smoke)),
+    ];
+    if let (Some(items), Some(slots)) = (side.rewards, side.room_slots) {
+        combat_reward.push(("rewards", items));
+        combat_reward.push(("room_slots", slots));
+    }
+    let mut screens = vec![("cards", Value::Arr(side.cards))];
+    if let Some(shop) = side.shop {
+        screens.push(("shop", shop));
+    }
     Value::obj([
+        (
+            "campfire_hide_timer",
+            Value::opt(g.room.campfire.as_ref(), |c| {
+                Value::f32(f32::from_bits(c.hide_stuff_timer))
+            }),
+        ),
+        (
+            "courier_counter",
+            Value::Int(g.rng.logic_unseeded.counter as i64),
+        ),
+        (
+            "shop_seen",
+            Value::opt(g.room.shop.filter(|_| in_shop), |s| {
+                Value::Bool(s.screen_opened)
+            }),
+        ),
+        (
+            "ui",
+            Value::obj([
+                ("cancel_hidden", Value::Bool(g.ui.cancel_button.hidden)),
+                ("proceed_hidden", Value::Bool(g.ui.proceed.hidden)),
+                ("screen_swap", Value::Bool(g.ui.screen_swap)),
+            ]),
+        ),
         (
             "last_combat_metric_key",
             Value::opt(g.last_combat_metric_key, |e| Value::str(e.java_id())),
@@ -504,88 +613,129 @@ pub fn extras(g: &Game) -> Value {
         ),
         (
             "screens",
-            Value::obj([
-                (
-                    "grid",
-                    Value::obj([
-                        ("any_number", Value::Bool(grid.any_number)),
-                        ("can_cancel", Value::Bool(grid.can_cancel)),
-                        (
-                            "card_select_amount",
-                            Value::Int(grid.card_select_amount as i64),
-                        ),
-                        ("confirm_disabled", Value::Bool(grid.confirm_disabled)),
-                        ("confirm_hidden", Value::Bool(grid.confirm_hidden)),
-                        ("confirm_screen_up", Value::Bool(grid.confirm_screen_up)),
-                        ("for_clarity", Value::Bool(grid.for_clarity)),
-                        ("for_purge", Value::Bool(grid.for_purge)),
-                        ("for_transform", Value::Bool(grid.for_transform)),
-                        ("for_upgrade", Value::Bool(grid.for_upgrade)),
-                        (
-                            "is_just_for_confirming",
-                            Value::Bool(grid.is_just_for_confirming),
-                        ),
-                        ("num_cards", Value::Int(grid.num_cards as i64)),
-                        (
-                            "ritual_anim_timer",
-                            Value::f32(f32::from_bits(grid.ritual_anim_timer)),
-                        ),
-                    ]),
-                ),
-                (
-                    "hand_select",
-                    Value::obj([
-                        ("any_number", Value::Bool(hand.any_number)),
-                        ("can_pick_zero", Value::Bool(hand.can_pick_zero)),
-                        ("confirm_disabled", Value::Bool(hand.button_disabled)),
-                        ("for_transform", Value::Bool(hand.for_transform)),
-                        ("for_upgrade", Value::Bool(hand.for_upgrade)),
-                        (
-                            "num_cards_to_select",
-                            Value::Int(hand.num_cards_to_select as i64),
-                        ),
-                        ("up_to", Value::Bool(hand.up_to)),
-                        (
-                            "were_cards_retrieved",
-                            Value::Bool(hand.were_cards_retrieved),
-                        ),
-                    ]),
-                ),
-                (
-                    "card_reward",
-                    Value::obj([
-                        ("choose_one", Value::Bool(cr.choose_one)),
-                        ("codex", Value::Bool(cr.codex)),
-                        ("discovery", Value::Bool(cr.discovery_mode)),
-                        ("draft", Value::Bool(cr.draft)),
-                        ("skip_hidden", Value::Bool(cr.skip_hidden)),
-                        ("skippable", Value::Bool(cr.skippable)),
-                    ]),
-                ),
-                (
-                    "combat_reward",
-                    Value::obj([
-                        ("has_taken_all", Value::Bool(rw.has_taken_all)),
-                        ("label_override", Value::Bool(rw.label_override)),
-                        ("mug", Value::Bool(rw.mug)),
-                        ("smoke", Value::Bool(rw.smoke)),
-                    ]),
-                ),
-                (
-                    "boss_relic",
-                    Value::obj([
-                        ("cancel_hidden", Value::Bool(br.cancel_hidden)),
-                        ("is_done", Value::Bool(br.is_done)),
-                    ]),
-                ),
-            ]),
+            Value::obj(
+                screens.into_iter().chain([
+                    (
+                        "grid",
+                        Value::obj([
+                            ("any_number", Value::Bool(grid.any_number)),
+                            ("can_cancel", Value::Bool(grid.can_cancel)),
+                            (
+                                "card_select_amount",
+                                Value::Int(grid.card_select_amount as i64),
+                            ),
+                            ("confirm_disabled", Value::Bool(grid.confirm_disabled)),
+                            ("confirm_hidden", Value::Bool(grid.confirm_hidden)),
+                            ("confirm_screen_up", Value::Bool(grid.confirm_screen_up)),
+                            ("for_clarity", Value::Bool(grid.for_clarity)),
+                            ("for_purge", Value::Bool(grid.for_purge)),
+                            ("for_transform", Value::Bool(grid.for_transform)),
+                            ("for_upgrade", Value::Bool(grid.for_upgrade)),
+                            // A master-deck card's ordinal is its index (§5.1 step 1).
+                            (
+                                "hovered",
+                                Value::opt(
+                                    grid.hovered_deck.filter(|_| grid.confirm_screen_up),
+                                    |i| Value::Int(i as i64),
+                                ),
+                            ),
+                            (
+                                "is_just_for_confirming",
+                                Value::Bool(grid.is_just_for_confirming),
+                            ),
+                            ("num_cards", Value::Int(grid.num_cards as i64)),
+                            (
+                                "ritual_anim_timer",
+                                Value::f32(f32::from_bits(grid.ritual_anim_timer)),
+                            ),
+                            (
+                                "selected_count",
+                                Value::Int((grid.selected.len() + grid.deck_selected.len()) as i64),
+                            ),
+                        ]),
+                    ),
+                    (
+                        "hand_select",
+                        Value::obj([
+                            ("any_number", Value::Bool(hand.any_number)),
+                            ("can_pick_zero", Value::Bool(hand.can_pick_zero)),
+                            ("confirm_disabled", Value::Bool(hand.button_disabled)),
+                            ("for_transform", Value::Bool(hand.for_transform)),
+                            ("for_upgrade", Value::Bool(hand.for_upgrade)),
+                            (
+                                "num_cards_to_select",
+                                Value::Int(hand.num_cards_to_select as i64),
+                            ),
+                            ("up_to", Value::Bool(hand.up_to)),
+                            (
+                                "were_cards_retrieved",
+                                Value::Bool(hand.were_cards_retrieved),
+                            ),
+                        ]),
+                    ),
+                    (
+                        "card_reward",
+                        Value::obj([
+                            ("choose_one", Value::Bool(cr.choose_one)),
+                            ("codex", Value::Bool(cr.codex)),
+                            ("discovery", Value::Bool(cr.discovery_mode)),
+                            ("draft", Value::Bool(cr.draft)),
+                            // The item the open screen was opened from (stale once it is closed).
+                            (
+                                "r_item",
+                                Value::opt(
+                                    cr.r_item
+                                        .filter(|_| g.ui.screen == CurrentScreen::CardReward),
+                                    |i| Value::Int(i as i64),
+                                ),
+                            ),
+                            ("skip_hidden", Value::Bool(cr.skip_hidden)),
+                            ("skippable", Value::Bool(cr.skippable)),
+                        ]),
+                    ),
+                    ("combat_reward", Value::obj(combat_reward)),
+                    (
+                        "boss_relic",
+                        Value::obj([
+                            ("cancel_hidden", Value::Bool(br.cancel_hidden)),
+                            ("is_done", Value::Bool(br.is_done)),
+                        ]),
+                    ),
+                ]),
+            ),
         ),
     ])
 }
 
+/// A side value's key, if it is there and not null (a writer may leave a key out or write null:
+/// the bridge's agent fills a key the mod left out back as null).
+fn side_value<'a>(x: &'a Value, k: &str) -> Option<&'a Value> {
+    x.get(k).filter(|v| !v.is_null())
+}
+
 /// [`extras`]' values written over a game whose `ui` is loaded. A key that is absent leaves what
 /// a run just built to this act holds (no encounter yet, the built pool order, new screens).
-fn load_extras(g: &mut Game, x: &Value) -> Res<()> {
+fn load_extras(g: &mut Game, x: &Value, scope: Scope) -> Res<()> {
+    match side_value(x, "ui") {
+        Some(v) => {
+            let at = |e: LoadError| e.at("ui");
+            g.ui.proceed.hidden = boolean(v, "proceed_hidden").map_err(at)?;
+            g.ui.cancel_button.hidden = boolean(v, "cancel_hidden").map_err(at)?;
+            // `AbstractDungeon.screenSwap`: set while the top panel swaps one screen for another
+            // (J:ui/panels/TopPanel.java:659-888), which the engine never does.
+            if boolean(v, "screen_swap").map_err(at)? {
+                return Err(at(LoadError::unsupported("a screen swap in progress")));
+            }
+        }
+        // The map between rooms and a fight's turn: what `DungeonMapScreen.open` leaves
+        // ([`load_ui`]) and a new overlay's. A room's decision reads the buttons.
+        None if scope == Scope::Room => {
+            return Err(LoadError::unsupported(
+                "the side value `ui` (the Proceed and cancel buttons) is absent",
+            ));
+        }
+        None => {}
+    }
     g.last_combat_metric_key = match x.get("last_combat_metric_key").unwrap_or(&Value::Null) {
         Value::Null => None,
         v => Some(
@@ -694,10 +844,10 @@ fn load_extras(g: &mut Game, x: &Value) -> Res<()> {
             }
         }
     }
-    let Some(sc) = x.get("screens") else {
+    let Some(sc) = side_value(x, "screens") else {
         return Ok(());
     };
-    if let Some(v) = sc.get("grid") {
+    if let Some(v) = side_value(sc, "grid") {
         let at = |e: LoadError| e.at("screens.grid");
         let s = &mut g.ui.grid;
         s.any_number = boolean(v, "any_number").map_err(at)?;
@@ -714,7 +864,7 @@ fn load_extras(g: &mut Game, x: &Value) -> Res<()> {
         s.num_cards = int(v, "num_cards").map_err(at)?;
         s.ritual_anim_timer = float(v, "ritual_anim_timer").map_err(at)?.to_bits();
     }
-    if let Some(v) = sc.get("hand_select") {
+    if let Some(v) = side_value(sc, "hand_select") {
         let at = |e: LoadError| e.at("screens.hand_select");
         let s = &mut g.ui.hand_select;
         s.any_number = boolean(v, "any_number").map_err(at)?;
@@ -726,7 +876,7 @@ fn load_extras(g: &mut Game, x: &Value) -> Res<()> {
         s.up_to = boolean(v, "up_to").map_err(at)?;
         s.were_cards_retrieved = boolean(v, "were_cards_retrieved").map_err(at)?;
     }
-    if let Some(v) = sc.get("card_reward") {
+    if let Some(v) = side_value(sc, "card_reward") {
         let at = |e: LoadError| e.at("screens.card_reward");
         let s = &mut g.ui.card_reward;
         s.choose_one = boolean(v, "choose_one").map_err(at)?;
@@ -736,7 +886,7 @@ fn load_extras(g: &mut Game, x: &Value) -> Res<()> {
         s.skip_hidden = boolean(v, "skip_hidden").map_err(at)?;
         s.skippable = boolean(v, "skippable").map_err(at)?;
     }
-    if let Some(v) = sc.get("combat_reward") {
+    if let Some(v) = side_value(sc, "combat_reward") {
         let at = |e: LoadError| e.at("screens.combat_reward");
         let s = &mut g.ui.combat_reward;
         s.has_taken_all = boolean(v, "has_taken_all").map_err(at)?;
@@ -744,7 +894,7 @@ fn load_extras(g: &mut Game, x: &Value) -> Res<()> {
         s.mug = boolean(v, "mug").map_err(at)?;
         s.smoke = boolean(v, "smoke").map_err(at)?;
     }
-    if let Some(v) = sc.get("boss_relic") {
+    if let Some(v) = side_value(sc, "boss_relic") {
         let at = |e: LoadError| e.at("screens.boss_relic");
         let s = &mut g.ui.boss_relic;
         s.cancel_hidden = boolean(v, "cancel_hidden").map_err(at)?;
@@ -763,8 +913,12 @@ pub struct Loaded {
     /// Not Java: the determinizer's records that could not be rebuilt from the state (by field:
     /// `det.monster`, `det.elite`, `det.boss`) and are a new act's instead; empty for every
     /// state a played run reaches. Also `monsters.know` (the moves each monster was seen to
-    /// make, rebuilt from its `move_history` where no replica stood in the same fight) and
-    /// `know.draw` (a replica's known draw-pile cards that could not be carried over).
+    /// make, rebuilt from its `move_history` where no replica stood in the same fight),
+    /// `know.draw` (a replica's known draw-pile cards that could not be carried over) and
+    /// `shop.seen` (a merchant's room with nothing to say whether its stock was shown: taken
+    /// as not shown) and `rewards.hidden` (a fight in a combat event's room over the relic or
+    /// gold the event drew before it, with no replica in the room to say how: the determinizer
+    /// takes them for shown).
     pub approximate: Vec<&'static str>,
     /// Not Java: whether the hints of [`load_with`] held a fight's monsters (a replica stood in
     /// the state's fight at its turn, so its per-fight bookkeeping was carried over).
@@ -923,7 +1077,17 @@ fn path_behind(replica: &Game, state: &Value) -> Option<bool> {
 ///   it, the hidden potion roll's `[delta, chance]`;
 /// - `rejected` (else null): likewise (any act before the state's counts as a part), the
 ///   relic keys a pool draw dropped unseen; `rejected_stale` says the replica stopped following
-///   before the state's room (later drops are missing).
+///   before the state's room (later drops are missing);
+/// - `rewards_hidden` (else null): while it stands in the state's room, per item of its
+///   room's reward list the item's kind (and relic) and how its part was drawn while no
+///   reward screen has shown it (`RewardItem::hidden`: a combat event's relic or gold, drawn
+///   before its fight, which the determinizer redraws until the reward screen);
+/// - `same_room`: whether it stands in the state's room (its path through the act is the
+///   state's, and the floor: the boss's chest shares its node with the boss), where what a
+///   caller remembers of the room still describes it (the env's skip memory);
+/// - `shop_seen`: true while it stands in the state's room (its path is the state's) and has
+///   seen the shop screen open there: the stock was shown, and stays shown (read where the side
+///   value `shop_seen` is absent).
 ///
 /// A value, not a borrow of the replica, so that every copy of an adopted episode (the
 /// bridge's worker processes, a rebuilt env) loads the same state with the same hints.
@@ -968,6 +1132,14 @@ pub fn hints(replica: &Game, state: &Value) -> Value {
         .and_then(|r| r.get("act"))
         .and_then(Value::as_i64)
         .is_some_and(|a| (replica.act_num as i64) < a);
+    // In the state's room: the same path through the act, and the floor (the boss's chest
+    // shares its node with the boss).
+    let in_room = behind == Some(true)
+        && state
+            .get("run")
+            .and_then(|r| r.get("floor"))
+            .and_then(Value::as_i64)
+            == Some(replica.floor_num as i64);
     Value::obj([
         ("draw_forgotten", Value::Bool(knows && !carried)),
         (
@@ -1014,7 +1186,130 @@ pub fn hints(replica: &Game, state: &Value) -> Value {
             },
         ),
         ("rejected_stale", Value::Bool(behind != Some(true))),
+        (
+            "rewards_hidden",
+            if in_room {
+                Value::Arr(replica.room.rewards.iter().map(hidden_hint).collect())
+            } else {
+                Value::Null
+            },
+        ),
+        ("same_room", Value::Bool(in_room)),
+        (
+            "shop_seen",
+            Value::Bool(behind == Some(true) && replica.room.shop.is_some_and(|s| s.screen_opened)),
+        ),
     ])
+}
+
+/// One room reward item for the hint `rewards_hidden` ([`hints`]): its type and relic (so that
+/// the reader finds the same item) and its hidden draw, null once shown or never hidden.
+fn hidden_hint(it: &RewardItem) -> Value {
+    let draw = match it.hidden {
+        None => Value::Null,
+        Some(HiddenDraw::Relic {
+            tier,
+            tier_rolled,
+            kind,
+        }) => Value::obj([
+            (
+                "kind",
+                Value::str(match kind {
+                    RelicDraw::Plain => "plain",
+                    RelicDraw::Screenless => "screenless",
+                    RelicDraw::NonCampfire => "non_campfire",
+                }),
+            ),
+            ("tier", Value::str(tier.java_name())),
+            ("tier_rolled", Value::Bool(tier_rolled)),
+        ]),
+        Some(HiddenDraw::Gold { rolled, lo, hi }) => Value::obj([(
+            "gold",
+            Value::Arr(vec![
+                Value::Int(rolled as i64),
+                Value::Int(lo as i64),
+                Value::Int(hi as i64),
+            ]),
+        )]),
+    };
+    Value::obj([
+        ("draw", draw),
+        (
+            "relic",
+            Value::opt(it.relic.as_ref(), |r| Value::str(r.id.java_id())),
+        ),
+        ("type", Value::str(it.ty.java_name())),
+    ])
+}
+
+/// Not Java: the hidden draws of the room's reward items (`RewardItem::hidden`), which no
+/// state holds. Only a fight in an event's room can stand over such items (a combat event adds
+/// its relic and gold to the room before its fight; the reward screen shows them, and clears
+/// the marks). There, each RELIC or GOLD item takes the mark of the hints' item at its place
+/// (`rewards_hidden`: a replica's in the same room; the list only grows during a fight), and
+/// one the hints do not cover, or that is another item there, stays unmarked: the determinizer
+/// then takes its relic or gold for shown, which is named (`rewards.hidden`).
+fn rewards_hidden(
+    g: &mut Game,
+    scope: Scope,
+    hints: &Value,
+    approximate: &mut Vec<&'static str>,
+) -> Res<()> {
+    if scope != Scope::Fight || g.room.class != RoomClass::EventRoom {
+        return Ok(());
+    }
+    let known = hints.get("rewards_hidden").and_then(Value::as_array);
+    let mut short = false;
+    for (i, it) in g.room.rewards.iter_mut().enumerate() {
+        if !matches!(it.ty, RewardType::Relic | RewardType::Gold) {
+            continue;
+        }
+        let at = |e: LoadError| e.at(&format!("rewards_hidden[{i}]"));
+        let same = |h: &&Value| {
+            h.get("type").and_then(Value::as_str) == Some(it.ty.java_name())
+                && h.get("relic").and_then(Value::as_str)
+                    == it.relic.as_ref().map(|r| r.id.java_id())
+        };
+        let Some(h) = known.and_then(|l| l.get(i)).filter(same) else {
+            short = true;
+            continue;
+        };
+        it.hidden = match key(h, "draw").map_err(at)? {
+            Value::Null => None,
+            d => Some(match (it.ty, d.get("gold")) {
+                (RewardType::Gold, Some(v)) => match as_arr(v).map_err(at)? {
+                    [rolled, lo, hi] => HiddenDraw::Gold {
+                        rolled: as_i32(rolled).map_err(at)?,
+                        lo: as_i32(lo).map_err(at)?,
+                        hi: as_i32(hi).map_err(at)?,
+                    },
+                    _ => return Err(at(LoadError::bad("not [rolled, lo, hi]"))),
+                },
+                (RewardType::Relic, None) => HiddenDraw::Relic {
+                    tier: constant(
+                        string(d, "tier").map_err(at)?,
+                        RelicTier::from_java_name,
+                        "RelicTier",
+                    )
+                    .map_err(at)?,
+                    tier_rolled: boolean(d, "tier_rolled").map_err(at)?,
+                    kind: match string(d, "kind").map_err(at)? {
+                        "plain" => RelicDraw::Plain,
+                        "screenless" => RelicDraw::Screenless,
+                        "non_campfire" => RelicDraw::NonCampfire,
+                        other => {
+                            return Err(at(LoadError::bad(format!("no relic draw {other:?}"))));
+                        }
+                    },
+                },
+                _ => return Err(at(LoadError::bad("a draw of another kind of item"))),
+            }),
+        };
+    }
+    if short {
+        approximate.push("rewards.hidden");
+    }
+    Ok(())
 }
 
 /// [`load`] with `hints` ([`hints`]' value for the same state, or null for none): the env's
@@ -1033,7 +1328,7 @@ pub fn load_with(run: &Game, state: &Value, extra: &Value, hints: &Value) -> Res
             "format {format:?}, this reader's is {FORMAT}"
         )));
     }
-    in_scope(state)?;
+    let scope = in_scope(state)?;
     let run_v = key(state, "run")?;
     let act = int(run_v, "act").map_err(|e| e.at("run"))?;
     let ascension = int(run_v, "ascension").map_err(|e| e.at("run"))?;
@@ -1081,6 +1376,7 @@ pub fn load_with(run: &Game, state: &Value, extra: &Value, hints: &Value) -> Res
         g.boss_list.clone(),
     ];
     let slots = load_cards(&mut g, state)?;
+    let side = SideCards::load(&mut g, state, extra).map_err(|e| e.at("(extras).screens"))?;
     let twins = std::cell::RefCell::new(Twins {
         next: g.cards.base + g.cards.len() as u32,
         made: Vec::new(),
@@ -1098,12 +1394,33 @@ pub fn load_with(run: &Game, state: &Value, extra: &Value, hints: &Value) -> Res
     load_run(&mut g, run_v).map_err(|e| e.at("run"))?;
     load_rng(&mut g, key(state, "rng")?).map_err(|e| e.at("rng"))?;
     // Not Java (R-COURIER's stream, outside the state: the game's restock is unseeded): the
-    // floor's stream at its start, as `nextRoomTransition`'s reseed leaves it. Only a Courier's
-    // restock draws on it, in a shop's screen, where this reader does not load.
-    g.rng.logic_unseeded = StsRandom::new(g.seed.wrapping_add(g.floor_num as i64) ^ 0x5EED_C0DE);
+    // floor's stream as `nextRoomTransition`'s reseed leaves it, then the draws a Courier's
+    // restock has made on this floor (the side value `courier_counter`; only that draws on it).
+    let restock_draws = match side_value(extra, "courier_counter") {
+        Some(n) => as_i32(n)
+            .ok()
+            .filter(|&n| (0..=100_000).contains(&n))
+            .ok_or_else(|| LoadError::bad("not a draw count").at("(extras).courier_counter"))?,
+        None => 0,
+    };
+    g.rng.logic_unseeded = StsRandom::with_counter(
+        g.seed.wrapping_add(g.floor_num as i64) ^ 0x5EED_C0DE,
+        restock_draws,
+    );
     load_room(&mut g, key(state, "room")?, &cx).map_err(|e| e.at("room"))?;
     load_ui(&mut g, key(state, "ui")?).map_err(|e| e.at("ui"))?;
-    load_extras(&mut g, extra).map_err(|e| e.at("(extras)"))?;
+    load_extras(&mut g, extra, scope).map_err(|e| e.at("(extras)"))?;
+    let mut screens_approximate = Vec::new();
+    load_screens(
+        &mut g,
+        state,
+        extra,
+        hints,
+        scope,
+        &cx,
+        &side,
+        &mut screens_approximate,
+    )?;
     load_am(&mut g, key(state, "am")?, &cx).map_err(|e| e.at("am"))?;
     load_effects(&mut g, key(state, "effects")?).map_err(|e| e.at("effects"))?;
     let orphans = cx
@@ -1113,10 +1430,12 @@ pub fn load_with(run: &Game, state: &Value, extra: &Value, hints: &Value) -> Res
     // Not Java: the public-knowledge tracker starts with nothing known of the draw pile.
     g.know.draw.reset(g.player.draw.len());
     let mut approximate = rebuild_det(&mut g, &built);
+    approximate.append(&mut screens_approximate);
     if fight.is_none() && g.room.phase == RoomPhase::Combat {
         approximate.push("monsters.know");
     }
     apply_hints(&mut g, hints, &mut approximate).map_err(|e| e.at("(hints)"))?;
+    rewards_hidden(&mut g, scope, hints, &mut approximate).map_err(|e| e.at("(hints)"))?;
     // Colosseum's first fight rolls a potion the player never sees (`crate::know`): entered in
     // this act with no record of the roll, the env would show the pity counter with the roll
     // in it. The roll's result is not in the state; the gap is named.
@@ -1126,18 +1445,20 @@ pub fn load_with(run: &Game, state: &Value, extra: &Value, hints: &Value) -> Res
     {
         approximate.push("know.potion_roll");
     }
-    // The loaded game must stand at a decision of the two kinds in scope as it is: a state with
-    // something pending (a death, an escape, a relic's fly-in, a turn ending) would be a game
-    // that moves on by itself, which is not the state.
+    // The loaded game must stand at a decision of the kinds in scope as it is: a state with
+    // something pending (a death, an escape, a relic's fly-in, a turn ending, a Proceed button
+    // still to pop out) would be a game that moves on by itself, which is not the state.
     let kind = if g.player.c.is_dead || g.outcome.is_some() {
         None
     } else {
         crate::settle::decision_now(&g)
     };
-    if !matches!(
-        kind,
-        Some(crate::settle::DecisionKind::Map | crate::settle::DecisionKind::CombatTurn)
-    ) {
+    let taken = match (scope, kind) {
+        (Scope::Room, Some(k)) => room_kind_in_scope(k),
+        (_, Some(DecisionKind::Map | DecisionKind::CombatTurn)) => scope != Scope::Room,
+        _ => false,
+    };
+    if !taken {
         return Err(LoadError::unsupported(format!(
             "the state is not at a decision the reader takes ({})",
             kind.map_or("something is pending", |k| k.protocol_name())
@@ -1882,7 +2203,7 @@ fn room_class(s: &str) -> Res<RoomClass> {
 
 /// A list of reward item records (canonical_state.md §6), the room's: a relic or potion item
 /// holds a new object of its id (the record has nothing more of it).
-fn reward_items(v: &Value, cx: &LoadCx<'_>) -> Res<Vec<RewardItem>> {
+fn reward_items(v: &Value, card: &dyn Fn(&Value) -> Res<CardRef>) -> Res<Vec<RewardItem>> {
     let items = as_arr(v)?;
     // The room's capacity (`Room::none`): a thief's death adds an item on the decision path.
     let mut out = Vec::with_capacity(items.len().max(8));
@@ -1912,7 +2233,9 @@ fn reward_items(v: &Value, cx: &LoadCx<'_>) -> Res<Vec<RewardItem>> {
                 },
                 cards: match key(it, "cards")? {
                     Value::Null => Vec::new(),
-                    c => cx.cards(c).map_err(|e| e.at("cards"))?,
+                    c => as_arr(c)
+                        .and_then(|l| l.iter().map(card).collect::<Res<Vec<CardRef>>>())
+                        .map_err(|e| e.at("cards"))?,
                 },
                 is_done: boolean(it, "is_done")?,
                 ignore_reward: boolean(it, "ignore_reward")?,
@@ -1952,7 +2275,8 @@ fn load_room(g: &mut Game, r: &Value, cx: &LoadCx<'_>) -> Res<()> {
     room.combat_event = boolean(r, "combat_event")?;
     room.reward_allowed = boolean(r, "reward_allowed")?;
     room.reward_time = boolean(r, "reward_time")?;
-    room.rewards = reward_items(key(r, "rewards")?, cx).map_err(|e| e.at("rewards"))?;
+    room.rewards =
+        reward_items(key(r, "rewards")?, &|v| cx.card(v)).map_err(|e| e.at("rewards"))?;
     if let Some(e) = r.get("event")
         && !e.is_null()
     {
@@ -2094,7 +2418,7 @@ fn chest(c: &Value) -> Res<Chest> {
 }
 
 /// `ui` (canonical_state.md §6): the screen and its flags, new buttons, and the map's block.
-/// The select, reward, boss relic and shop screens are refused: their states are inside a room.
+/// The other screens' blocks are [`load_screens`]', once the side values are in.
 fn load_ui(g: &mut Game, u: &Value) -> Res<()> {
     let screen = constant(
         string(u, "screen")?,
@@ -2116,24 +2440,573 @@ fn load_ui(g: &mut Game, u: &Value) -> Res<()> {
     };
     ui.end_turn_enabled = boolean(u, "end_turn_enabled")?;
     ui.proceed.calling_bell_check = boolean(u, "calling_bell_check")?;
-    match screen {
-        CurrentScreen::None => {}
-        CurrentScreen::Map => {
-            let m = key(u, "map")?;
-            g.map.at_boss = boolean(m, "at_boss").map_err(|e| e.at("map"))?;
-            ui.map_screen.dismissable = boolean(m, "dismissable").map_err(|e| e.at("map"))?;
-            // `DungeonMapScreen.open` (J:screens/DungeonMapScreen.java:303-350): Proceed
-            // hidden, the cancel button ("Return") shown unless the act's opening scroll.
-            ui.proceed.hidden = true;
-            ui.cancel_button.hidden = !ui.map_screen.dismissable;
+    if screen == CurrentScreen::Map {
+        let m = key(u, "map")?;
+        g.map.at_boss = boolean(m, "at_boss").map_err(|e| e.at("map"))?;
+        ui.map_screen.dismissable = boolean(m, "dismissable").map_err(|e| e.at("map"))?;
+        // `DungeonMapScreen.open` (J:screens/DungeonMapScreen.java:303-350): Proceed
+        // hidden, the cancel button ("Return") shown unless the act's opening scroll (the
+        // side value `ui` says so itself where a writer gives it).
+        ui.proceed.hidden = true;
+        ui.cancel_button.hidden = !ui.map_screen.dismissable;
+    } else {
+        // `dungeonMapScreen.map.atBoss` is in the state only with the map's block: set by
+        // `getBoss()` alone, which the boss room's entry calls (J:dungeons/AbstractDungeon.java:
+        // 2129-2133, rooms/MonsterRoomBoss.java:18), and cleared by the next act's
+        // `dungeonTransitionSetup` alone (:2731). So it is set exactly in the boss's room and
+        // the rooms that follow it in its act. Not logic off the map, but the env's
+        // next-room tables read it (`crate::next_rooms`).
+        g.map.at_boss = matches!(
+            g.room.class,
+            RoomClass::MonsterRoomBoss
+                | RoomClass::TreasureRoomBoss
+                | RoomClass::VictoryRoom
+                | RoomClass::TrueVictoryRoom
+        );
+    }
+    g.ui = ui;
+    Ok(())
+}
+
+/// The cards the side values' lists name that the state's card table does not hold
+/// (`screens.cards`, [`extras`]), as arena cards of the loaded game: those of the lists the
+/// reader will read ([`SideCards::load`]), by their index in `screens.cards`.
+struct SideCards {
+    handles: Vec<Option<CardRef>>,
+}
+
+/// `"x<k>"`: card `k` of `screens.cards`.
+fn side_ref(v: &Value) -> Option<usize> {
+    v.as_str()?.strip_prefix('x')?.parse().ok()
+}
+
+/// Whether the reader reads the side values' shop record and reward items for `state`: the
+/// shop's in a shop room whose screen is not the current one, the reward screen's while it is
+/// not the current one.
+fn side_lists_read<'a>(state: &Value, extra: &'a Value) -> Res<[Option<&'a Value>; 2]> {
+    let screen = string(key(state, "ui")?, "screen").map_err(|e| e.at("ui"))?;
+    let class = string(key(state, "room")?, "class").map_err(|e| e.at("room"))?;
+    let sc = side_value(extra, "screens");
+    let shop = sc
+        .and_then(|s| side_value(s, "shop"))
+        .filter(|_| class == RoomClass::ShopRoom.java_class() && screen != "SHOP");
+    let rewards = sc
+        .and_then(|s| side_value(s, "combat_reward"))
+        .and_then(|s| side_value(s, "rewards"))
+        .filter(|_| screen != "COMBAT_REWARD");
+    Ok([shop, rewards])
+}
+
+impl SideCards {
+    /// Pushes the cards of `screens.cards` that the lists the reader will read name, after the
+    /// state's own cards, in an order their records alone decide (as [`load_cards`]); each a
+    /// card object of its own (a new `uid`), in the uuid class its record says.
+    fn load(g: &mut Game, state: &Value, extra: &Value) -> Res<SideCards> {
+        let [shop, rewards] = side_lists_read(state, extra)?;
+        let mut named = std::collections::BTreeSet::new();
+        let mut scan = |l: &Value| {
+            for k in l.as_array().into_iter().flatten().filter_map(side_ref) {
+                named.insert(k);
+            }
+        };
+        if let Some(s) = shop {
+            for k in ["colored_cards", "colorless_cards"] {
+                scan(s.get(k).unwrap_or(&Value::Null));
+            }
         }
-        other => {
+        for it in rewards.and_then(Value::as_array).into_iter().flatten() {
+            scan(it.get("cards").unwrap_or(&Value::Null));
+        }
+        let recs = match side_value(extra, "screens").and_then(|s| side_value(s, "cards")) {
+            Some(l) => as_arr(l).map_err(|e| e.at("cards"))?,
+            None => &[],
+        };
+        let mut handles = vec![None; recs.len()];
+        // The state's uuid classes are numbered from 0 ([`load_cards`]): a record's class is
+        // one of them, or the `j`-th new one.
+        let classes = g.ids.next_uuid;
+        let mut cards = Vec::with_capacity(named.len());
+        for &k in &named {
+            let at = |e: LoadError| e.at(&format!("cards[{k}]"));
+            let r = recs
+                .get(k)
+                .ok_or_else(|| at(LoadError::bad("no such record")))?;
+            let class = int(r, "uuid").map_err(at)?;
+            let uuid = if class < 0 {
+                (classes as i64 - 1 - class as i64) as u32
+            } else if (class as u32) < classes {
+                class as u32
+            } else {
+                return Err(at(LoadError::bad("a uuid class the state does not have")));
+            };
+            let mut r = r.clone();
+            if let Value::Obj(m) = &mut r {
+                m.insert("uuid".to_string(), Value::Int(0));
+            }
+            let mut c = card_record(g, &r).map_err(at)?;
+            c.uuid = uuid;
+            cards.push((r.to_canonical(), k, c));
+        }
+        cards.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
+        for (_, k, mut c) in cards {
+            c.uid = g.ids.next_uid;
+            g.ids.next_uid += 1;
+            g.ids.next_uuid = g.ids.next_uuid.max(c.uuid + 1);
+            handles[k] = Some(g.cards.push(c));
+        }
+        Ok(SideCards { handles })
+    }
+
+    /// A card a side list names: `"x<k>"`, or an ordinal of the state's card table.
+    fn card(&self, cx: &LoadCx<'_>, v: &Value) -> Res<CardRef> {
+        match v {
+            Value::Str(_) => side_ref(v)
+                .and_then(|k| self.handles.get(k).copied().flatten())
+                .ok_or_else(|| LoadError::bad(format!("no side card {v:?}"))),
+            _ => cx.card(v),
+        }
+    }
+}
+
+/// A shop screen's record (canonical_state.md §6 `ui.shop`; the side value `screens.shop`):
+/// the stock and its prices, the purge. A relic or potion slot holds a new object of its id.
+fn shop_screen(v: &Value, card: &dyn Fn(&Value) -> Res<CardRef>) -> Res<ShopScreen> {
+    let prices = key(v, "prices")?;
+    let cards = |k: &str, pk: &str| -> Res<Vec<ShopCard>> {
+        let cards = array(v, k)?;
+        let prices = array(prices, pk).map_err(|e| e.at("prices"))?;
+        if cards.len() != prices.len() {
+            return Err(LoadError::bad("not one price per card").at(k));
+        }
+        cards
+            .iter()
+            .zip(prices)
+            .map(|(c, p)| {
+                Ok(ShopCard {
+                    card: card(c).map_err(|e| e.at(k))?,
+                    price: as_i32(p).map_err(|e| e.at("prices"))?,
+                })
+            })
+            .collect()
+    };
+    let mut s = ShopScreen::default();
+    s.colored_cards.extend(cards("colored_cards", "colored")?);
+    s.colorless_cards
+        .extend(cards("colorless_cards", "colorless")?);
+    for (i, r) in array(v, "relics")?.iter().enumerate() {
+        let at = |e: LoadError| e.at(&format!("relics[{i}]"));
+        s.relics.push(StoreRelic {
+            relic: Relic::make_copy(relic_id(key(r, "id").map_err(at)?).map_err(at)?),
+            price: int(r, "price").map_err(at)?,
+            is_purchased: boolean(r, "is_purchased").map_err(at)?,
+        });
+    }
+    for (i, p) in array(v, "potions")?.iter().enumerate() {
+        let at = |e: LoadError| e.at(&format!("potions[{i}]"));
+        s.potions.push(StorePotion {
+            potion: potions::new(potion_id(key(p, "id").map_err(at)?).map_err(at)?),
+            price: int(p, "price").map_err(at)?,
+            is_purchased: boolean(p, "is_purchased").map_err(at)?,
+        });
+    }
+    s.purge_available = boolean(v, "purge_available")?;
+    s.actual_purge_cost = int(v, "actual_purge_cost")?;
+    Ok(s)
+}
+
+/// The reward screen's items (`ui.combat_reward.rewards`, or the side value
+/// `screens.combat_reward.rewards`) with `slots`, the side value `room_slots`: each item is the
+/// room's item its slot names (Java shares the object: the two must agree, and the key link is
+/// the room's) or the screen's alone.
+fn screen_rewards(
+    g: &Game,
+    v: &Value,
+    slots: Option<&Value>,
+    card: &dyn Fn(&Value) -> Res<CardRef>,
+) -> Res<Vec<RewardItem>> {
+    let mut items = reward_items(v, card)?;
+    if items.is_empty() {
+        return Ok(items);
+    }
+    let Some(slots) = slots else {
+        return Err(LoadError::unsupported(
+            "reward items on the screen and no side value `screens.combat_reward.room_slots`",
+        ));
+    };
+    let at = |e: LoadError| e.at("(extras).screens.combat_reward.room_slots");
+    let slots = as_arr(slots).map_err(at)?;
+    if slots.len() != items.len() {
+        return Err(at(LoadError::bad("not one entry per item of the screen")));
+    }
+    let same = crate::canonical::dump::same_item;
+    // The records' links are indices of the screen's list; an item's own is its room object's.
+    let links: Vec<Option<u32>> = items.iter().map(|it| it.relic_link).collect();
+    for (k, s) in slots.iter().enumerate() {
+        let slot = match s {
+            Value::Null => None,
+            s => Some(
+                as_i32(s)
+                    .ok()
+                    .and_then(|s| u32::try_from(s).ok())
+                    .filter(|&s| (s as usize) < g.room.rewards.len())
+                    .ok_or_else(|| at(LoadError::bad("no such room item")))?,
+            ),
+        };
+        if slot.is_some() && items[..k].iter().any(|it| it.room_slot == slot) {
+            return Err(at(LoadError::bad("two items of one room item")));
+        }
+        let it = &mut items[k];
+        it.room_slot = slot;
+        it.relic_link = match slot {
+            Some(s) => {
+                let room = &g.room.rewards[s as usize];
+                if !same(it, room) {
+                    return Err(at(LoadError::bad(format!(
+                        "item {k} is not the room's item {s}"
+                    ))));
+                }
+                room.relic_link
+            }
+            None => None,
+        };
+    }
+    for (k, it) in items.iter().enumerate() {
+        let shown = it
+            .relic_link
+            .and_then(|l| items.iter().rposition(|o| o.room_slot == Some(l)));
+        if shown.map(|i| i as u32) != links[k] {
+            return Err(at(LoadError::bad(format!(
+                "item {k}'s key link is not its room item's"
+            ))));
+        }
+    }
+    Ok(items)
+}
+
+/// `ui.grid` outside a fight (canonical_state.md §6): a grid over master-deck cards (the
+/// campfire's Smith and Toke, the shop's purge, a relic's or Neow's pick) or over new cards (the
+/// confirmation grid of Calling Bell and Pandora's Box), with `side` the side value
+/// `screens.grid` (the confirm step's `hovered`). A pile's or a combat group's grid is a
+/// fight's.
+fn load_grid(g: &mut Game, r: &Value, side: Option<&Value>, cx: &LoadCx<'_>) -> Res<()> {
+    let slots = |k: &str| -> Res<Vec<CardSlot>> {
+        match key(r, k)? {
+            Value::Arr(l) => l
+                .iter()
+                .map(|v| cx.slot(v))
+                .collect::<Res<_>>()
+                .map_err(|e| e.at(k)),
+            _ => Err(LoadError::unsupported("a grid over a pile, or none, outside a fight").at(k)),
+        }
+    };
+    let master = |l: &[CardSlot]| -> Option<Vec<usize>> {
+        l.iter()
+            .map(|s| match s {
+                CardSlot::Master { index, .. } => Some(*index),
+                CardSlot::Arena(_) => None,
+            })
+            .collect()
+    };
+    let arena = |l: &[CardSlot]| -> Option<Vec<CardRef>> {
+        l.iter()
+            .map(|s| match s {
+                CardSlot::Arena(c) => Some(*c),
+                CardSlot::Master { .. } => None,
+            })
+            .collect()
+    };
+    let (target, selected) = (slots("target")?, slots("selected")?);
+    let confirming = boolean(r, "is_just_for_confirming")?;
+    let s = &mut g.ui.grid;
+    s.target = None;
+    s.group_target = false;
+    // A master-deck group's cards are the deck's own objects; the confirmation grid's are new
+    // ones (an empty group is told by the grid's kind).
+    match (master(&target), arena(&target)) {
+        (Some(d), _) if !(confirming && d.is_empty()) => {
+            s.deck_selected = master(&selected).ok_or_else(|| {
+                LoadError::bad("a card outside the master deck selected in a deck grid")
+                    .at("selected")
+            })?;
+            s.deck_target = Some(d);
+        }
+        (_, Some(a)) => {
+            s.selected = arena(&selected).ok_or_else(|| {
+                LoadError::bad("a master-deck card selected among new cards").at("selected")
+            })?;
+            s.arena_target = Some(a);
+        }
+        _ => {
             return Err(
-                LoadError::unsupported(format!("screen {}", other.java_name())).at("screen"),
+                LoadError::unsupported("a grid of master-deck and other cards").at("target"),
             );
         }
     }
-    g.ui = ui;
+    s.any_number = boolean(r, "any_number")?;
+    s.can_cancel = boolean(r, "can_cancel")?;
+    s.card_select_amount = int(r, "card_select_amount")?;
+    s.confirm_disabled = boolean(r, "confirm_disabled")?;
+    s.confirm_hidden = boolean(r, "confirm_hidden")?;
+    s.confirm_screen_up = boolean(r, "confirm_screen_up")?;
+    s.for_clarity = boolean(r, "for_clarity")?;
+    s.for_purge = boolean(r, "for_purge")?;
+    s.for_transform = boolean(r, "for_transform")?;
+    s.for_upgrade = boolean(r, "for_upgrade")?;
+    s.is_just_for_confirming = confirming;
+    s.num_cards = int(r, "num_cards")?;
+    s.ritual_anim_timer = float(r, "ritual_anim_timer")?.to_bits();
+    // The confirm step's card (`hoveredCard`) is not in the state.
+    s.hovered_deck = None;
+    if s.confirm_screen_up {
+        let at = |e: LoadError| e.at("(extras).screens.grid.hovered");
+        let h = side.and_then(|v| side_value(v, "hovered")).ok_or_else(|| {
+            LoadError::unsupported("a grid's confirm step and no side value `screens.grid.hovered`")
+        })?;
+        s.hovered_deck = Some(match cx.slot(h).map_err(at)? {
+            CardSlot::Master { index, .. }
+                if s.deck_target.as_ref().is_some_and(|d| d.contains(&index)) =>
+            {
+                index
+            }
+            _ => return Err(at(LoadError::bad("not a card of the grid's group"))),
+        });
+    }
+    Ok(())
+}
+
+/// The static screens' contents (canonical_state.md §6 "The screen blocks"): the current
+/// screen's block from the state, over the side values' scalars ([`load_extras`]); the lists a
+/// room's decision reads behind the current screen from the side values (`screens.shop`,
+/// `screens.combat_reward.rewards`); and what no state holds of a shop (`shop_seen`).
+#[allow(clippy::too_many_arguments)]
+fn load_screens(
+    g: &mut Game,
+    state: &Value,
+    extra: &Value,
+    hints: &Value,
+    scope: Scope,
+    cx: &LoadCx<'_>,
+    side: &SideCards,
+    approximate: &mut Vec<&'static str>,
+) -> Res<()> {
+    let u = key(state, "ui")?;
+    let screen = g.ui.screen;
+    let state_card = |v: &Value| cx.card(v);
+    let side_card = |v: &Value| side.card(cx, v);
+    let slots = side_value(extra, "screens")
+        .and_then(|s| side_value(s, "combat_reward"))
+        .and_then(|s| side_value(s, "room_slots"));
+    let [shop, rewards] = side_lists_read(state, extra)?;
+    // The reward screen's list behind the current screen.
+    if screen != CurrentScreen::CombatReward {
+        match rewards {
+            Some(items) => {
+                g.ui.combat_reward.rewards = screen_rewards(g, items, slots, &side_card)
+                    .map_err(|e| e.at("(extras).screens.combat_reward.rewards"))?;
+            }
+            None if scope == Scope::Room => {
+                return Err(LoadError::unsupported(
+                    "the side value `screens.combat_reward.rewards` is absent",
+                ));
+            }
+            None => {}
+        }
+    }
+    // A closed grid's selection that no consumer has taken is not in the state.
+    let grid = side_value(extra, "screens").and_then(|s| side_value(s, "grid"));
+    if screen != CurrentScreen::Grid {
+        match grid.and_then(|v| side_value(v, "selected_count")) {
+            Some(n) => {
+                if as_i32(n).map_err(|e| e.at("(extras).screens.grid.selected_count"))? != 0 {
+                    return Err(LoadError::unsupported(
+                        "a closed grid's selection still held (docs/DEVIATIONS.md §7)",
+                    ));
+                }
+            }
+            None if scope == Scope::Room => {
+                return Err(LoadError::unsupported(
+                    "the side value `screens.grid.selected_count` is absent",
+                ));
+            }
+            None => {}
+        }
+    }
+    match screen {
+        CurrentScreen::None | CurrentScreen::Map => {}
+        CurrentScreen::Shop => {
+            g.ui.shop_screen = shop_screen(key(u, "shop").map_err(|e| e.at("ui"))?, &state_card)
+                .map_err(|e| e.at("ui.shop"))?;
+        }
+        CurrentScreen::CombatReward => {
+            let at = |e: LoadError| e.at("ui.combat_reward");
+            let r = key(u, "combat_reward").map_err(|e| e.at("ui"))?;
+            let items = screen_rewards(g, key(r, "rewards").map_err(at)?, slots, &state_card)
+                .map_err(|e| at(e.at("rewards")))?;
+            let s = &mut g.ui.combat_reward;
+            s.rewards = items;
+            s.has_taken_all = boolean(r, "has_taken_all").map_err(at)?;
+            s.label_override = boolean(r, "label_override").map_err(at)?;
+            s.mug = boolean(r, "mug").map_err(at)?;
+            s.smoke = boolean(r, "smoke").map_err(at)?;
+        }
+        CurrentScreen::CardReward => {
+            let at = |e: LoadError| e.at("ui.card_reward");
+            let r = key(u, "card_reward").map_err(|e| e.at("ui"))?;
+            let has_bowl = g.player.relics.iter().any(|r| r.id == RelicId::SingingBowl);
+            let s = &mut g.ui.card_reward;
+            s.choose_one = boolean(r, "choose_one").map_err(at)?;
+            s.codex = boolean(r, "codex").map_err(at)?;
+            s.discovery_mode = boolean(r, "discovery").map_err(at)?;
+            s.draft = boolean(r, "draft").map_err(at)?;
+            s.skip_hidden = boolean(r, "skip_hidden").map_err(at)?;
+            s.skippable = boolean(r, "skippable").map_err(at)?;
+            if s.choose_one || s.codex || s.discovery_mode || s.draft {
+                // `customCombatOpen`'s and `chooseOneOpen`'s screens are a fight's.
+                return Err(at(LoadError::unsupported(
+                    "a card choice (not a reward's cards) outside a fight",
+                )));
+            }
+            s.reward_group = cx
+                .cards(key(r, "reward_group").map_err(at)?)
+                .map_err(|e| at(e.at("reward_group")))?;
+            s.discovery_card = cx
+                .card_opt(key(r, "discovery_card").map_err(at)?)
+                .map_err(|e| at(e.at("discovery_card")))?;
+            // `bowlButton.isHidden` is not in the state: `open` and `reopen` show the button
+            // exactly while Singing Bowl is held (J:screens/CardRewardScreen.java:517-519,
+            // 477-484), a pick or the button's own click closes the screen, and no relic is
+            // gained or lost while it is up. One exception in the source: the first-time
+            // POWER_TIP (:538-549: a reward with a Power card on a profile that never saw the
+            // tip) hides the skip and the bowl buttons together; the bridge's profile is pinned
+            // with the tip seen (data/profile: `POWER_TIP`), and the skip button's flag, which
+            // the state holds, covers it all the same: no path shows the bowl button with the
+            // skip button hidden. `skipButton.screenDisabled` only delays a skip's click by one
+            // update (J:ui/buttons/SkipCardButton.java:42-72): not state.
+            s.bowl_hidden = !has_bowl || s.skip_hidden;
+            s.skip_screen_disabled = false;
+            // `rItem`: the state says whether it is set, the side value which item it is.
+            let item = side_value(extra, "screens")
+                .and_then(|x| side_value(x, "card_reward"))
+                .and_then(|x| side_value(x, "r_item"));
+            let r_item = match (boolean(r, "r_item").map_err(at)?, item) {
+                (false, _) => None,
+                (true, None) => {
+                    return Err(at(LoadError::unsupported(
+                        "a reward item's cards and no side value `screens.card_reward.r_item`",
+                    )));
+                }
+                (true, Some(i)) => {
+                    let i = as_i32(i)
+                        .ok()
+                        .and_then(|i| usize::try_from(i).ok())
+                        .filter(|&i| {
+                            g.ui.combat_reward.rewards.get(i).is_some_and(|it| {
+                                it.ty == RewardType::Card
+                                    && it.cards == g.ui.card_reward.reward_group
+                            })
+                        })
+                        .ok_or_else(|| {
+                            LoadError::bad("not the reward screen's item of these cards")
+                                .at("(extras).screens.card_reward.r_item")
+                        })?;
+                    Some(i)
+                }
+            };
+            g.ui.card_reward.r_item = r_item;
+        }
+        CurrentScreen::BossReward => {
+            let at = |e: LoadError| e.at("ui.boss_relic");
+            let r = key(u, "boss_relic").map_err(|e| e.at("ui"))?;
+            let s = &mut g.ui.boss_relic;
+            s.cancel_hidden = boolean(r, "cancel_hidden").map_err(at)?;
+            s.is_done = boolean(r, "is_done").map_err(at)?;
+            // New relic objects, not obtained (`BossRelicSelectScreen.open`).
+            s.relics = array(r, "relics")
+                .map_err(at)?
+                .iter()
+                .map(|id| relic_id(id).map(Relic::make_copy))
+                .collect::<Res<_>>()
+                .map_err(|e| at(e.at("relics")))?;
+        }
+        CurrentScreen::Grid => {
+            load_grid(g, key(u, "grid").map_err(|e| e.at("ui"))?, grid, cx)
+                .map_err(|e| e.at("ui.grid"))?;
+        }
+        other => {
+            return Err(
+                LoadError::unsupported(format!("screen {}", other.java_name())).at("ui.screen"),
+            );
+        }
+    }
+    // `CampfireUI.hideStuffTimer` is not in the state: it counts down from an option's click
+    // until `hidden` turns true (J:rooms/CampfireUI.java:132-136), and is new again before a
+    // click and after `reopen`. Between the two (a Smith's or Toke's grid opens there, and
+    // their effect completes the room only once `hidden` is set) the side value tells it.
+    if let Some(c) = g.room.campfire.as_mut() {
+        match side_value(extra, "campfire_hide_timer") {
+            Some(t) => {
+                // 0.5 at most (its start, J:rooms/CampfireUI.java:38) and only ever counted
+                // down; a value that is no number, or above its start, would never set
+                // `hidden`, and the Smith's or Toke's effect then never completes the room.
+                let at = |e: LoadError| e.at("(extras).campfire_hide_timer");
+                let t = as_f32(t).map_err(at)?;
+                if !(t.is_finite() && t <= 0.5) {
+                    return Err(at(LoadError::bad(format!(
+                        "{t} is no value of a timer counted down from 0.5"
+                    ))));
+                }
+                c.hide_stuff_timer = t.to_bits();
+            }
+            None if scope == Scope::Room && c.something_selected && !c.hidden => {
+                return Err(LoadError::unsupported(
+                    "a rest site's option chosen, its buttons not hidden yet, and no side \
+                     value `campfire_hide_timer`",
+                )
+                .at("room.campfire"));
+            }
+            None => {}
+        }
+    }
+    if g.room.class == RoomClass::ShopRoom {
+        // The stock behind the current screen.
+        if screen != CurrentScreen::Shop {
+            match shop {
+                Some(v) => {
+                    g.ui.shop_screen =
+                        shop_screen(v, &side_card).map_err(|e| e.at("(extras).screens.shop"))?;
+                }
+                None if scope == Scope::Room => {
+                    return Err(LoadError::unsupported(
+                        "the side value `screens.shop` (the stock behind the screen) is absent",
+                    ));
+                }
+                None => {}
+            }
+        }
+        // Not Java: whether the stock has been shown (`Shop::screen_opened`). The screen up, or
+        // waiting behind the current one, says so; else the side value, else a replica that saw
+        // it open in this room, else "not shown" (nothing reaches the env that the player has
+        // not seen), named. Decided wherever a stock is held: at a room's decision, and between
+        // rooms when the side values give the stock (a player can leave the merchant's room
+        // without ever opening the shop). Between rooms with no stock given (an older mod's
+        // side values) the flag keeps "shown": there is nothing to hide, and the room is being
+        // left ([`load_room`]).
+        let seen = side_value(extra, "shop_seen");
+        let up = screen == CurrentScreen::Shop || g.ui.previous_screen == Some(CurrentScreen::Shop);
+        if let Some(sh) = g.room.shop.as_mut()
+            && (scope == Scope::Room || shop.is_some())
+        {
+            sh.screen_opened = match seen {
+                _ if up => true,
+                Some(v) => as_bool(v).map_err(|e| e.at("(extras).shop_seen"))?,
+                None if hints.get("shop_seen").and_then(Value::as_bool) == Some(true) => true,
+                None => {
+                    approximate.push("shop.seen");
+                    false
+                }
+            };
+        }
+    }
     Ok(())
 }
 
@@ -2213,27 +3086,155 @@ fn load_am(g: &mut Game, a: &Value, cx: &LoadCx<'_>) -> Res<()> {
     Ok(())
 }
 
-/// `effects` (canonical_state.md §11): none may be pending.
+/// `effects` (canonical_state.md §11): none may be pending, but a rest site's Smith or Toke
+/// effect waiting on the grid it opened (the one logic effect a decision can stand under:
+/// `vfx::Effect::waits_on_grid`), whose record holds all of it.
 fn load_effects(g: &mut Game, e: &Value) -> Res<()> {
-    for k in ["list", "queue", "top_level", "top_level_queue"] {
-        if !array(e, k)?.is_empty() {
-            return Err(LoadError::unsupported("a pending effect").at(k));
+    let mut fx = EffectLists::default();
+    let grid = g.ui.screen == CurrentScreen::Grid && g.room.class == RoomClass::RestRoom;
+    for (k, list) in [
+        ("list", &mut fx.list),
+        ("queue", &mut fx.queue),
+        ("top_level", &mut fx.top_level),
+        ("top_level_queue", &mut fx.top_level_queue),
+    ] {
+        for r in array(e, k)? {
+            let one = || -> Res<Effect> {
+                let class = string(r, "class")?;
+                let smith = Effect::CampfireSmith {
+                    duration: 0,
+                    opened_screen: true,
+                };
+                let toke = Effect::CampfireToke {
+                    duration: 0,
+                    opened_screen: true,
+                };
+                let is_smith = class == smith.java_class();
+                if !grid || !(is_smith || class == toke.java_class()) {
+                    return Err(LoadError::unsupported(format!(
+                        "a pending effect ({class})"
+                    )));
+                }
+                let f = key(r, "f")?;
+                let duration = float(f, "duration").map_err(|e| e.at("f"))?;
+                if !boolean(f, "openedScreen").map_err(|e| e.at("f"))? {
+                    return Err(LoadError::unsupported(
+                        "a rest site's effect that has not opened its grid",
+                    ));
+                }
+                // Counted down from 1.5, and the grid opens once it is below 1.0
+                // (J:vfx/campfire/CampfireSmithEffect.java:24, 55; CampfireTokeEffect.java:23,
+                // 49): any other value is no state of the effect (one that is no number would
+                // never end it).
+                if !(duration.is_finite() && duration < 1.0) {
+                    return Err(LoadError::bad(format!(
+                        "{duration} is no duration of an effect that has opened its grid"
+                    ))
+                    .at("f.duration"));
+                }
+                let duration = duration.to_bits();
+                Ok(if is_smith {
+                    Effect::CampfireSmith {
+                        duration,
+                        opened_screen: true,
+                    }
+                } else {
+                    Effect::CampfireToke {
+                        duration,
+                        opened_screen: true,
+                    }
+                })
+            };
+            list.push(one().map_err(|e| e.at(k))?);
         }
     }
-    g.fx = EffectLists::default();
+    g.fx = fx;
     Ok(())
 }
 
-/// The states this reader takes (module docs "Prototype scope"), told by the state's own
-/// fields before anything is built: the map up over a complete room, or a fight under way with
-/// no screen up. A room's own decision outside a fight (an event's dialog, the merchant, a rest
-/// site, a chest, a reward's Proceed) has state the canonical state does not hold (the dialog's
-/// labels, the stock outside its screen, the Proceed button), so it is refused. Whether a
-/// fight's state is at a decision (no death, escape or relic pending, no turn ending) the
-/// loaded game tells itself: [`load`] ends with the engine's own decision test.
-fn in_scope(state: &Value) -> Res<()> {
+/// Which kind of state a state in scope is ([`in_scope`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scope {
+    /// The map up over a complete room.
+    Between,
+    /// A fight's plain turn decision.
+    Fight,
+    /// A room's own decision outside a fight: no screen up, or one of the room's screens.
+    Room,
+}
+
+/// The decision kinds a room's own decision outside a fight may be ([`Scope::Room`]).
+fn room_kind_in_scope(kind: DecisionKind) -> bool {
+    matches!(
+        kind,
+        DecisionKind::Shop
+            | DecisionKind::CombatReward
+            | DecisionKind::CardReward
+            | DecisionKind::BossRelic
+            | DecisionKind::Campfire
+            | DecisionKind::Chest
+            | DecisionKind::DeckSelect
+            // A done room's Proceed.
+            | DecisionKind::Map
+    )
+}
+
+/// The decision kinds a loaded game may stand at: the map between rooms (or a done room's
+/// Proceed), a fight's turn, and a room's own decisions in scope.
+pub fn kind_in_scope(kind: DecisionKind) -> bool {
+    matches!(kind, DecisionKind::Map | DecisionKind::CombatTurn) || room_kind_in_scope(kind)
+}
+
+/// The states this reader takes (module docs "Scope"), told by the state's own fields before
+/// anything is built:
+/// - the map up over a complete room;
+/// - a fight under way with no screen up;
+/// - outside a fight, by the room's class and the screen: the merchant's room with no screen
+///   up, and its shop screen; the reward screen (after a fight, from a chest, a relic's), the
+///   card reward opened from it or by a rest site's Dream Catcher, and the boss relics, in every
+///   room but an event's or Neow's; with no screen up, a rest site's options, a chest (closed,
+///   or open), and a done room's Proceed; a grid over master-deck cards or new ones (the
+///   campfire's Smith and Toke with their effect waiting, the shop's purge, a relic's pick,
+///   the confirmation grid). No screen may wait behind the current one but the reward screen
+///   or the shop (a grid over the boss relics is refused: their list is not in the state);
+/// - in an event's room, the reward screen (its card rewards, a grid over it) of the seven
+///   classes whose Proceed opens the map (the fights' events and the Lab), once the room is
+///   complete: the event is over.
+///
+/// Everything else is refused: a screen up in a fight (an action is suspended behind it), a
+/// room's decision not listed, and every other decision of an event's or Neow's room, a reward
+/// screen that closes back to the dialog too (the dialog's labels, its statics and four
+/// classes' own fields are not in the state). Whether the state is at a decision (no death,
+/// escape or relic pending, no turn ending, the Proceed button out) the loaded game tells
+/// itself: [`load`] ends with the engine's own decision test.
+fn in_scope(state: &Value) -> Res<Scope> {
+    let scope = scope_of(state)?;
+    // A screen waiting behind the current one is reopened with its contents when the current
+    // one closes (`openPreviousScreen`): outside the map between rooms those must come with the
+    // state, which they do for the reward screen and the shop (the side values'), not for the
+    // boss relics or any other.
+    if scope == Scope::Room {
+        match key(key(state, "ui")?, "previous_screen")? {
+            Value::Null => {}
+            v if matches!(v.as_str(), Some("COMBAT_REWARD" | "SHOP")) => {}
+            v => {
+                return Err(LoadError::unsupported(format!(
+                    "a screen waiting behind the current one whose contents are not in the \
+                     state ({})",
+                    as_str(v).map_err(|e| e.at("ui.previous_screen"))?
+                ))
+                .at("ui.previous_screen"));
+            }
+        }
+    }
+    Ok(scope)
+}
+
+/// [`in_scope`] by the screen, the room's phase and its class.
+fn scope_of(state: &Value) -> Res<Scope> {
     let room = key(state, "room")?;
     let phase = string(room, "phase").map_err(|e| e.at("room"))?;
+    let class = string(room, "class").map_err(|e| e.at("room"))?;
     let screen = string(key(state, "ui")?, "screen").map_err(|e| e.at("ui"))?;
     match (screen, phase) {
         ("MAP", "COMPLETE") => {
@@ -2243,9 +3244,9 @@ fn in_scope(state: &Value) -> Res<()> {
             // screen's contents only while it is the current one. Proceed's own value is
             // COMBAT_REWARD (J:ui/buttons/ProceedButton.java:128-130).
             match key(key(state, "ui")?, "previous_screen")? {
-                Value::Null => Ok(()),
+                Value::Null => Ok(Scope::Between),
                 v if as_str(v).map_err(|e| e.at("ui.previous_screen"))? == "COMBAT_REWARD" => {
-                    Ok(())
+                    Ok(Scope::Between)
                 }
                 v => Err(LoadError::unsupported(format!(
                     "the map over a waiting screen ({})",
@@ -2260,14 +3261,73 @@ fn in_scope(state: &Value) -> Res<()> {
             {
                 return Err(LoadError::unsupported("a fight starting or over").at("room"));
             }
-            Ok(())
+            Ok(Scope::Fight)
         }
         ("MAP", _) => Err(
             LoadError::unsupported(format!("the map over a room in phase {phase}"))
                 .at("room.phase"),
         ),
+        (_, "COMBAT") => Err(LoadError::unsupported(format!(
+            "screen {screen} in a fight (an action is suspended behind it)"
+        ))
+        .at("ui.screen")),
+        (_, _)
+            if [RoomClass::EventRoom, RoomClass::NeowRoom]
+                .iter()
+                .any(|c| c.java_class() == class) =>
+        {
+            // The reward screen of an event that is over: Proceed opens the map for seven
+            // classes (J:ui/buttons/ProceedButton.java:117-131: the fights' events and the
+            // Lab), so their dialog is not shown again; every other class's closes back to
+            // its dialog.
+            let event = room
+                .get("event")
+                .and_then(|e| e.get("class"))
+                .and_then(Value::as_str);
+            let to_map = [
+                EventId::Mushrooms,
+                EventId::MaskedBandits,
+                EventId::DeadAdventurer,
+                EventId::Lab,
+                EventId::Colosseum,
+                EventId::MysteriousSphere,
+                EventId::MindBloom,
+            ]
+            .iter()
+            .any(|e| Some(e.java_class()) == event);
+            if to_map
+                && phase == "COMPLETE"
+                && matches!(screen, "COMBAT_REWARD" | "CARD_REWARD" | "GRID")
+            {
+                return Ok(Scope::Room);
+            }
+            Err(LoadError::unsupported(format!(
+                "an event's room outside a fight (screen {screen}): its dialog is not in the \
+                 state"
+            ))
+            .at("room.class"))
+        }
+        ("NONE" | "SHOP", _) if class == RoomClass::ShopRoom.java_class() => Ok(Scope::Room),
+        ("COMBAT_REWARD" | "CARD_REWARD" | "BOSS_REWARD", _) => Ok(Scope::Room),
+        ("GRID", _) => Ok(Scope::Room),
+        // A rest site, a chest's room, a fight's room once it is over (the Act-3 boss's, which
+        // drops nothing): the options, the chest, or Proceed.
+        ("NONE", _)
+            if [
+                RoomClass::RestRoom,
+                RoomClass::TreasureRoom,
+                RoomClass::TreasureRoomBoss,
+                RoomClass::MonsterRoom,
+                RoomClass::MonsterRoomElite,
+                RoomClass::MonsterRoomBoss,
+            ]
+            .iter()
+            .any(|c| c.java_class() == class) =>
+        {
+            Ok(Scope::Room)
+        }
         ("NONE", _) => Err(LoadError::unsupported(format!(
-            "a room's own decision outside a fight (phase {phase})"
+            "a room's own decision outside a fight (phase {phase}, {class})"
         ))
         .at("room.phase")),
         _ => Err(LoadError::unsupported(format!("screen {screen}")).at("ui.screen")),

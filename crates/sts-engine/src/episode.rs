@@ -264,10 +264,8 @@ impl Episode {
         })?;
         // A state the reader takes stands at a decision: the loaded game must be at one as it
         // is (a pass would mean something was pending: a death, a relic's fly-in, a turn's end),
-        // and of the two kinds in scope.
-        if e.game.passes != passes
-            || !matches!(e.last.kind, DecisionKind::Map | DecisionKind::CombatTurn)
-        {
+        // and of the kinds in scope.
+        if e.game.passes != passes || !crate::canonical::load::kind_in_scope(e.last.kind) {
             return Err(crate::canonical::load::LoadError::unsupported(format!(
                 "the state is not at a decision the reader takes (the loaded game went on {} \
                  passes to {})",

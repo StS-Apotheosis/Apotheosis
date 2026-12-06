@@ -223,6 +223,19 @@ def game_files(root: Optional[Path] = None, environ: Optional[dict] = None) -> G
     return dataclasses.replace(files, **over) if over else files
 
 
+def no_game_json(root: Path, environ: Optional[dict] = None) -> str | None:
+    """What to tell a player when a launch from ``root`` has no ``game.json`` to read (None when it has one, or
+    ``SELFSTS_GAME_JSON`` names one): the folder that was searched and what to do. ``./play`` reads ``game.json`` only
+    in the folder it runs from, the one that holds ``play`` and ``setup_game.py``; a player who ran the setup, or
+    ``./play``, from another folder saw only that a development file was missing (a player's report, 2026-12-05)."""
+    environ = os.environ if environ is None else environ
+    if environ.get("SELFSTS_GAME_JSON") or (root / GAME_JSON).exists():
+        return None
+    return (f"no {GAME_JSON} in {root}, the folder this runs from (the one that holds `play` and `setup_game.py`). Open a "
+            f"terminal in that folder and run `uv run python setup_game.py`, then `play` again. A {GAME_JSON} written in "
+            "another folder is not read: copy it here, or name it with SELFSTS_GAME_JSON")
+
+
 # The game build the engine was checked against (data/profile/jar.sha256 pins its jar): V2.2 of 12-13-2020, the GOG build.
 CHECKED_VERSION = (2, 2)
 # `CardCrawlGame.VERSION_NUM` ("[V2.2] (12-13-2020)"), read from the class's constant pool in the jar.
@@ -249,7 +262,9 @@ def jar_check(jar: Path, pinned: str | None = None) -> tuple[bool, str | None]:
     desktop game's rules; the agent stops a run at the first difference anyway); an older or unreadable one is refused
     (``launch --no-check-jar`` plays it all the same)."""
     if not jar.exists():
-        return False, f"missing {jar}: find your game first (setup_game.py in a release folder; notes/operations.md here)"
+        return False, (f"missing {jar}: the game's jar is not there. Run `uv run python setup_game.py` again in the folder "
+                       "that holds `play` (it finds the game and writes game.json); a development checkout: "
+                       "notes/operations.md")
     if pinned is None:
         pinned = (repo_root() / "data/profile/jar.sha256").read_text().split()[0]
     if sha256_file(jar) == pinned:
@@ -428,7 +443,9 @@ def prepare(game: Path, files: GameFiles, agent_command: str, *, check_jar: bool
     if check_jar:  # (`jar_check`: the pinned build silently, V2.2 or newer with a note, older refused)
         playable, note = jar_check(jar, (profile_dir / "jar.sha256").read_text().split()[0])
         if not playable:
-            raise SystemExit(f"refusing to run: {note}")
+            # (No jar and no game.json: a player who has not run the setup in this folder. The folder searched says more
+            # than the development layout's missing file.)
+            raise SystemExit(f"refusing to run: {(not jar.exists() and no_game_json(root)) or note}")
         if note:
             print(f"[launch] {note}", flush=True)
     profile = pinned_profile(profile_dir)

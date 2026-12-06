@@ -71,7 +71,7 @@ jobs:
           python -m venv "$RUNNER_TEMP/venv311"
           if [ -x "$RUNNER_TEMP/venv311/Scripts/python.exe" ]; then py="$RUNNER_TEMP/venv311/Scripts/python.exe"; else py="$RUNNER_TEMP/venv311/bin/python"; fi
           "$py" -m pip install --quiet engine/dist/*.whl
-          PYTHONPATH=python "$py" engine/smoke.py --net models/pi3c10
+          PYTHONPATH=python "$py" engine/smoke.py --expect-rng-fix --net models/pi3c10
       # The abi3 wheel on the newest Python the release's .python-version names (3.13): the engine alone.
       - uses: actions/setup-python@v5
         with:
@@ -82,7 +82,7 @@ jobs:
           python -m venv "$RUNNER_TEMP/venv313"
           if [ -x "$RUNNER_TEMP/venv313/Scripts/python.exe" ]; then py="$RUNNER_TEMP/venv313/Scripts/python.exe"; else py="$RUNNER_TEMP/venv313/bin/python"; fi
           "$py" -m pip install --quiet engine/dist/*.whl
-          "$py" engine/smoke.py
+          "$py" engine/smoke.py --expect-rng-fix
       - uses: actions/upload-artifact@v4
         with:
           name: wheel-${{ matrix.name }}

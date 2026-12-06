@@ -850,46 +850,8 @@ fn visit_located_and_held(g: &Game, v: &mut dyn FnMut(CardRef)) {
 /// registry.
 pub fn dump(g: &Game, registry: &mut OrphanRegistry) -> Value {
     registry.enter_epoch(g);
-    // Step 1 (master deck), then 2–10, then 11 (orphans).
-    let mut keys: Vec<CardKey> = Vec::new();
-    let mut ord: BTreeMap<u32, usize> = BTreeMap::new();
-    let add = |g: &Game, k: CardKey, keys: &mut Vec<CardKey>, ord: &mut BTreeMap<u32, usize>| {
-        let uid = card_of(g, k).uid;
-        if let std::collections::btree_map::Entry::Vacant(e) = ord.entry(uid) {
-            e.insert(keys.len());
-            keys.push(k);
-        }
-    };
-    for i in 0..g.player.master_deck.len() {
-        add(g, CardKey::Master(i), &mut keys, &mut ord);
-    }
-    let mut reached: Vec<CardRef> = Vec::new();
-    visit_located_and_held(g, &mut |c| reached.push(c));
-    for &c in &reached {
-        add(g, CardKey::Arena(c), &mut keys, &mut ord);
-    }
-    let mut is_reached = vec![false; g.cards.len()];
-    for &c in &reached {
-        if let Some(i) = arena_slot(g, c) {
-            is_reached[i] = true;
-        }
-    }
-    let orphans: Vec<CardRef> = registry
-        .members
-        .iter()
-        .copied()
-        .filter(|&c| !arena_slot(g, c).is_some_and(|i| is_reached[i]))
-        .collect();
-    for &c in &orphans {
-        add(g, CardKey::Arena(c), &mut keys, &mut ord);
-    }
-    // uuid classes: renumbered in ordinal order (§5.2), before any record is built (a `uuid`
-    // field reads them, §13).
-    let mut uuids: BTreeMap<u32, i64> = BTreeMap::new();
-    for &k in &keys {
-        let n = uuids.len() as i64;
-        uuids.entry(card_of(g, k).uuid).or_insert(n);
-    }
+    let (keys, ord, orphans) = card_table(g, &registry.members);
+    let uuids = uuid_classes(g, &keys);
     let cx = DumpCx { g, ord, uuids };
     let mut cards = Vec::with_capacity(keys.len());
     for &k in &keys {
@@ -900,6 +862,206 @@ pub fn dump(g: &Game, registry: &mut OrphanRegistry) -> Value {
     let state = build(&cx, cards, &orphans);
     registry.join_piles(g);
     state
+}
+
+/// The card table of a dump point (canonical_state.md §5.1): the card objects in ordinal order
+/// (step 1, the master deck; steps 2–10, every located or held card; step 11, the orphans among
+/// `members`), each object's ordinal by its `uid`, and the orphans.
+#[allow(clippy::type_complexity)]
+fn card_table(g: &Game, members: &[CardRef]) -> (Vec<CardKey>, BTreeMap<u32, usize>, Vec<CardRef>) {
+    let mut keys: Vec<CardKey> = Vec::new();
+    let mut ord: BTreeMap<u32, usize> = BTreeMap::new();
+    for i in 0..g.player.master_deck.len() {
+        add_card(g, CardKey::Master(i), &mut keys, &mut ord);
+    }
+    let mut reached: Vec<CardRef> = Vec::new();
+    visit_located_and_held(g, &mut |c| reached.push(c));
+    for &c in &reached {
+        add_card(g, CardKey::Arena(c), &mut keys, &mut ord);
+    }
+    let mut is_reached = vec![false; g.cards.len()];
+    for &c in &reached {
+        if let Some(i) = arena_slot(g, c) {
+            is_reached[i] = true;
+        }
+    }
+    let orphans: Vec<CardRef> = members
+        .iter()
+        .copied()
+        .filter(|&c| !arena_slot(g, c).is_some_and(|i| is_reached[i]))
+        .collect();
+    for &c in &orphans {
+        add_card(g, CardKey::Arena(c), &mut keys, &mut ord);
+    }
+    (keys, ord, orphans)
+}
+
+/// A card object joins the table at the next ordinal, unless its `uid` is in it.
+fn add_card(g: &Game, k: CardKey, keys: &mut Vec<CardKey>, ord: &mut BTreeMap<u32, usize>) {
+    let uid = card_of(g, k).uid;
+    if let std::collections::btree_map::Entry::Vacant(e) = ord.entry(uid) {
+        e.insert(keys.len());
+        keys.push(k);
+    }
+}
+
+/// The uuid classes of a card table (§5.2): each distinct `Card::uuid`, numbered in ordinal
+/// order, before any record is built (a `uuid` field reads them, §13).
+fn uuid_classes(g: &Game, keys: &[CardKey]) -> BTreeMap<u32, i64> {
+    let mut uuids: BTreeMap<u32, i64> = BTreeMap::new();
+    for &k in keys {
+        let n = uuids.len() as i64;
+        uuids.entry(card_of(g, k).uuid).or_insert(n);
+    }
+    uuids
+}
+
+/// Not the canonical state: the lists of the static screens outside their screen, for the
+/// reader's side values ([`crate::canonical::load::extras`]: `screens.shop`,
+/// `screens.combat_reward.rewards`, `screens.cards`).
+#[derive(Debug)]
+pub(crate) struct SideLists {
+    /// The shop screen's record (`ui.shop`'s keys), in a shop room whose merchant holds a stock.
+    pub shop: Option<Value>,
+    /// The reward screen's items (the reward item records of `ui.combat_reward.rewards`).
+    pub rewards: Option<Value>,
+    /// With `rewards`: per item, the index in `room.rewards` of the room's item it copies.
+    pub room_slots: Option<Value>,
+    /// The card records of the cards those two name that the state's card table does not hold.
+    pub cards: Vec<Value>,
+}
+
+/// [`SideLists`] of `g`, written by this writer's own screen functions over the state's card
+/// table continued (the table of a dump with no registry behind it, then each card the two
+/// lists hold that it lacks, in the order the lists name them: the shop's colored then
+/// colorless cards, then the reward items' cards in list order). A card of the state's table is
+/// named by its ordinal there (an int), any other as `"x<k>"`, its record `cards[k]`: a card
+/// record (§5.3) whose `uuid` is the state's class number when a card of the state's table
+/// holds the same UUID, else `-(1 + j)`, `j` numbering the UUID classes met only among these
+/// cards in their order. A list one of whose cards is no longer in the card arena (a list a
+/// later fight in the same room outlived) can never be shown again: it is left out.
+///
+/// An item's room slot is written while the room's list holds that item (Java's
+/// `room.rewards.indexOf(item)`): the reward screen's list outlives its room across an act's
+/// end (`nextRoomTransition` clears it, the dungeon's constructor does not), where its items
+/// are no room's and name no key link.
+pub(crate) fn side_lists(g: &Game) -> SideLists {
+    let (mut keys, mut ord, _) = card_table(g, &[]);
+    let n = keys.len();
+    let state_classes = uuid_classes(g, &keys).len() as i64;
+    let live = |c: CardRef| arena_slot(g, c).is_some();
+    let s = &g.ui.shop_screen;
+    let shop = g.room.class == RoomClass::ShopRoom
+        && g.room.shop.as_ref().is_some_and(|sh| sh.merchant.is_some())
+        && s.colored_cards
+            .iter()
+            .chain(&s.colorless_cards)
+            .all(|c| live(c.card));
+    let rw: Vec<RewardItem> =
+        g.ui.combat_reward
+            .rewards
+            .iter()
+            .map(|it| {
+                let mut it = it.clone();
+                it.room_slot = it.room_slot.filter(|&s| {
+                    g.room
+                        .rewards
+                        .get(s as usize)
+                        .is_some_and(|r| same_item(&it, r))
+                });
+                if it.room_slot.is_none() {
+                    it.relic_link = None;
+                }
+                it
+            })
+            .collect();
+    let rw = &rw;
+    let rewards = rw.iter().all(|it| it.cards.iter().all(|&c| live(c)));
+    if shop {
+        for c in s.colored_cards.iter().chain(&s.colorless_cards) {
+            add_card(g, CardKey::Arena(c.card), &mut keys, &mut ord);
+        }
+    }
+    if rewards {
+        for it in rw {
+            for &c in &it.cards {
+                add_card(g, CardKey::Arena(c), &mut keys, &mut ord);
+            }
+        }
+    }
+    let uuids = uuid_classes(g, &keys);
+    let cx = DumpCx { g, ord, uuids };
+    let refs = |v: &mut Value, k: &str| {
+        if let Value::Obj(m) = v
+            && let Some(Value::Arr(l)) = m.get_mut(k)
+        {
+            for r in l {
+                if let Value::Int(o) = *r
+                    && o as usize >= n
+                {
+                    *r = Value::Str(format!("x{}", o as usize - n));
+                }
+            }
+        }
+    };
+    let shop = shop.then(|| {
+        let mut v = shop_record(&cx);
+        refs(&mut v, "colored_cards");
+        refs(&mut v, "colorless_cards");
+        v
+    });
+    let rewards = rewards.then(|| {
+        let mut v = reward_items(&cx, rw, false);
+        if let Value::Arr(items) = &mut v {
+            for it in items {
+                refs(it, "cards");
+            }
+        }
+        v
+    });
+    let cards = keys[n..]
+        .iter()
+        .map(|&k| {
+            let c = card_of(g, k);
+            let class = cx.uuids[&c.uuid];
+            record_card(
+                &cx,
+                c,
+                if class < state_classes {
+                    class
+                } else {
+                    -(1 + class - state_classes)
+                },
+            )
+        })
+        .collect();
+    let room_slots = rewards.is_some().then(|| {
+        Value::Arr(
+            rw.iter()
+                .map(|it| Value::opt(it.room_slot, |s| Value::Int(s as i64)))
+                .collect(),
+        )
+    });
+    SideLists {
+        shop,
+        rewards,
+        room_slots,
+        cards,
+    }
+}
+
+/// Whether a reward screen's item and a room's are one Java object as far as their fields say
+/// (the screen's list shares the room's objects, J:screens/CombatRewardScreen.java:69): the
+/// dumped fields but the key link, which is an index of each list.
+pub(crate) fn same_item(a: &RewardItem, b: &RewardItem) -> bool {
+    a.ty == b.ty
+        && a.gold_amt == b.gold_amt
+        && a.bonus_gold == b.bonus_gold
+        && a.relic.as_ref().map(|r| r.id) == b.relic.as_ref().map(|r| r.id)
+        && a.potion.as_ref().map(|p| p.id) == b.potion.as_ref().map(|p| p.id)
+        && a.cards == b.cards
+        && a.is_done == b.is_done
+        && a.ignore_reward == b.ignore_reward
 }
 
 /// The canonical state with a fresh (empty) orphan registry: deterministic, for uses outside

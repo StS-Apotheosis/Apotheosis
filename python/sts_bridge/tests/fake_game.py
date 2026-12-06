@@ -65,6 +65,7 @@ import copy
 import json
 from pathlib import Path
 
+from sts_bridge import recover
 from sts_bridge.compare import EVENT_ID, PLAYER_CLASS, compare, grid_cards, last_card_type
 from sts_bridge.translate import Translator, Unsupported, _match_position
 
@@ -420,6 +421,12 @@ def dry_run(sh, choose, max_decisions: int = 6000, max_seconds: float = 120.0) -
     return out
 
 
+class Hung(BaseException):
+    """The agent waits for a message the game will never send (`FakeGame.recv` after a ``wait`` CommunicationMod does
+    not answer): in the real game the run would stand still for ever. A BaseException, so that no ``except Exception``
+    of the agent's takes it for a failure of its own."""
+
+
 class FakeGame:
     """The game's end of `agent.Link` (``send``, ``recv``, ``log``) over an engine episode of its
     own (`message` of its state): what `agent.run_shadow` plays in an end-to-end test.
@@ -522,9 +529,12 @@ class FakeGame:
       the agent's request (the datagram the real game reads on the overlay's port; the agent finds the method on its
       link and sends there instead), and the reply rides the first message the game builds after it at an idle moment
       (``selfsts.canon``: its engine's state as the real mod writes it, with a registry of its own, so ``orphans``
-      empty and the orphans' card records dropped (`mod_state`), the hash of those bytes, ``extras_json()`` as an
-      object without its null values (CommunicationMod's Gson drops them), the engine's field digest, the width and
-      height); the link's ``canons`` keeps each reply that passed, as `agent.Link`'s does. As the mod: the latest
+      empty and the orphans' card records dropped (`mod_state`), the hash of those bytes, ``extras_json()`` in the
+      form ``canon_form`` names (`recover.extras_form`): ``"text"``, a string holding the side values' JSON, as the
+      mod's version 21 sends them (the default with ``mod`` 21); ``"object"``, the map without its null values at any
+      depth, as CommunicationMod's Gson writes a map and version 20's jar sent it (the default below 21);
+      ``"wrapped"``, ``{"json": "<the text>"}``, what a jar built between the two sent in the real game), the engine's
+      field digest, the width and height); the link's ``canons`` keeps each reply that passed, as `agent.Link`'s does. As the mod: the latest
       request replaces a pending one, and a seq already answered is not answered again. ``canon_delay``: the reply
       only after that many more messages (the mod's "not a dumpable moment yet"); ``canon_width``: the window's width,
       every ``draw_x`` of the state written at it (a value whose rescale by `recover.rescale_x` gives the engine's own
@@ -535,7 +545,19 @@ class FakeGame:
       carrier is the state written and a second message, read in the same batch, shows the game moved on. Each reply
       carries the mod's timings (``ms``, ``fields_ms``). ``canon_requests``
       lists each request that arrived (the commands sent before it, its seq), ``canon_replies`` each reply (its seq,
-      the engine's input count and decision kind, the commands sent before it)."""
+      the engine's input count and decision kind, the commands sent before it). **Where the mod answers:** with
+      ``mod`` 21 at every settled decision of the player's as far as the engine tells (`_settled_decision`: every
+      decision kind but a transform grid's confirm step and the run's end, `selfsts.canon.Dumpable`'s rule); with
+      ``mod`` 20 wherever a message is built, as before (the real version 20 answers at fewer moments, a fight's
+      plain turn and the map between rooms: the agent's `recover.may_report` keeps its autoplay polls to those).
+    - **A ``wait`` CommunicationMod does not answer** (GameStateListener.java:165-167: in a fight with the end turn
+      queued its timeout is never counted down; the engine's ``player.end_turn_queued``, e.g. at Nilry's Codex's
+      choice at the turn's end): the fake does not answer it either. A human's click at that poll is still reported
+      (the state it settles into); otherwise no message comes, and a `recv` then raises `Hung` (the real run would
+      stand still). ``state`` is always answered. ``unanswerable_waits`` counts those ``wait``s, and the ``wait``s
+      received with a request pending at a screen the mod writes no state at (`recover.may_report`: a poll that
+      cannot bring a reply): the agent must send none of either. `pace` is the agent's own clock between two
+      ``state`` polls (`agent.Link.pace`): the playtime moves on, nothing sleeps (``paced``: the seconds so far)."""
 
     MENU = {"in_game": False, "ready_for_command": True, "available_commands": ["start", "state"]}
 
@@ -549,7 +571,7 @@ class FakeGame:
                  discard_souls: float | None = None, exhaust_effects: float | None = None, human=None,
                  autoplay: bool = True, start_as: str | None = None, canon_delay: int = 0, canon_width: int = 1280,
                  canon_corrupt: bool = False, canon_error: str | None = None, canon_drop: int = 0,
-                 canon_skew: bool = False):
+                 canon_skew: bool = False, canon_form: str | None = None):
         self.content, self.stop, self.tip, self.beyond_events = content, stop, tip, beyond_events
         self.final_act, self.facing_patch, self.portal_open = final_act, facing_patch, portal_open
         self.shuffle_exhaust = shuffle_exhaust
@@ -583,10 +605,19 @@ class FakeGame:
         self.canon_delay, self.canon_width = canon_delay, canon_width
         self.canon_corrupt, self.canon_error = canon_corrupt, canon_error
         self.canon_drop, self.canon_skew = canon_drop, canon_skew
+        self.canon_form = ("text" if mod >= 21 else "object") if canon_form is None else canon_form
+        if self.canon_form not in ("text", "object", "wrapped"):
+            raise ValueError(f"canon_form {canon_form!r}: text, object or wrapped")
         self.canon_answered: set[int] = set()
         self.moved_on: dict | None = None
         self.canon_pending: list[int] | None = None  # the request awaiting its reply: [seq, messages still to pass]
         self.canon_requests: list[tuple[int, int]] = []
+        # `wait`s CommunicationMod would not answer (the end turn queued in a fight), and `wait`s received with a request
+        # pending at a screen the real mod writes no state at (`recover.may_report`): the agent must send none (class docs).
+        self.unanswerable_waits = 0
+        self.hung: str | None = None  # the `wait` left unanswered (`recv` then raises `Hung`)
+        self.paced = 0.0  # the seconds the agent let pass between its ``state`` polls (`pace`)
+        self.last_out: dict | None = None
         self.canon_replies: list[dict] = []
         self.canons: dict[int, tuple[dict, dict]] = {}  # (the link's, `agent.Link.canons`)
         # This combat's shuffled exhaust sets: positions in the engine's exhaust pile, in the game's
@@ -612,9 +643,17 @@ class FakeGame:
     def log(self, msg: str) -> None:
         self.logs.append(msg)
 
+    def pace(self, seconds: float) -> None:
+        """`agent.Link.pace`: the game runs on ``seconds`` before the agent's next ``state`` poll (no sleep here)."""
+        self.playtime += seconds
+        self.paced += seconds
+
     def recv(self) -> dict | None:
         if self.surplus:
             return self._keep(self.surplus.pop(0))
+        if self.next is None and self.hung is not None:
+            raise Hung(f"the agent waits for the answer to {self.hung!r}, which CommunicationMod never sends (in a fight "
+                       f"with the end turn queued: GameStateListener.java:165-167); sent so far: {self.sent[-5:]}")
         msg, self.next = self.next, None
         if self.moved_on is not None:
             self.surplus.append(self.moved_on)  # (``canon_skew="after"``: the game moved on after the carrier)
@@ -669,13 +708,14 @@ class FakeGame:
     def _out(self, msg: dict) -> dict:
         """A message the game sends, built from its engine as it stands: the reply to the pending request rides it when
         the moment is dumpable (a state of the run, idle, no tip up, ``canon_delay`` messages after the request)."""
+        self.last_out = msg
         if self.canon_pending is None or self.ep is None or "game_state" not in msg or "error" in msg \
                 or self.tip_phase is not None or not msg.get("in_game", True):
             return msg
         if self.canon_pending[1] > 0:
             self.canon_pending[1] -= 1
             return msg
-        if not self.idle:
+        if not self.idle or (self.mod >= 21 and not self._settled_decision()):
             return msg
         seq, self.canon_pending = self.canon_pending[0], None
         self.canon_answered.add(seq)
@@ -689,6 +729,23 @@ class FakeGame:
                 msg = self.current()
         msg["game_state"].setdefault("selfsts", {})["canon"] = reply
         return msg
+
+    def _settled_decision(self) -> bool:
+        """Whether the bridge mod's version 21 writes a state where the engine stands (java/canon's ``Dumpable``, as far
+        as an engine at a decision tells): at every decision kind but a transform grid's confirm step (its preview timer
+        runs on real time: ``transformPreview``) and the run's end (``dead``, ``victory``)."""
+        if self.ep.kind == "TERMINAL":
+            return False
+        grid = self.state()["ui"].get("grid") or {}
+        return not (self.ep.kind == "GRID_SELECT" and grid.get("for_transform") and grid.get("confirm_screen_up"))
+
+    def _wait_unanswered(self) -> bool:
+        """Whether CommunicationMod would leave a ``wait`` sent now unanswered (class docs): in a fight with the end turn
+        queued."""
+        if self.ep is None or self.tip_phase is not None or self.ep.kind == "TERMINAL":
+            return False
+        st = self.state()
+        return st["room"]["phase"] == "COMBAT" and bool(st["player"].get("end_turn_queued"))
 
     def _canon(self, seq: int) -> dict:
         """The reply of request ``seq`` from the engine as it stands (class docs)."""
@@ -705,7 +762,15 @@ class FakeGame:
         h = fnv1a64(state.encode("utf-8"))
         if self.canon_corrupt:
             h = f"0x{int(h, 16) ^ 1:016x}"
-        return {"seq": seq, "state": state, "hash": h, "extras": without_nulls(json.loads(self.ep.extras_json())),
+        text = self.ep.extras_json()
+        if self.mod >= 21:
+            # (The game has no such value: ``courier_counter`` is the engine's own stream's count, which the mod leaves
+            # out by design; `recover.check_diffs` names it ``engine_only``.)
+            from sts_bridge.recover import dumps
+
+            text = dumps({k: v for k, v in json.loads(text).items() if k != "courier_counter"})
+        extras = {"text": text, "wrapped": {"json": text}}.get(self.canon_form) or without_nulls(json.loads(text))
+        return {"seq": seq, "state": state, "hash": h, "extras": extras,
                 "fields_digest": canonical_fields_json()[1], "width": self.canon_width, "height": self.canon_width * 9 // 16,
                 "ms": 2, "fields_ms": 197}
 
@@ -713,7 +778,11 @@ class FakeGame:
         self.sent.append(command)
         self.times.append((command, self.playtime))
         tok = command.split()
+        self.hung = None
+        unanswered = tok[0] == "wait" and self._wait_unanswered()
         if tok[0] == "wait":
+            if unanswered or (self.canon_pending is not None and not recover.may_report(self.last_out)):
+                self.unanswerable_waits += 1
             self.playtime += int(tok[1]) / 60
         else:
             self.playtime += self.dt
@@ -737,6 +806,9 @@ class FakeGame:
             if self.ep is not None and self.tip_phase is None and self._human(command, True):
                 if self.echo:
                     self.late, self.echo = self.next, False
+                return
+            if unanswered and self.ep is not None:
+                self.next, self.hung = None, command  # (no answer will come: `recv` says so)
                 return
             self.next = self.current() if self.ep is not None else dict(self.MENU)
         elif self.tip_phase is not None:
@@ -1191,13 +1263,18 @@ def _one(job: tuple) -> dict:
 
     from sts_env import VecEnv
 
+    from sts_bridge import rngfix
     from sts_bridge.net import Net, model_files
     from sts_bridge.shadow import Shadow
     from sts_bridge.take import Taker
 
     model, asc, seed, stop, max_decisions, max_seconds, final_act, seek, take, search, policy, character, e2e = job
+    # A rehearsal under the RNG Fix mod's seeding (sts_bridge.rngfix: an engine with the mode, and
+    # ``SELF_STS_RNG_FIX=1`` in this command's environment): the fake game and the shadow both seed as the mod does.
+    rng_fix = rngfix.apply()
     row = {"model": model.rstrip("/").rsplit("/", 1)[-1] if policy == "net" else f"{policy}-{character}",
-           "ascension": asc, "seed": seed, "stop": stop, **({"final_act": True} if final_act else {})}
+           "ascension": asc, "seed": seed, "stop": stop, **({"final_act": True} if final_act else {}),
+           **({"rng_fix": True} if rng_fix else {})}
     if e2e:
         return {**row, **_end_to_end(model, policy, character, asc, seed, stop, final_act, take, max_seconds)}
     if policy == "net":

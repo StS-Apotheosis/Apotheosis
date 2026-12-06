@@ -2,6 +2,7 @@ package selfsts.bridge;
 
 import com.google.gson.JsonParser;
 import com.megacrit.cardcrawl.core.Settings;
+import com.megacrit.cardcrawl.dungeons.AbstractDungeon;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Paths;
@@ -26,11 +27,17 @@ import selfsts.canon.Json;
  *       request replaces a pending one.
  *   <li><b>Reply</b> ({@link #reply}, from {@link RngStatePatch}'s postfix, on the game thread, in the
  *       call that builds CommunicationMod's state message): when a request is pending and {@link
- *       Dumpable} says the moment is one the engine adopts, {@code selfsts.canon} = {@code {seq, state,
+ *       Dumpable} says the game stands at a settled decision (since version 21 every kind of one, not only the map
+ *       between rooms and a fight's plain turn; the engine's reader refuses, as {@code unsupported}, a state it
+ *       does not take, and the agent asks again), {@code selfsts.canon} = {@code {seq, state,
  *       hash, extras, fields_digest, width, height}}: the canonical state's text as a string (the
  *       oracle's writer, {@link Canon#dump}, with a new registry and no dump-point update, so {@code
  *       orphans} is {@code []}), its FNV-1a-64 ({@code 0x%016x}, the writer's), the side values ({@link
- *       Extras}), the field list's digest (FNV-1a-64 of the file's bytes) and the window's {@code
+ *       Extras#snapshot}: read in the state's own traversal, since their lists name cards by the state's
+ *       card table), also as a string holding the canonical writer's text of their object, so that a
+ *       record's null members reach the agent ({@link #assemble}: a map handed to CommunicationMod's Gson
+ *       loses them, and an object of our own is written by its fields; version 20's jar sent the map), the
+ *       field list's digest (FNV-1a-64 of the file's bytes) and the window's {@code
  *       Settings.WIDTH} and {@code HEIGHT} ({@code draw_x} stays in the window's units: the agent
  *       rescales), and {@code ms} and {@code fields_ms}, the milliseconds this reply's build and the
  *       field list's one parse took. The request is then answered. At a moment that is not dumpable
@@ -38,7 +45,12 @@ import selfsts.canon.Json;
  *       replaced.
  *   <li><b>Errors:</b> any {@code Throwable} while building answers {@code {seq, error}} (the class and
  *       message); after {@link #MAX_ERRORS} in a row the mod stops trying until the game restarts (a
- *       latch) and answers every later request with the error at once. A dump with warnings (an
+ *       latch) and answers every later request with the error at once. Only an error at one of version
+ *       20's two moments counts toward the latch (the map between rooms on the map screen, a fight's plain
+ *       turn: {@link #countsTowardLatch}), with the errors that come before any dump (the field list, the
+ *       dumpable test): a dump that fails at one of version 21's kinds (a shop, an event, a reward screen:
+ *       the writer has less real-game evidence there) is answered as an error and leaves the count as it
+ *       was, so it cannot switch the recovery off in fights. A dump with warnings (an
  *       {@code unported:} class, whose {@code f} the writer leaves null) is answered as an error too,
  *       not counted toward the latch (the writer worked; the state is not whole). A {@link Dumpable}
  *       test that throws at {@link #MAX_ERRORS} state messages in a row is answered as an error (one
@@ -55,7 +67,7 @@ import selfsts.canon.Json;
  * <p>Nothing of the game's is written (reads and {@code setAccessible} only), and nothing may throw into
  * the game's frame: {@link #reply} catches every {@code Throwable}.
  */
-final class CanonReply {
+public final class CanonReply {
   private CanonReply() {}
 
   static final String FIELDS_PROPERTY = "selfsts.canon.fields";
@@ -98,6 +110,7 @@ final class CanonReply {
       return;
     }
     Map<String, Object> out;
+    boolean counts = true; // an error before the dump (the field list, the dumpable test) counts, as before
     try {
       if (latched != null) {
         out = error(seq, latched);
@@ -110,7 +123,8 @@ final class CanonReply {
         if (p.error != null) {
           throw new IllegalStateException(p.error);
         }
-        String blocker = Dumpable.blocker();
+        String[] look = Dumpable.look();
+        String blocker = look[1];
         if (blocker != null) {
           if (!blocker.startsWith("exception:")) {
             blockerThrows = 0;
@@ -123,12 +137,13 @@ final class CanonReply {
           throw new IllegalStateException("the dumpable test: " + blocker);
         }
         blockerThrows = 0;
+        counts = countsTowardLatch(look[0]);
         out = build(seq, p);
         errorsInRow = 0;
       }
     } catch (Throwable t) {
       String msg = describe(t);
-      if (++errorsInRow >= MAX_ERRORS && latched == null) {
+      if (counts && ++errorsInRow >= MAX_ERRORS && latched == null) {
         latched = "after " + MAX_ERRORS + " errors in a row: " + msg;
       }
       out = error(seq, msg);
@@ -144,23 +159,61 @@ final class CanonReply {
     }
   }
 
+  /**
+   * Whether a dump's error at a moment of this kind counts toward the latch (class docs): version 20's two
+   * moments, a fight's plain turn and the map between rooms on the map screen ({@link Dumpable}'s {@code MAP}
+   * is also a complete room whose Proceed button shows, with no screen: version 21's). Any doubt counts.
+   */
+  static boolean countsTowardLatch(String kind) {
+    try {
+      if ("COMBAT_TURN".equals(kind)) {
+        return true;
+      }
+      if ("MAP".equals(kind)) {
+        return AbstractDungeon.isScreenUp && AbstractDungeon.screen == AbstractDungeon.CurrentScreen.MAP;
+      }
+      return kind == null;
+    } catch (Throwable t) {
+      return true;
+    }
+  }
+
   private static Map<String, Object> build(long seq, Prepared p) throws Exception {
     long t0 = System.nanoTime();
-    Canon.Dump d = Canon.dump(p.fields, new Canon.Registry(), false, null);
+    Extras.Snapshot s = Extras.snapshot(p.fields); // the state and its side values, of one traversal
+    Canon.Dump d = s.dump;
     if (!d.warnings().isEmpty()) {
       return error(seq, "the dump has warnings " + d.warnings());
     }
-    Map<String, Object> extras = Extras.build();
+    return assemble(
+        seq, d.canonical(), d.hash(), s.extras, p.digest, Settings.WIDTH, Settings.HEIGHT,
+        (System.nanoTime() - t0) / 1_000_000L, p.ms);
+  }
+
+  /**
+   * The reply's members (class docs). Every value is a {@code String} or a number: nothing here needs a JSON writer
+   * to be told how to write it. The side values go as the state goes, as the canonical writer's text in a string:
+   * CommunicationMod writes its message with a Gson of its own (the library copied into its jar under {@code
+   * com.autoplay.gson}, pom.xml's relocation), which drops every null member of a map at any depth and knows
+   * nothing of an adapter annotated with the game's {@code com.google.gson} (an object of ours carrying the text
+   * came out as {@code {"json": "..."}} in the real game, 2026-12-06). A string it can only write as a string.
+   * Public for the build's check (check/HudCheck.java), which hands this map to that Gson on the build's class
+   * path; the proof in the game is a real-game run with {@code --recover-check}, whose {@code recover_check.ndjson}
+   * must show the side values' own keys (no path {@code json}) and {@code extras_form} {@code text}.
+   */
+  public static LinkedHashMap<String, Object> assemble(
+      long seq, String state, String hash, Map<String, Object> extras, String fieldsDigest, int width, int height,
+      long ms, long fieldsMs) {
     LinkedHashMap<String, Object> c = new LinkedHashMap<>();
     c.put("seq", seq);
-    c.put("state", d.canonical());
-    c.put("hash", d.hash());
-    c.put("extras", extras);
-    c.put("fields_digest", p.digest);
-    c.put("width", Settings.WIDTH);
-    c.put("height", Settings.HEIGHT);
-    c.put("ms", (System.nanoTime() - t0) / 1_000_000L);
-    c.put("fields_ms", p.ms);
+    c.put("state", state);
+    c.put("hash", hash);
+    c.put("extras", Json.write(extras));
+    c.put("fields_digest", fieldsDigest);
+    c.put("width", width);
+    c.put("height", height);
+    c.put("ms", ms);
+    c.put("fields_ms", fieldsMs);
     return c;
   }
 

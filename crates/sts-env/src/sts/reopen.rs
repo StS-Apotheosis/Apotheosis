@@ -174,6 +174,85 @@ impl Reopens {
         }
     }
 
+    /// The golden test's bridge only (its recovery, `StsGame::hints`): this memory as a value for
+    /// a game loaded from a state of the same room (`g`: the replica that made the skips, still
+    /// in that room). A skipped card reward is named by its item's place on `g`'s reward screen
+    /// and its cards (`[id, upgrades]` each), so that [`Self::from_hint`] finds the same item on
+    /// the loaded game's screen or drops it; one whose item `g`'s screen no longer holds is left
+    /// out (nothing to reopen).
+    pub fn hint(&self, g: &Game) -> sts_engine::canonical::Value {
+        use sts_engine::canonical::Value;
+        let mine = self.room == room_of(g);
+        let mut cards = Vec::new();
+        if mine {
+            for &(c, relics) in &self.cards[..self.len] {
+                let Some((i, it)) =
+                    g.ui.combat_reward
+                        .rewards
+                        .iter()
+                        .enumerate()
+                        .find(|(_, it)| it.ty == RewardType::Card && it.cards.first() == Some(&c))
+                else {
+                    continue;
+                };
+                cards.push(Value::obj([
+                    ("cards", card_sigs(g, &it.cards)),
+                    ("item", Value::Int(i as i64)),
+                    ("relics", Value::Int(relics as i64)),
+                ]));
+            }
+        }
+        Value::obj([
+            ("boss_relics", Value::Bool(mine && self.boss_relics)),
+            ("cards", Value::Arr(cards)),
+            ("shop", Value::Bool(mine && self.shop)),
+        ])
+    }
+
+    /// The memory [`Self::hint`] wrote, for the loaded game `g`; and whether a skipped card
+    /// reward was dropped (no item of `g`'s reward screen holds those cards, or several do and
+    /// none at the skip's place: the memory then knows less, never something else).
+    pub fn from_hint(g: &Game, v: &sts_engine::canonical::Value) -> (Reopens, bool) {
+        let flag = |k: &str| v.get(k).and_then(|b| b.as_bool()) == Some(true);
+        let mut out = Reopens {
+            room: room_of(g),
+            boss_relics: flag("boss_relics"),
+            shop: flag("shop"),
+            ..Reopens::NONE
+        };
+        let mut dropped = false;
+        for e in v.get("cards").and_then(|l| l.as_array()).unwrap_or(&[]) {
+            // The item of those cards: the one at the skip's place if it is, else the only one
+            // (items before it may have been claimed since).
+            let rewards = &g.ui.combat_reward.rewards;
+            let is = |it: &&sts_engine::rewards::reward_item::RewardItem| {
+                it.ty == RewardType::Card && e.get("cards") == Some(&card_sigs(g, &it.cards))
+            };
+            let at = e
+                .get("item")
+                .and_then(|i| i.as_i64())
+                .and_then(|i| rewards.get(usize::try_from(i).ok()?))
+                .filter(is);
+            let mut alike = rewards.iter().filter(is);
+            let item = at.or_else(|| match (alike.next(), alike.next()) {
+                (Some(it), None) => Some(it),
+                _ => None,
+            });
+            let relics = e
+                .get("relics")
+                .and_then(|r| r.as_i64())
+                .and_then(|r| u8::try_from(r).ok());
+            match (item.and_then(|it| it.cards.first()), relics) {
+                (Some(&c), Some(relics)) if out.len < MAX_SKIPPED_CARD_REWARDS => {
+                    out.cards[out.len] = (c, relics);
+                    out.len += 1;
+                }
+                _ => dropped = true,
+            }
+        }
+        (out, dropped)
+    }
+
     /// Forgets the skips once `g` is in another room.
     pub fn forget_if_left(&mut self, g: &Game) {
         if self.room != NO_ROOM && self.room != room_of(g) {
@@ -217,6 +296,23 @@ impl Reopens {
             _ => 0,
         }
     }
+}
+
+/// A reward item's cards as `[id, upgrades]` each ([`Reopens::hint`]).
+fn card_sigs(g: &Game, cards: &[CardRef]) -> sts_engine::canonical::Value {
+    use sts_engine::canonical::Value;
+    Value::Arr(
+        cards
+            .iter()
+            .map(|&c| {
+                let c = &g.cards[c];
+                Value::Arr(vec![
+                    Value::str(c.id.java_id()),
+                    Value::Int(c.times_upgraded as i64),
+                ])
+            })
+            .collect(),
+    )
 }
 
 /// The RELIC items on `g`'s reward screen (module docs: a claim may change a card item).

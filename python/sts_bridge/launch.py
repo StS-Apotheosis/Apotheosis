@@ -102,14 +102,18 @@ real run at its end) is off unless ``--predict`` (the user, 2026-11-19; until th
 
 **The recovery after losing track** (the user, 2026-12-05; `sts_bridge.recover`, `agent._play`'s docs; the bridge mod's
 version 20): when the agent loses track of a run a human plays, it asks the game for its state in the canonical format
-and the shadow adopts it, then follows on. On by default with the advisor (it acts only while a human holds the run);
+and the shadow adopts it, then follows on: with a mod of version 21 at the decision where the game stands (a shop, a
+reward screen, a rest site, a chest, the boss relics, a card grid: the user, 2026-12-06), with version 20 at the next
+fight's turn or map between rooms. On by default with the advisor (it acts only while a human holds the run);
 ``--recover`` also at a divergence under autoplay (which is otherwise reported, ``divergence.json``, and ends the run);
 ``--no-recover`` off everywhere. Launch writes the engine's field list (`sts_env._native.canonical_fields_json`) to
 ``canonical_fields.json`` in the run's folder and names it to the game's JVM (``-Dselfsts.canon.fields``), and opens
 the overlay's port whenever recovery is on. **For verifying the mod's state writer** (off by default; under autoplay,
 the game and the shadow in step): ``--recover-check N`` compares the mod's state with the shadow's at every Nth
 decision without adopting anything (``recover_check.ndjson``; the result's ``canon_checks`` and ``canon_diffs``),
-``--recover-adopt-every N`` adopts it.
+``--recover-adopt-every N`` adopts it; both at every kind of decision the mod answers at (version 21: every settled
+one; each check's line names the decision kind, the screen and the room, with or without a reply, and how many polls
+the reply took: ``--recover-check-polls N`` gives it more than the five of the default).
 
 Outputs go to
 ``runs/bridge/<name>_<unix seconds>/``: ``job.json``, ``result.json``, the agent's ``agent.log`` (also
@@ -133,7 +137,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import gamedir, seeds
+from . import gamedir, rngfix, seeds
 
 # The default --timeout: an Act 1 takes about 4 minutes (about 1 s per engine input with the
 # comparisons), a whole run several times that, plus up to about 5 minutes waiting for Secret
@@ -853,6 +857,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                     help="for verifying the bridge mod's state writer: under autoplay, at every EVERY-th decision, ask the "
                          "game for its state and adopt it though the shadow is in step (a state outside the reader's scope "
                          "is recorded and play goes on). Default 0: off")
+    ap.add_argument("--recover-check-polls", type=int, default=None, metavar="N",
+                    help="how many polls (a tenth of a second each) --recover-check and --recover-adopt-every give the "
+                         "game's reply at a decision before they record no reply (default 5). A real-game run that "
+                         "waits longer tells a reply that comes a little later from a moment the mod never answers at; "
+                         "each line of recover_check.ndjson says how many polls its reply took")
     ap.add_argument("--hud-procs", type=int, default=4,
                     help="worker processes for the HUD's win estimates (default 4, at low priority; lower it if the "
                          "game stutters; 0: no estimates)")
@@ -863,6 +872,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ap.error("--advise needs the advisor (not --no-advisor)")
     if args.recover_check < 0 or args.recover_adopt_every < 0:
         ap.error("--recover-check and --recover-adopt-every take a count of decisions (0: off)")
+    if args.recover_check_polls is not None and args.recover_check_polls < 1:
+        ap.error("--recover-check-polls takes a count of polls (1 or more)")
     if args.timeout is None:
         args.timeout = ADVISE_TIMEOUT if args.advise else TIMEOUT["act" if args.act1 else "run"]
         if args.search == "full":  # (a search run lasts hours on a slow device: fake_game's cap for it, 24 h)
@@ -872,16 +883,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    if args.rng_fix:
-        # The engine reads it when it first seeds a game: this process's (the summary), the game's and so the agent's
-        # (`gamedir.game_env` copies this environment), and the agent's workers'.
-        os.environ["SELF_STS_RNG_FIX"] = "1"
-        import sts_env._native as native
-
-        if not hasattr(native, "set_rng_fix"):
-            print("[launch] --rng-fix: this engine build is older than the option and cannot seed as the mod does "
-                  "(build the engine from source: README.md)", flush=True)
-            return 2
+    # The RNG Fix mod (sts_bridge.rngfix: play only): no game starts on an engine that cannot follow it. (This
+    # interpreter's engine: the agent's own, another environment's under --search full, stops by itself and says so
+    # in its result.)
+    if args.rng_fix and not rngfix.compiled():
+        print(f"[launch] --rng-fix: {rngfix.NO_MODE}", flush=True)
+        return 2
     seed_str = args.seed.upper() if args.seed else seeds.get_string(args.seed_long)
     if not seed_str:
         # Seed 0's string is empty: `start` would get no seed and the game would pick one.
@@ -1005,6 +1012,8 @@ def main(argv: list[str] | None = None) -> int:
             job["recover_check"] = args.recover_check
         if args.recover_adopt_every:
             job["recover_adopt_every"] = args.recover_adopt_every
+        if args.recover_check_polls is not None and (args.recover_check or args.recover_adopt_every):
+            job["recover_check_polls"] = args.recover_check_polls
         job["canon_port"] = port
         try:
             from sts_env._native import canonical_fields_json
@@ -1042,6 +1051,10 @@ def main(argv: list[str] | None = None) -> int:
                             verbose=args.verbose_game_log, rng_fix=args.rng_fix)
 
     env = gamedir.game_env(game)
+    # The flag is this launch's whole word on the RNG Fix mod: the bridge's variable goes into the game's environment
+    # (and so the agent's and its workers') with the flag, and one left in the shell is removed without it. Only the
+    # game's: this process makes no game, and the engine itself reads no environment.
+    rngfix.ask(env, args.rng_fix)
     env["PYTHONPATH"] = str(root / "python") + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     try:
         cmd = jvm_command(files, game, port, args.open_portal, autoplay=not args.advise, rng_fix=args.rng_fix)

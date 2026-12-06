@@ -79,11 +79,24 @@ public class RngStatePatch {
    * state on the agent's request ({@link CanonReply}: a datagram's {@code canon} asks, and the first state message built
    * at a moment {@code selfsts.canon.Dumpable} allows carries {@code canon} in {@code selfsts}: the oracle's own writer
    * on the game's state, the reader's side values, the field list's digest and the window's size; reads only;
-   * 2026-12-05).
+   * 2026-12-05); 21 {@code selfsts.canon.Dumpable} true at every settled decision of the player's, not only the map
+   * between rooms and a fight's plain turn (the shop and the merchant's room, the reward and card-reward screens, the
+   * boss relics, the rest site, a chest, grids and hand selects, a fight's card choices, events and Neow: the agent
+   * recovers wherever the game waits; an older mod answers at fewer moments, the wire is version 20's; reads only;
+   * a dump that fails at one of the new kinds is answered as an error without counting toward {@link CanonReply}'s
+   * latch, which only the map between rooms and a fight's plain turn can set; 2026-12-06). Since the same day the
+   * reply's side values hold what a room's decision needs beside the state ({@code selfsts.canon.Extras}: the
+   * overlay's buttons, the shop's stock and the reward screen's items whatever the current screen, the campfire's
+   * timer, {@code shop_seen}, kept from the shop screen seen at every frame's end and every message built) and
+   * go as the state goes, as the canonical writer's text in a string, their null members kept; the number is
+   * unchanged: a build of 21 without them answers as before and the reader refuses its room states.
    */
-  public static final int VERSION = 20;
+  public static final int VERSION = 21;
 
   public static java.util.HashMap<String, Object> Postfix(java.util.HashMap<String, Object> __result) {
+    // The recovery's side value shop_seen: the shop screen is looked for at every message built, as at every
+    // frame's end (Advisor.receivePostUpdate), whether or not a request is pending.
+    selfsts.canon.Extras.observe();
     LinkedHashMap<String, Object> rng = new LinkedHashMap<>();
     put(rng, "monsterRng", AbstractDungeon.monsterRng);
     put(rng, "mapRng", AbstractDungeon.mapRng);
@@ -142,7 +155,7 @@ public class RngStatePatch {
     }
     characterState(mod);
     try {
-      CanonReply.reply(mod); // version 20: the canonical state, when asked and the moment allows
+      CanonReply.reply(mod); // version 20: the canonical state, when asked and the moment allows (21: more moments)
     } catch (Throwable e) {
       mod.remove("canon");
     }

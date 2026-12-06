@@ -493,6 +493,9 @@ def worker(inp=None, out=None) -> int:
 
 
 def _worker_main() -> int:
+    from . import rngfix
+
+    rngfix.apply()  # (the RNG Fix mod's seeding when the agent's job asked for it: sts_bridge.rngfix)
     # stdout is the protocol: anything else printed goes to stderr.
     proto = os.fdopen(os.dup(1), "w", buffering=1)
     os.dup2(2, 1)

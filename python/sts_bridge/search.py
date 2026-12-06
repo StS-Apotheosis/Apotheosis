@@ -1139,6 +1139,9 @@ def worker(inp, out) -> int:
 
 
 def _worker_main() -> int:
+    from . import rngfix
+
+    rngfix.apply()  # (the RNG Fix mod's seeding when the agent's job asked for it: sts_bridge.rngfix)
     import os
     import sys
 

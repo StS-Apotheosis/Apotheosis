@@ -160,15 +160,6 @@ pub fn supports(g: &Game) -> bool {
     (1..=4).contains(&dungeon_act(g))
 }
 
-/// The five per-floor streams (`new Random(seed + floorNum)` at every room entry).
-const PER_FLOOR: [Stream; 5] = [
-    Stream::MonsterHpRng,
-    Stream::AiRng,
-    Stream::ShuffleRng,
-    Stream::CardRandomRng,
-    Stream::MiscRng,
-];
-
 /// Resamples the hidden state of `g` from `seed` (module docs): in combat the draw pile's cards
 /// at the positions `g.know.draw` does not know get a uniformly random order over those
 /// positions (none under Frozen Eye, which shows the whole pile); then [`determinize_run`].

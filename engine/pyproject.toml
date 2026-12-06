@@ -9,7 +9,7 @@
 #   uv build --wheel engine --out-dir dist     # or: cd engine && maturin build --release
 [project]
 name = "self-sts-engine"
-version = "1.1.0"
+version = "1.2.0"
 description = "The Slay the Spire engine (Rust) behind self-sts's bridge, with its Python binding sts_env"
 requires-python = ">=3.11"
 license = "MIT"
@@ -28,3 +28,6 @@ manifest-path = "../crates/sts-py/Cargo.toml"
 python-source = "python"
 module-name = "sts_env._native"
 profile = "release"
+# The RNG Fix mod's seeding, for `./play --rng-fix` (crates/sts-engine's Cargo feature: play only). Compiled in here
+# and nowhere else; off until the bridge turns it on for a run that asks (python/sts_bridge/rngfix.py).
+features = ["rng-fix"]

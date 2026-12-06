@@ -2028,14 +2028,24 @@ fn canonical_fields_json() -> (String, String) {
     (json, digest)
 }
 
-/// Seeds every game made from now on in this process as the RNG Fix mod does (`sts_engine::rng::fix`), or as the
-/// game itself does. (Also on from the start when the environment has `SELF_STS_RNG_FIX=1`.)
+/// Whether this build of the engine has the RNG Fix mod's seeding at all (`sts_engine::rng::fix`, the Cargo
+/// feature `rng-fix`: play only). False in every build of the development repository, which is what trains; true
+/// in the released engine package's wheels.
+#[pyfunction]
+fn rng_fix_compiled() -> bool {
+    sts_engine::rng::fix::COMPILED
+}
+
+/// Seeds every game made from now on in this process as the RNG Fix mod does, or as the game itself does (the
+/// state at the process's start). Only in a build with the feature `rng-fix`, and only the bridge calls it
+/// (`sts_bridge.rngfix`; the released wheel's smoke test, once on and off): the engine reads no environment.
+#[cfg(feature = "rng-fix")]
 #[pyfunction]
 fn set_rng_fix(on: bool) {
     sts_engine::rng::fix::set(on);
 }
 
-/// Whether games are seeded as the RNG Fix mod does.
+/// Whether games are seeded as the RNG Fix mod does (never, in a build without the feature).
 #[pyfunction]
 fn rng_fix() -> bool {
     sts_engine::rng::fix::enabled()
@@ -2043,6 +2053,8 @@ fn rng_fix() -> bool {
 
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(rng_fix_compiled, m)?)?;
+    #[cfg(feature = "rng-fix")]
     m.add_function(wrap_pyfunction!(set_rng_fix, m)?)?;
     m.add_function(wrap_pyfunction!(rng_fix, m)?)?;
     m.add_class::<PyVecEnv>()?;
