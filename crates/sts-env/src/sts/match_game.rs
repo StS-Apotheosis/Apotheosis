@@ -335,6 +335,17 @@ impl Solver {
     }
 }
 
+/// One solver flip of the played episode ([`super::StsGame::match_game_trace`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SolverFlip {
+    /// The flip's index in the episode's engine inputs.
+    pub at: usize,
+    /// The board position flipped.
+    pub pick: usize,
+    /// [`Board::values`] at the flip.
+    pub values: Vec<Option<f64>>,
+}
+
 /// The public view of a Match and Keep board at a MATCH_GAME decision.
 pub struct Board<'a> {
     pub ascension: i32,
@@ -496,8 +507,8 @@ impl Board<'_> {
         (0..self.face_down.len()).find(|&i| self.face_down[i] && pred(i))
     }
 
-    /// The solver's pick: the board position to flip; `None` when no card is face down.
-    pub fn pick(&self) -> Option<usize> {
+    /// The solver over this board: its state, each group's card id, and the attempts left.
+    fn solve(&self) -> Solve {
         let cats = self.categories();
         let (curse_ids, curse_seen, curse_matched) = self.curses();
         let mut state = State {
@@ -523,19 +534,33 @@ impl Board<'_> {
         } else {
             0
         };
-        let mut solver = Solver::new(values, curse_cards, self.curse_pool);
-        let hidden_pos = self.lowest(|i| self.seen[i].is_none());
-        let a = self.attempts.max(1);
+        Solve {
+            solver: Solver::new(values, curse_cards, self.curse_pool),
+            state,
+            ids,
+            a: self.attempts.max(1),
+        }
+    }
+
+    /// The face-up first card's id and its group, with an attempt in progress.
+    fn up(&self, sv: &Solve) -> Option<(CardId, usize)> {
         let up = self
             .face_up
-            .and_then(|p| self.seen.get(p).copied().flatten());
-        match up {
-            Some(up) => {
-                let g = (0..GROUPS)
-                    .filter(|&i| ids[i] == Some(up))
-                    .max_by_key(|&i| Solver::seen_of(&state, i))
-                    .expect("the face-up card's group");
-                let options = solver.second_options(&state, g, a);
+            .and_then(|p| self.seen.get(p).copied().flatten())?;
+        let g = (0..GROUPS)
+            .filter(|&i| sv.ids[i] == Some(up))
+            .max_by_key(|&i| Solver::seen_of(&sv.state, i))
+            .expect("the face-up card's group");
+        Some((up, g))
+    }
+
+    /// The solver's pick: the board position to flip; `None` when no card is face down.
+    pub fn pick(&self) -> Option<usize> {
+        let mut sv = self.solve();
+        let hidden_pos = self.lowest(|i| self.seen[i].is_none());
+        match self.up(&sv) {
+            Some((up, g)) => {
+                let options = sv.solver.second_options(&sv.state, g, sv.a);
                 match argmax(&options).map(|(m, _)| m)? {
                     Second::Match => self.lowest(|i| self.seen[i] == Some(up)),
                     Second::Hidden => hidden_pos,
@@ -543,14 +568,68 @@ impl Board<'_> {
                 }
             }
             None => {
-                let options = solver.first_options(&state, a);
+                let options = sv.solver.first_options(&sv.state, sv.a);
                 match argmax(&options).map(|(m, _)| m)? {
                     First::Hidden => hidden_pos,
-                    First::Seen(g) => self.lowest(|i| self.seen[i] == ids[g]),
+                    First::Seen(g) => self.lowest(|i| self.seen[i] == sv.ids[g]),
                 }
             }
         }
     }
+
+    /// Per board position, the event's value if that card is flipped next: the matched pairs'
+    /// worth plus the solver's expected gains to come under that flip (the option [`Board::pick`]
+    /// weighs for it, so the pick holds the maximum); `None` for a card not face down.
+    pub fn values(&self) -> Vec<Option<f64>> {
+        let mut sv = self.solve();
+        let kept: f64 = self.matched.iter().map(|&id| self.values.of(id)).sum();
+        let mut out = vec![None; self.face_down.len()];
+        match self.up(&sv) {
+            Some((up, g)) => {
+                let options = sv.solver.second_options(&sv.state, g, sv.a);
+                let of = |m: Second| options.iter().find(|(x, _)| *x == m).map(|&(_, v)| v);
+                for (i, v) in out.iter_mut().enumerate() {
+                    if !self.face_down[i] {
+                        continue;
+                    }
+                    *v = match self.seen[i] {
+                        None => of(Second::Hidden),
+                        Some(id) if id == up => of(Second::Match),
+                        Some(_) => of(Second::Waste),
+                    };
+                }
+            }
+            None => {
+                let options = sv.solver.first_options(&sv.state, sv.a);
+                for (i, v) in out.iter_mut().enumerate() {
+                    if !self.face_down[i] {
+                        continue;
+                    }
+                    *v = options
+                        .iter()
+                        .filter(|(m, _)| match (*m, self.seen[i]) {
+                            (First::Hidden, None) => true,
+                            (First::Seen(g), Some(id)) => sv.ids[g] == Some(id),
+                            _ => false,
+                        })
+                        .map(|&(_, v)| v)
+                        .reduce(f64::max);
+                }
+            }
+        }
+        for v in out.iter_mut().flatten() {
+            *v += kept;
+        }
+        out
+    }
+}
+
+/// [`Board`]'s solver, built once per pick.
+struct Solve {
+    solver: Solver,
+    state: State,
+    ids: [Option<CardId>; GROUPS],
+    a: u8,
 }
 
 /// Whether the room's event is Match and Keep (public once the room is entered): where a value
@@ -565,10 +644,24 @@ pub fn in_event(g: &Game) -> bool {
 /// The solver's pick for the game's Match and Keep board (`None` off the event). Panics without
 /// a value table set for this floor: the solver has no values of its own.
 pub fn solver_pick(g: &Game, values: Option<&MatchValues>) -> Option<usize> {
-    let Some(EventData::MatchAndKeep(f)) = g.room.event.as_deref().map(|e| &e.data) else {
+    with_board(g, values, |b| b.pick()).flatten()
+}
+
+/// [`Board::values`] for the game's Match and Keep board (`None` off the event); panics as
+/// [`solver_pick`] does.
+pub fn solver_values(g: &Game, values: Option<&MatchValues>) -> Option<Vec<Option<f64>>> {
+    with_board(g, values, |b| b.values())
+}
+
+fn with_board<T>(
+    g: &Game,
+    values: Option<&MatchValues>,
+    f: impl FnOnce(&Board<'_>) -> T,
+) -> Option<T> {
+    let Some(EventData::MatchAndKeep(ev)) = g.room.event.as_deref().map(|e| &e.data) else {
         return None;
     };
-    let values = values.unwrap_or_else(|| {
+        let values = values.unwrap_or_else(|| {
         panic!(
             "match_game_solver is on but no value table was set (EnvEpisode.set_match_values) \
              for the Match and Keep on floor {}",
@@ -589,13 +682,13 @@ pub fn solver_pick(g: &Game, values: Option<&MatchValues>) -> Option<usize> {
         .iter()
         .find(|(k, _)| *k == Kind::Curse)
         .map_or(0, |(_, pool)| pool.len());
-    let seen: Vec<Option<CardId>> = f
+    let seen: Vec<Option<CardId>> = ev
         .cards
         .iter()
-        .zip(&f.revealed)
+        .zip(&ev.revealed)
         .map(|(&c, &r)| r.then(|| g.cards[c].id))
         .collect();
-    let matched: Vec<CardId> = f
+    let matched: Vec<CardId> = ev
         .matched_cards
         .iter()
         .map(|j| {
@@ -603,24 +696,23 @@ pub fn solver_pick(g: &Game, values: Option<&MatchValues>) -> Option<usize> {
                 .unwrap_or_else(|| panic!("match_game_solver: matched card {j:?} has no id"))
         })
         .collect();
-    let face_up = if f.card_flipped {
-        f.chosen_card
-            .and_then(|c| f.cards.iter().position(|&x| x == c))
+    let face_up = if ev.card_flipped {
+        ev.chosen_card
+            .and_then(|c| ev.cards.iter().position(|&x| x == c))
     } else {
         None
     };
-    Board {
+    Some(f(&Board {
         ascension: g.ascension_level,
         seen: &seen,
-        face_down: &f.flipped,
+        face_down: &ev.flipped,
         face_up,
         matched: &matched,
-        attempts: f.attempt_count.clamp(0, u8::MAX as i32) as u8,
+        attempts: ev.attempt_count.clamp(0, u8::MAX as i32) as u8,
         values,
         priors: &priors,
         curse_pool,
-    }
-    .pick()
+    }))
 }
 
 #[cfg(test)]
@@ -922,5 +1014,93 @@ mod tests {
         seen[2] = Some(EXHUME);
         assert_eq!(pick(&t, &seen, &[true; 12], None, &[], 1), Some(0));
         assert_eq!(pick(&t, &seen, &[true; 12], None, &[], 5), Some(1));
+    }
+
+    /// [`Board::values`] at every flip of the test C deal (at A14 a colorless pair for Parasite's):
+    /// a value on each face-down card alone, and the pick holds the maximum.
+    #[test]
+    fn the_pick_holds_the_maximum_value() {
+        let t = table(&[(CardId::Finesse, 0.5)]);
+        for (ascension, second) in [(20, PARASITE), (14, CardId::Finesse)] {
+            let mut deal = vec![
+                EXHUME, second, EXHUME, UNCOMMON, CURSE, COMMON, second, BASH, UNCOMMON, CURSE,
+                COMMON, BASH,
+            ];
+            let mut seen: Vec<Option<CardId>> = vec![None; 12];
+            seen[0] = Some(EXHUME);
+            seen[2] = Some(EXHUME);
+            let mut down = vec![true; 12];
+            let mut kept = Vec::new();
+            let mut flip = |seen: &[Option<CardId>], down: &[bool], up, kept: &[CardId], a| {
+                let board = Board {
+                    ascension,
+                    seen,
+                    face_down: down,
+                    face_up: up,
+                    matched: kept,
+                    attempts: a,
+                    values: &t.0,
+                    priors: &t.1,
+                    curse_pool: CURSE_POOL,
+                };
+                let p = board.pick().expect("a pick");
+                let values = board.values();
+                for (i, v) in values.iter().enumerate() {
+                    assert_eq!(v.is_some(), down[i], "A{ascension} position {i}: {values:?}");
+                }
+                let best = values.iter().flatten().copied().fold(f64::MIN, f64::max);
+                assert!(
+                    values[p].expect("the pick's value") >= best - TIE,
+                    "A{ascension}: pick {p} in {values:?}"
+                );
+                p
+            };
+            for attempt in 0..5u8 {
+                let left = 5 - attempt;
+                let first = flip(&seen, &down, None, &kept, left);
+                seen[first] = Some(deal[first]);
+                down[first] = false;
+                let second = flip(&seen, &down, Some(first), &kept, left);
+                seen[second] = Some(deal[second]);
+                if deal[first] == deal[second] {
+                    kept.push(deal[first]);
+                    for k in [first.max(second), first.min(second)] {
+                        deal.remove(k);
+                        seen.remove(k);
+                        down.remove(k);
+                    }
+                } else {
+                    down[first] = true;
+                }
+            }
+        }
+    }
+
+    /// On the last attempt with a rare face up and its copy seen: the copy is worth the kept pair
+    /// plus the rare, a hidden card the kept pair alone (it cannot be a rare, and no attempt
+    /// follows), the face-up card nothing.
+    #[test]
+    fn values_count_the_kept_pairs_and_the_flip_to_come() {
+        let t = table(&[]);
+        let mut seen = [None; 12];
+        seen[3] = Some(RARE);
+        seen[7] = Some(RARE);
+        let mut down = [true; 12];
+        down[3] = false;
+        let board = Board {
+            ascension: 20,
+            seen: &seen,
+            face_down: &down,
+            face_up: Some(3),
+            matched: &[EXHUME],
+            attempts: 1,
+            values: &t.0,
+            priors: &t.1,
+            curse_pool: CURSE_POOL,
+        };
+        let v = board.values();
+        assert_eq!(v[3], None);
+        assert!((v[7].unwrap() - 2.0).abs() < 1e-12, "{v:?}");
+        assert!((v[0].unwrap() - 1.0).abs() < 1e-12, "{v:?}");
     }
 }

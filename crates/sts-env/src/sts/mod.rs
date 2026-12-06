@@ -2206,6 +2206,9 @@ pub struct StsGame {
     /// The Match and Keep value table ([`StsGame::set_match_values`]; read by
     /// [`StsConfig::match_game_solver`]): copied with the episode, cleared at `reset`.
     match_values: Option<match_game::MatchValues>,
+    /// The solver's flips since the table was set ([`StsGame::match_game_trace`]): copied with
+    /// the episode, cleared with the table.
+    match_trace: Vec<match_game::SolverFlip>,
 }
 
 /// `scalars` 53-56 (schema 1.17): the free-kill set as packed PLAY-slot bits and the flags word
@@ -2307,6 +2310,14 @@ impl StsGame {
             floor: self.g.floor_num,
             cards,
         });
+        self.match_trace.clear();
+    }
+
+    /// The solver's flips since the value table was set, in order: each flip's input index, its
+    /// position and every face-down position's value ([`match_game::Board::values`]), for a
+    /// display of the board as the solver saw it before each flip.
+    pub fn match_game_trace(&self) -> &[match_game::SolverFlip] {
+        &self.match_trace
     }
 
     /// Turns [`StsConfig::match_game_solver`] on or off for this episode from here on: the
@@ -3543,6 +3554,7 @@ impl EnvGame for StsGame {
             fk_words: FreeKillWords::default(),
             fk_fresh: false,
             match_values: None,
+            match_trace: Vec::new(),
         }
     }
 
@@ -3551,6 +3563,7 @@ impl EnvGame for StsGame {
         // The bags' cache names its lists' contents within an episode only (schema 1.19).
         self.enc.clear_bags();
         self.match_values = None;
+        self.match_trace.clear();
         self.scenario = Self::fill_spec(
             &self.cfg,
             &self.sampler,
@@ -3664,6 +3677,7 @@ impl EnvGame for StsGame {
         self.exam_max_hp = src.exam_max_hp;
         self.forfeit_keys = src.forfeit_keys;
         self.match_values.clone_from(&src.match_values);
+        self.match_trace.clone_from(&src.match_trace);
         // The bags' cache is the episode's (schema 1.19): a leaf starts from its root's bags.
         self.enc.copy_bags_from(&src.enc);
     }
@@ -3912,6 +3926,13 @@ impl EnvGame for StsGame {
                             self.option_enabled.get(i).is_some_and(|&e| e),
                             "match_game_solver picked position {i}, not a legal flip"
                         );
+                        let values = match_game::solver_values(&self.g, self.match_values.as_ref())
+                            .expect("the solver's board");
+                        self.match_trace.push(match_game::SolverFlip {
+                            at: self.inputs.len(),
+                            pick: i,
+                            values,
+                        });
                     }
                     pick
                 } else {

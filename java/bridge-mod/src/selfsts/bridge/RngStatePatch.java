@@ -79,9 +79,11 @@ public class RngStatePatch {
    * state on the agent's request ({@link CanonReply}: a datagram's {@code canon} asks, and the first state message built
    * at a moment {@code selfsts.canon.Dumpable} allows carries {@code canon} in {@code selfsts}: the oracle's own writer
    * on the game's state, the reader's side values, the field list's digest and the window's size; reads only;
-   * 2026-12-05).
+   * 2026-12-05); 22 Match and Keep's win rates ({@link Advisor}: a payload's {@code match} marks the face-down cards by
+   * their {@code choose}, each with its {@code win}, drawn whoever plays; drawing only; 2026-12-05; 21 is the version
+   * another change claims).
    */
-  public static final int VERSION = 20;
+  public static final int VERSION = 22;
 
   public static java.util.HashMap<String, Object> Postfix(java.util.HashMap<String, Object> __result) {
     LinkedHashMap<String, Object> rng = new LinkedHashMap<>();

@@ -772,7 +772,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     ``canon_diffs``, ``canon_extras_diffs``, ``canon_no_reply``) and changes no play;
     ``job["recover_adopt_every"]`` adopts it."""
     from .advisor import (ADVISOR_MOD_VERSION, DECK_MOD_VERSION, HAND_WAITS, LOG_MOD_VERSION, LOST_POLLS, POLL_FRAMES, THOUGHT,
-                          WIN_MOD_VERSION, WINIF_MOD_VERSION, autoplay,
+                          MATCH_MOD_VERSION, WIN_MOD_VERSION, WINIF_MOD_VERSION, autoplay,
                           extra_diffs, hinted, hinted_pair, idle, moves, pct, same_state, two_steps)
     from . import recover
     from .recent import Recent
@@ -829,6 +829,12 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
         link.log(f"the bridge mod is version {mod.get('version', 1)}: while you play, the win rate if an option is taken "
                  f"shows in the advisor's panel alone, not on the marks (they need version {WINIF_MOD_VERSION}: rebuild it "
                  "with java/bridge-mod/build.sh); the run plays on")
+    # Match and Keep's numbers on the cards (`show_match`): the advisor's display, the solver, an engine with its trace.
+    match_overlay = adv is not None and sh.match is not None and hasattr(sh.env, "match_game_trace")
+    if match_overlay and mod.get("version", 1) < MATCH_MOD_VERSION:
+        link.log(f"the bridge mod is version {mod.get('version', 1)}: no win rates on Match and Keep's cards (they need "
+                 f"version {MATCH_MOD_VERSION}: rebuild it with java/bridge-mod/build.sh); the run plays on")
+        match_overlay = False
     if sh.character != "ironclad" and mod.get("version", 1) < CHARS_MOD_VERSION:
         link.log(f"the bridge mod is version {mod.get('version', 1)}: the stance, the orb slots, Mantra gained, the orbs "
                  f"channelled and the last card's type are not compared (version {CHARS_MOD_VERSION} reports them: rebuild "
@@ -1558,6 +1564,25 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     if diffs:
         return report("divergence at the run's start", diffs=diffs, waits=waits)
     tr = Translator()
+
+    def show_match(x: str, at: int, eng: dict, gs: dict, auto: bool) -> None:
+        """Match and Keep's win rate on every face-down card before the solver's flip ``x`` (the env's input ``at``) is
+        sent, held ``match_hold`` seconds so the numbers can be read (`match_values.flip_wins`)."""
+        from .match_values import flip_wins
+        from .winif import pct as win_pct
+
+        if not adv.style["match"] or sh.match.w0 is None:
+            return
+        try:
+            wins = flip_wins(sh.env.match_game_trace(), at, x, tr.match_choices(eng, sh.replica.legal), sh.match.w0)
+        except Exception as e:  # noqa: BLE001 - the display must never stop the run
+            link.log(f"advisor: no Match and Keep numbers at input {at} ({type(e).__name__}: {e})")
+            return
+        if wins is None:
+            link.log(f"advisor: Match and Keep's {x!r} at input {at} is not a solver flip on record: no numbers shown")
+            return
+        adv.match_marks(gs, [{"cmd": f"choose {j}", "win": win_pct(w)} for j, w in wins], auto)
+        time.sleep(float(adv.style["match_hold"]))
     pending = sh.take_inputs()
     took = None  # the free kill the bridge took at the last decision (its first input's step says so)
     searched = None  # the search at the last decision (its first input's step says so)
@@ -1633,6 +1658,8 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                     if not by_human:
                         return fail(f"translator exception at {x!r}", input=x, trace=traceback.format_exc())
                     cmd = "(click)"
+                if match_overlay and not by_human and kind == "MATCH_GAME" and x.startswith("opt "):
+                    show_match(x, sh.taken - len(pending) + i - 1, eng, msg["game_state"], not in_hand)
                 if job.get("pause") and not by_human and (kind in ("CARD_CHOICE", "CARD_REWARD") or x.startswith("potion")):
                     # For a watcher: hold card choice screens (and potions) on screen a moment.
                     link.log(f"pausing {job['pause']} s before {cmd!r} at {kind}")
