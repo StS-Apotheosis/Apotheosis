@@ -620,16 +620,16 @@ wheels = [
 
 [[package]]
 name = "self-sts-bridge"
-version = "1.1.1"
+version = "1.1.2"
 source = { editable = "." }
 dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
-    { name = "self-sts-engine", version = "1.1.1", source = { url = "https://github.com/StS-Apotheosis/Apotheosis/releases/download/v1.1.1/self_sts_engine-1.1.1-cp311-abi3-macosx_10_12_x86_64.whl" }, marker = "platform_machine == 'x86_64' and sys_platform == 'darwin'" },
-    { name = "self-sts-engine", version = "1.1.1", source = { url = "https://github.com/StS-Apotheosis/Apotheosis/releases/download/v1.1.1/self_sts_engine-1.1.1-cp311-abi3-macosx_11_0_arm64.whl" }, marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
-    { name = "self-sts-engine", version = "1.1.1", source = { url = "https://github.com/StS-Apotheosis/Apotheosis/releases/download/v1.1.1/self_sts_engine-1.1.1-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl" }, marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
-    { name = "self-sts-engine", version = "1.1.1", source = { url = "https://github.com/StS-Apotheosis/Apotheosis/releases/download/v1.1.1/self_sts_engine-1.1.1-cp311-abi3-win_amd64.whl" }, marker = "platform_machine == 'AMD64' and sys_platform == 'win32'" },
-    { name = "self-sts-engine", version = "1.1.1", source = { directory = "engine" }, marker = "(platform_machine != 'arm64' and platform_machine != 'x86_64' and sys_platform == 'darwin') or (platform_machine != 'x86_64' and sys_platform == 'linux') or (platform_machine != 'AMD64' and sys_platform == 'win32') or (sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32')" },
+    { name = "self-sts-engine", version = "1.1.2", source = { url = "https://github.com/StS-Apotheosis/Apotheosis/releases/download/v1.1.2/self_sts_engine-1.1.2-cp311-abi3-macosx_10_12_x86_64.whl" }, marker = "platform_machine == 'x86_64' and sys_platform == 'darwin'" },
+    { name = "self-sts-engine", version = "1.1.2", source = { url = "https://github.com/StS-Apotheosis/Apotheosis/releases/download/v1.1.2/self_sts_engine-1.1.2-cp311-abi3-macosx_11_0_arm64.whl" }, marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
+    { name = "self-sts-engine", version = "1.1.2", source = { url = "https://github.com/StS-Apotheosis/Apotheosis/releases/download/v1.1.2/self_sts_engine-1.1.2-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl" }, marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "self-sts-engine", version = "1.1.2", source = { url = "https://github.com/StS-Apotheosis/Apotheosis/releases/download/v1.1.2/self_sts_engine-1.1.2-cp311-abi3-win_amd64.whl" }, marker = "platform_machine == 'AMD64' and sys_platform == 'win32'" },
+    { name = "self-sts-engine", version = "1.1.2", source = { directory = "engine" }, marker = "(platform_machine != 'arm64' and platform_machine != 'x86_64' and sys_platform == 'darwin') or (platform_machine != 'x86_64' and sys_platform == 'linux') or (platform_machine != 'AMD64' and sys_platform == 'win32') or (sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32')" },
 ]
 
 [package.dev-dependencies]
@@ -642,10 +642,10 @@ bridge-torch = [
 requires-dist = [
     { name = "numpy", specifier = ">=2.0" },
     { name = "self-sts-engine", marker = "(platform_machine != 'arm64' and platform_machine != 'x86_64' and sys_platform == 'darwin') or (platform_machine != 'x86_64' and sys_platform == 'linux') or (platform_machine != 'AMD64' and sys_platform == 'win32') or (sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32')", directory = "engine" },
-    { name = "self-sts-engine", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", url = "https://github.com/StS-Apotheosis/Apotheosis/releases/download/v1.1.1/self_sts_engine-1.1.1-cp311-abi3-macosx_11_0_arm64.whl" },
-    { name = "self-sts-engine", marker = "platform_machine == 'x86_64' and sys_platform == 'darwin'", url = "https://github.com/StS-Apotheosis/Apotheosis/releases/download/v1.1.1/self_sts_engine-1.1.1-cp311-abi3-macosx_10_12_x86_64.whl" },
-    { name = "self-sts-engine", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'", url = "https://github.com/StS-Apotheosis/Apotheosis/releases/download/v1.1.1/self_sts_engine-1.1.1-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl" },
-    { name = "self-sts-engine", marker = "platform_machine == 'AMD64' and sys_platform == 'win32'", url = "https://github.com/StS-Apotheosis/Apotheosis/releases/download/v1.1.1/self_sts_engine-1.1.1-cp311-abi3-win_amd64.whl" },
+    { name = "self-sts-engine", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", url = "https://github.com/StS-Apotheosis/Apotheosis/releases/download/v1.1.2/self_sts_engine-1.1.2-cp311-abi3-macosx_11_0_arm64.whl" },
+    { name = "self-sts-engine", marker = "platform_machine == 'x86_64' and sys_platform == 'darwin'", url = "https://github.com/StS-Apotheosis/Apotheosis/releases/download/v1.1.2/self_sts_engine-1.1.2-cp311-abi3-macosx_10_12_x86_64.whl" },
+    { name = "self-sts-engine", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'", url = "https://github.com/StS-Apotheosis/Apotheosis/releases/download/v1.1.2/self_sts_engine-1.1.2-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl" },
+    { name = "self-sts-engine", marker = "platform_machine == 'AMD64' and sys_platform == 'win32'", url = "https://github.com/StS-Apotheosis/Apotheosis/releases/download/v1.1.2/self_sts_engine-1.1.2-cp311-abi3-win_amd64.whl" },
 ]
 
 [package.metadata.requires-dev]
@@ -656,8 +656,8 @@ bridge-torch = [
 
 [[package]]
 name = "self-sts-engine"
-version = "1.1.1"
-source = { url = "https://github.com/StS-Apotheosis/Apotheosis/releases/download/v1.1.1/self_sts_engine-1.1.1-cp311-abi3-macosx_10_12_x86_64.whl" }
+version = "1.1.2"
+source = { url = "https://github.com/StS-Apotheosis/Apotheosis/releases/download/v1.1.2/self_sts_engine-1.1.2-cp311-abi3-macosx_10_12_x86_64.whl" }
 resolution-markers = [
     "python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'darwin'",
     "python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'darwin'",
@@ -667,7 +667,7 @@ dependencies = [
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
 wheels = [
-    { url = "https://github.com/StS-Apotheosis/Apotheosis/releases/download/v1.1.1/self_sts_engine-1.1.1-cp311-abi3-macosx_10_12_x86_64.whl", hash = "sha256:dfdab02c5471727d5baa1dcaa5b79fc0d811f0c621bca3a386a842d3a4ba2622" },
+    { url = "https://github.com/StS-Apotheosis/Apotheosis/releases/download/v1.1.2/self_sts_engine-1.1.2-cp311-abi3-macosx_10_12_x86_64.whl", hash = "sha256:c31cd2de5341c6cc234c0b747fe1f7397f291db101357c995e3d9b3a017210be" },
 ]
 
 [package.metadata]
@@ -675,8 +675,8 @@ requires-dist = [{ name = "numpy", specifier = ">=2.0" }]
 
 [[package]]
 name = "self-sts-engine"
-version = "1.1.1"
-source = { url = "https://github.com/StS-Apotheosis/Apotheosis/releases/download/v1.1.1/self_sts_engine-1.1.1-cp311-abi3-macosx_11_0_arm64.whl" }
+version = "1.1.2"
+source = { url = "https://github.com/StS-Apotheosis/Apotheosis/releases/download/v1.1.2/self_sts_engine-1.1.2-cp311-abi3-macosx_11_0_arm64.whl" }
 resolution-markers = [
     "python_full_version >= '3.12' and platform_machine == 'arm64' and sys_platform == 'darwin'",
     "python_full_version < '3.12' and platform_machine == 'arm64' and sys_platform == 'darwin'",
@@ -686,7 +686,7 @@ dependencies = [
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
 wheels = [
-    { url = "https://github.com/StS-Apotheosis/Apotheosis/releases/download/v1.1.1/self_sts_engine-1.1.1-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:53f270aa6bec6dfed35182b4f3b1d2fc80dd297c950dab177dde07e90668a55e" },
+    { url = "https://github.com/StS-Apotheosis/Apotheosis/releases/download/v1.1.2/self_sts_engine-1.1.2-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:551e9cd1b142a29a748b54eeeae403b1de849fa5a085d138471015286f76e520" },
 ]
 
 [package.metadata]
@@ -694,8 +694,8 @@ requires-dist = [{ name = "numpy", specifier = ">=2.0" }]
 
 [[package]]
 name = "self-sts-engine"
-version = "1.1.1"
-source = { url = "https://github.com/StS-Apotheosis/Apotheosis/releases/download/v1.1.1/self_sts_engine-1.1.1-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl" }
+version = "1.1.2"
+source = { url = "https://github.com/StS-Apotheosis/Apotheosis/releases/download/v1.1.2/self_sts_engine-1.1.2-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl" }
 resolution-markers = [
     "python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'",
     "python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'",
@@ -705,7 +705,7 @@ dependencies = [
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
 wheels = [
-    { url = "https://github.com/StS-Apotheosis/Apotheosis/releases/download/v1.1.1/self_sts_engine-1.1.1-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:2ee3d15127a6e43cc7c4dc69a235f38272c6ab164c5521799127b43ce2897aaf" },
+    { url = "https://github.com/StS-Apotheosis/Apotheosis/releases/download/v1.1.2/self_sts_engine-1.1.2-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:fa5f2fa58a63d8e488bccdddbcf19448fd29c542e99cc24b4668998263a5fc0e" },
 ]
 
 [package.metadata]
@@ -713,8 +713,8 @@ requires-dist = [{ name = "numpy", specifier = ">=2.0" }]
 
 [[package]]
 name = "self-sts-engine"
-version = "1.1.1"
-source = { url = "https://github.com/StS-Apotheosis/Apotheosis/releases/download/v1.1.1/self_sts_engine-1.1.1-cp311-abi3-win_amd64.whl" }
+version = "1.1.2"
+source = { url = "https://github.com/StS-Apotheosis/Apotheosis/releases/download/v1.1.2/self_sts_engine-1.1.2-cp311-abi3-win_amd64.whl" }
 resolution-markers = [
     "python_full_version >= '3.12' and platform_machine == 'AMD64' and sys_platform == 'win32'",
     "python_full_version < '3.12' and platform_machine == 'AMD64' and sys_platform == 'win32'",
@@ -724,7 +724,7 @@ dependencies = [
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
 wheels = [
-    { url = "https://github.com/StS-Apotheosis/Apotheosis/releases/download/v1.1.1/self_sts_engine-1.1.1-cp311-abi3-win_amd64.whl", hash = "sha256:48af822350cc68e241918ec5c88264d56d135461f4bc6ed447ba56bcc3584e65" },
+    { url = "https://github.com/StS-Apotheosis/Apotheosis/releases/download/v1.1.2/self_sts_engine-1.1.2-cp311-abi3-win_amd64.whl", hash = "sha256:39ad6bd784a172e0259076943afe10e645a3aec9ffb3a6da026086eba41d2b3d" },
 ]
 
 [package.metadata]
@@ -732,7 +732,7 @@ requires-dist = [{ name = "numpy", specifier = ">=2.0" }]
 
 [[package]]
 name = "self-sts-engine"
-version = "1.1.1"
+version = "1.1.2"
 source = { directory = "engine" }
 resolution-markers = [
     "python_full_version >= '3.12' and platform_machine != 'AMD64' and sys_platform == 'win32'",
