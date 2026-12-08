@@ -1,8 +1,8 @@
 {
   "made_by": "tools/release/make_public.py",
-  "commit": "461ab71ffcba440f8a3479c52616aaeaf1fe7d73",
+  "commit": "a1efeb079c15982d960ad3f0b0f426eb40c837e1",
   "dirty": [],
-  "made_at": "2026-12-08T05:31:32Z",
+  "made_at": "2026-12-08T06:30:14Z",
   "version": "1.2.1",
   "github": "StS-Apotheosis/Apotheosis",
   "placeholder": false,
@@ -1347,8 +1347,8 @@
     "java/canon/src/selfsts/canon/Fields.java": "66662c17f5a14ecb085bbb6b90fdafb5a858280eaf95eba123e393c812850886",
     "java/canon/src/selfsts/canon/Json.java": "b043b9d7599c43f54c3409c79ddf84905007c5631a9844509af474207ac99d82",
     "java/canon/src/selfsts/canon/R.java": "07f39020866c290a4bd35406871a00009f1ba20b0f766c91bba8b34a0bdfe6a3",
-    "mod/SelfStsBridge.jar": "176588fc728f696a0251c7979e63025e0d9f7d85e3f22ec5210beb2dc810e17c",
-    "mod/SelfStsLaunch.jar": "4213ab68bc33bf55d32f166f15482cd7883a70971459fa2273e226947931f5a9",
+    "mod/SelfStsBridge.jar": "81ea54e8e2c9cd6353a6fe2671997f03d6fa5f917a34fd65466715515937faab",
+    "mod/SelfStsLaunch.jar": "bf29a5bebc05645413ccaf5c2e4d4455c1740f9cf4dd563590dc21f84f440f76",
     "models/pi3c10/agent.json": "226ba17115712bf5419be34117cd9790858f21f42f86ebe576f33b794f029cfd",
     "models/pi3c10/agent.npz": "c2013b6a9f78f9ae303b4f5d781064c20a7915caa0cbe88c8f6d22eff7f91a65",
     "models/pi3c10/parity.npz": "0a9140e0a1e6bdc475ca85feab4c08a307e6730406556a5c9475b71a8c207d80",
@@ -1420,6 +1420,7 @@
     "python/sts_train/valuedist.py": "297ee9c06bc4f65aa79368f0de0d51a6521222d0ed854366fc5d7bccb373da48",
     "python/sts_train/wnet.py": "47d50ffbc9bf21cf9d7e48d1ae2ded29ad28e0eaee5dd1402b513027883a23eb",
     "rust-toolchain.toml": "0281bec260b4ac722236e7a93269ddef40fadace29781731865514aa445f47b0",
-    "setup_game.py": "a4a556a1f104767f501ff5e305fb3ef1bf2bd0ac041bf982df3e36e860c86966"
+    "setup_game.py": "a4a556a1f104767f501ff5e305fb3ef1bf2bd0ac041bf982df3e36e860c86966",
+    "uv.lock": "c697ee15328c6dec9bdc24a818b2bbdfb2948045c41084c151e974a7bc9d1872"
   }
 }
