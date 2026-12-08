@@ -34,6 +34,7 @@ uv run python setup_game.py  # finds your game and the three mods, and writes wh
 - `L`: toggle the log panel
 - `C`: toggle the deck panel
 - `P`: **pause the network's autoplay**, and take over. (This is most fun!) The network's choices are highlighted. Push `P` again to go back to network autoplay.
+- `[`/`]`: slow down/speed up the autoplay speed
 
 ## Other Options
 ```sh
