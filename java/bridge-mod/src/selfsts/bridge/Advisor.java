@@ -88,6 +88,12 @@ import java.util.List;
  * {@code seq}: nothing fades in again), drawn as a second label above the probability's, in the style's {@code win}
  * colour (blue by default); the panel's segments of colour {@code win} are drawn in it too ({@link #winColor}).
  *
+ * <p><b>The autoplay's delay</b> (version 22; python/sts_bridge/advisor.py's Pace): {@link #delay}, the seconds the
+ * agent waits between the network's actions, adopted from the first payload that carries one ({@code delay}: the
+ * launch's {@code --delay}, 0 by default), then stepped along {@link #DELAYS} by {@code [} (slower) and {@code ]}
+ * (faster), shown in the panel's title and reported on every message as {@code selfsts.delay} once adopted. The mod
+ * only says: the agent waits.
+ *
  * <p><b>Render- and input-only.</b> Nothing of the game's is written: the hotkey flips this class's flag, the
  * drawing reads hitboxes and card positions. A failure turns the advisor's drawing off for the run.
  */
@@ -112,6 +118,14 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
   private static int deckKey = Input.Keys.C;
   static String deckKeyName = "C";
   static volatile boolean deckShown = true;
+  /** The autoplay's delays {@code [} and {@code ]} step through, in seconds (python/sts_bridge/advisor.py's DELAYS). */
+  public static final float[] DELAYS = {0.0F, 0.25F, 0.5F, 1.0F, 2.0F};
+  /** The largest delay a payload's {@code delay} is adopted at (advisor.py's MAX_DELAY). */
+  static final float MAX_DELAY = 60.0F;
+  /** The autoplay's delay in seconds: the agent's from its first payload, then the keys'; negative until adopted. */
+  public static volatile float delay = -1.0F;
+  private static final int slowerKey = Input.Keys.LEFT_BRACKET;
+  private static final int fasterKey = Input.Keys.RIGHT_BRACKET;
 
   /** One recommended action. */
   static final class Mark {
@@ -340,6 +354,16 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
           p.topLabel = s.get("top_label").getAsBoolean();
         }
       }
+      if (delay < 0.0F && o.has("delay") && o.get("delay").isJsonPrimitive()) {
+        try {
+          float d = o.get("delay").getAsFloat();
+          if (d >= 0.0F && d <= MAX_DELAY) {  // (NaN fails both)
+            delay = d;
+          }
+        } catch (RuntimeException notANumber) {
+          // (a delay that is no number costs the payload its delay alone)
+        }
+      }
       latest = p;
       receivedAt = System.nanoTime();
       return true;
@@ -371,6 +395,31 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     return latest != null && System.nanoTime() - receivedAt <= STALE_NANOS;
   }
 
+  /** The next of {@link #DELAYS} above {@code d}; {@code d} itself at or past the top (a launch's larger delay stays). */
+  public static float slower(float d) {
+    for (float x : DELAYS) {
+      if (x > d + 1e-4F) {
+        return x;
+      }
+    }
+    return d;
+  }
+
+  /** The next of {@link #DELAYS} below {@code d} (0 at the bottom). */
+  public static float faster(float d) {
+    for (int i = DELAYS.length - 1; i >= 0; i--) {
+      if (DELAYS[i] < d - 1e-4F) {
+        return DELAYS[i];
+      }
+    }
+    return DELAYS[0];
+  }
+
+  /** A delay as the panel shows it: {@code 0 s}, {@code 0.25 s}, {@code 1 s}. */
+  public static String delayText(float d) {
+    return (d == (float) Math.rint(d) ? String.valueOf((int) d) : String.valueOf(d)) + " s";
+  }
+
   /**
    * The advisor panel's lines: the mode (this class's own flag, so the key answers at once), then the agent's lines
    * while its payload is of the same mode; once the agent has lost track, its lines alone. Null when no agent feeds
@@ -390,6 +439,11 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     title.colors.add(autoplay ? "title" : "adv");
     title.texts.add("   " + keyName + (autoplay ? ": take over" : ": autoplay"));
     title.colors.add("dim");
+    float d = delay;
+    if (d >= 0.0F) {
+      title.texts.add("   [ ]: delay " + delayText(d));
+      title.colors.add("dim");
+    }
     out.add(title);
     if (p.lines != null && p.auto == autoplay) {
       out.addAll(p.lines);
@@ -440,6 +494,12 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
       }
       if (inRun && live() && Gdx.input.isKeyJustPressed(deckKey)) {
         deckShown = !deckShown;
+      }
+      if (inRun && live() && delay >= 0.0F && Gdx.input.isKeyJustPressed(slowerKey)) {
+        delay = slower(delay);
+      }
+      if (inRun && live() && delay >= 0.0F && Gdx.input.isKeyJustPressed(fasterKey)) {
+        delay = faster(delay);
       }
       Payload p = latest;
       if (!inRun || p == null || !live() || p.marks.isEmpty() || p.auto || autoplay) {

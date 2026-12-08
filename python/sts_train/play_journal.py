@@ -74,7 +74,10 @@ docs "The journal and the resume").
 
 from __future__ import annotations
 
-import fcntl
+try:
+    import fcntl
+except ImportError:  # Windows has no fcntl. The bridge's --search full imports this module (through critic_rows) and
+    fcntl = None  # never journals (the user's streamer, 2026-12-08); a journal there is refused where it would lock.
 import functools
 import itertools
 import json
@@ -299,6 +302,8 @@ def stale(out: str, identity: dict) -> str | None:
         return None
     try:
         try:
+            if fcntl is None:
+                raise OSError("a play journal needs fcntl's locks (Linux or macOS)")
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return f"{path} is held by another process (the run it records is still alive?)"
@@ -419,6 +424,9 @@ class PlayJournal:
     def _lock(self) -> None:
         """The exclusive lock on the journal's open file (one process at a time writes a journal: a second run of the same
         output is refused while the first lives)."""
+        if fcntl is None:
+            os.close(self.fd)
+            raise SystemExit(f"{self.who}: error: a play journal needs fcntl's locks (Linux or macOS)")
         try:
             fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:

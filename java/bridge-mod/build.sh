@@ -48,6 +48,9 @@
 #   the real proof is a real-game run with --recover-check whose records show the side values' own keys).
 #   check/extras_compare.py holds them
 #   against the engine's own at every decision of a lockstep campaign.
+# - Advisor's version 22 (2026-12-08): the autoplay's delay (python/sts_bridge/advisor.py's Pace): adopted from the
+#   agent's first payload (`delay`: launch --delay), stepped by `[` (slower) and `]` (faster) along 0, 0.25, 0.5, 1, 2 s,
+#   shown in the advisor panel's title and reported as `selfsts.delay`. The agent waits; the mod only says.
 # - The launcher (2026-12-02): `selfsts.launch.Launch` (src/selfsts/launch), in a jar of its own, SelfStsLaunch.jar
 #   (installed as ext-tools/lib/SelfStsLaunch.jar): it points ModTheSpire at the game's jar and the mods' folder where
 #   they are and calls its Loader, so the bridge links nothing (python/sts_bridge/launch.py jvm_command). Not a mod and

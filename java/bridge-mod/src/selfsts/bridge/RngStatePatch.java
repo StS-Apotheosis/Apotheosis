@@ -89,9 +89,11 @@ public class RngStatePatch {
    * overlay's buttons, the shop's stock and the reward screen's items whatever the current screen, the campfire's
    * timer, {@code shop_seen}, kept from the shop screen seen at every frame's end and every message built) and
    * go as the state goes, as the canonical writer's text in a string, their null members kept; the number is
-   * unchanged: a build of 21 without them answers as before and the reader refuses its room states.
+   * unchanged: a build of 21 without them answers as before and the reader refuses its room states. 22 {@code
+   * selfsts.delay}, the autoplay's delay in seconds once {@link Advisor} adopted one from the agent's payload, moved
+   * by its {@code [} and {@code ]} keys (the agent waits it out between the network's actions; 2026-12-08).
    */
-  public static final int VERSION = 21;
+  public static final int VERSION = 22;
 
   public static java.util.HashMap<String, Object> Postfix(java.util.HashMap<String, Object> __result) {
     // The recovery's side value shop_seen: the shop screen is looked for at every message built, as at every
@@ -139,6 +141,10 @@ public class RngStatePatch {
     }
     mod.put("souls", SoulsReport.pending());
     mod.put("autoplay", Advisor.autoplay);
+    float delay = Advisor.delay;
+    if (delay >= 0.0F) {
+      mod.put("delay", (double) delay);  // the autoplay's delay (version 22: Advisor's [ and ] keys)
+    }
     mod.put("idle", Advisor.idle());
     mod.put("played", Advisor.played());
     String shown = Advisor.shown();

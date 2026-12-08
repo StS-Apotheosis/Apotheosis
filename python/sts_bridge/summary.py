@@ -169,13 +169,45 @@ def _kind(gs: dict, cur: Phase | None) -> str:
 
 
 def phases(messages) -> list[Phase]:
-    """The run's phases, from the bridge's messages (``messages.ndjson``'s records, in order)."""
+    """The run's phases, from the bridge's messages (``messages.ndjson``'s records, in order).
+
+    **A look at the map** (a player's peek; without this rule one shrine showed as three rows, the card it upgraded on
+    none): the map opened from a room on the room's own floor is held (``peek``: its states and
+    the commands sent meanwhile) until the next state says what it was. The room's screens again on the same floor: a
+    look, and the room goes on as one phase (what it does after the look, a grid's pick included, is its own). Anything
+    else (the next room's floor, the run's end): the map was the room's end, and its states and commands make the map's
+    phase as before."""
     out: list[Phase] = []
     cur: Phase | None = None
     last: dict | None = None
+    peek: list | None = None  # the held map: its states and the commands sent meanwhile, in order
+
+    def close(at: dict) -> None:
+        nonlocal cur
+        if cur is not None:
+            cur.end = at
+            out.append(cur)
+
+    def release() -> None:
+        """The held map was the room's end: the room closes at its first state, the map's phase gets the rest."""
+        nonlocal cur, peek
+        held, peek = peek, None
+        first = held[0][1]
+        close(first)
+        cur = Phase("map", first)
+        at = first
+        for what, x in held:
+            if what == "state":
+                cur.see(x)
+                at = x
+            else:
+                cur.command(x, at)
+
     for m in messages:
         if "to_game" in m:
-            if cur is not None and last is not None:
+            if peek is not None:
+                peek.append(("cmd", m["to_game"]))
+            elif cur is not None and last is not None:
                 cur.command(m["to_game"], last)
             continue
         g = m.get("from_game") or {}
@@ -183,13 +215,31 @@ def phases(messages) -> list[Phase]:
         if not g.get("in_game") or not gs:
             continue
         kind = _kind(gs, cur)
+        if peek is not None:
+            if kind == "map":
+                peek.append(("state", gs))
+                last = gs
+                continue
+            if gs.get("floor") == cur.floor:
+                # A look: the room's screens again (commands sent during it, if any, are the room's).
+                for what, x in peek:
+                    if what == "cmd":
+                        cur.command(x, last)
+                peek = None
+            else:
+                release()
+                kind = _kind(gs, cur)
+        if kind == "map" and cur is not None and cur.kind != "map" and gs.get("floor") == cur.floor:
+            peek = [("state", gs)]  # (a look or the room's end: the next state says)
+            last = gs
+            continue
         if cur is None or kind != cur.kind or gs.get("floor") != cur.floor:
-            if cur is not None:
-                cur.end = gs
-                out.append(cur)
+            close(gs)
             cur = Phase(kind, gs)
         cur.see(gs)
         last = gs
+    if peek is not None:
+        release()
     if cur is not None:
         cur.end = last
         out.append(cur)

@@ -26,6 +26,15 @@ off), no pinned host memory off CUDA (`Lookahead`'s ``pin`` is CUDA's), TF32 off
 the three devices up to their float32 rounding. **MPS** has no float64: the featurizer's float64 fractions are float32
 there (`mps_float32`); ``--search-device cpu`` is the float64-exact route on a Mac.
 
+**A failure stops the run** (the user, 2026-12-08: "crash loudly versus a silent fallback"; before, a decision's failure
+played the network's action and a player that could not be built left the run to the network, so a Windows player
+whose search could not import played the whole run without it, seeing nothing): an error in a decision's search raises
+`SearchFailed` (the decision, its kind, the error and its traceback), which `agent._play` turns into the run's result
+(class ``search``, ``search_failure.json``); a player that cannot be built stops the run before its first decision.
+``launch --search full`` checks first, before the game starts (`check`, ``python -m sts_bridge.search_torch --check
+JOB`` in the search's own interpreter): the imports, the device, the three checkpoints and the recipe, the player built
+as the agent will build it.
+
 **Limits, refused when the player is built:** a recipe whose lines read rewards along the root's own fight (the reward
 state `Lookahead.advance` carries from step to step: reset here at each decision, which is exact for a search whose
 values are win probabilities, the recipe's) is not checked for; the combat exit term's pre-fight snapshots and the
@@ -149,6 +158,20 @@ def reseed(la, seed: int, decision: int) -> None:
         x.macro_rng = np.random.default_rng(next(seeds))
 
 
+class SearchFailed(RuntimeError):
+    """The full search failed at a decision (`TorchPlayer.__call__`) or could not start: the run stops (module docs).
+    ``decision`` and ``kind`` (None when it could not start), ``error`` (the cause's type and text), ``trace`` (its
+    traceback's text)."""
+
+    def __init__(self, why: str, decision: int | None = None, kind: str | None = None, error: str = "", trace: str = ""):
+        super().__init__(why)
+        self.decision, self.kind, self.error, self.trace = decision, kind, error, trace
+
+    def record(self) -> dict:
+        """The run's ``search_failure.json``."""
+        return {"why": str(self), "decision": self.decision, "kind": self.kind, "error": self.error, "trace": self.trace}
+
+
 class TorchPlayer:
     """The bridge's player under the trainer's search (module docs): ``player(sh) -> action``, with `search.Player`'s
     surface for the agent (``records``, ``failures``, ``last``, ``hud()``, ``summary()``, ``close()``). ``ckpt``: the
@@ -250,20 +273,22 @@ class TorchPlayer:
         t0 = time.perf_counter()
         try:
             r = self.root(sh.env, obs, decision)
-        except BaseException as e:  # noqa: BLE001 - this decision is the network's (a failed search never stops the run)
+        except BaseException as e:  # noqa: BLE001 - the run stops on it (module docs "A failure stops the run")
             from .estimate import recoverable
 
-            if not recoverable(e):  # (KeyboardInterrupt and the like; a Rust panic, a BaseException, is recoverable)
+            if not recoverable(e):  # (KeyboardInterrupt and the like; a Rust panic, a BaseException, is turned into the stop)
                 raise
             self._clear()
             import traceback
 
-            self.log("search failure:\n" + traceback.format_exc()[-3000:])
-            a = self._greedy()  # (the root's row is in the ring: `root` writes it first)
-            self.failures.append({"decision": decision, "kind": kind, "error": f"{type(e).__name__}: {e}"})
+            trace = traceback.format_exc()[-6000:]
+            error = f"{type(e).__name__}: {e}"
+            self.log("search failure:\n" + trace)
+            self.failures.append({"decision": decision, "kind": kind, "error": error})
             self.records.append({"kind": kind, "searched": False, "failed": True})
-            self.log(f"search failed at decision {decision} ({kind}): {type(e).__name__}: {e}; the network's action")
-            return a
+            self.log(f"search failed at decision {decision} ({kind}): {error}; the run stops")
+            raise SearchFailed(f"the full search failed at decision {decision} ({kind}): {error}", decision, kind, error,
+                               trace) from e
         sec = time.perf_counter() - t0
         self.last = r
         self.records.append({"kind": kind, "searched": r["searched"], "seconds": sec, "changed": r["action"] != r["policy_action"],
@@ -319,3 +344,47 @@ class TorchPlayer:
             "per_kind": {k: {"n": len(v), "median_s": round(float(np.median(v)), 4), "p90_s": round(float(np.percentile(v, 90)), 4),
                              "max_s": round(float(np.max(v)), 3), "total_s": round(float(np.sum(v)), 2)} for k, v in sorted(by.items())},
         }
+
+
+def check(job_path) -> str:
+    """``launch --search full``'s check before the game starts (module docs): the player built from the job the agent
+    will read (``JOB``, launch's ``job.json``), on its env config, as `agent._search_player` builds it; the line to show.
+    Raises on anything wrong (the launch stops with it)."""
+    from . import rngfix
+    from .net import model_files
+    from .shadow import env_config
+
+    rngfix.apply()  # (the RNG Fix mode as the agent turns it on: launch's environment for both)
+    job = json.loads(Path(job_path).read_text(encoding="utf-8"))
+    meta = json.loads(model_files(job["model"])[0].read_text(encoding="utf-8"))
+    # (``stop``'s default the agent's own, `agent.run_shadow`'s: ``act_end``, which ``launch --act1`` leaves to it.)
+    cfg = env_config(job["ascension"], meta.get("env_config"), job.get("stop", "act_end"), bool(job.get("final_act")), False)
+    t0 = time.perf_counter()
+    player = from_job(job, cfg)
+    try:
+        return (f"search full: ready on {player.device} ({time.perf_counter() - t0:.1f} s to load; recipe kinds "
+                f"{player.kinds_spec})")
+    finally:
+        player.close()
+
+
+def main(argv=None) -> int:
+    import argparse
+    import sys
+    import traceback
+
+    ap = argparse.ArgumentParser(prog="python -m sts_bridge.search_torch", description=check.__doc__)
+    ap.add_argument("--check", required=True, metavar="JOB", help="the agent's job file (launch's job.json)")
+    args = ap.parse_args(argv)
+    try:
+        print(check(args.check), flush=True)
+    except Exception:  # noqa: BLE001 - the launch prints it and stops
+        print(traceback.format_exc()[-6000:], file=sys.stderr, flush=True)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    import sys
+
+    sys.exit(main())

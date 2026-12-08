@@ -509,7 +509,7 @@ class FakeGame:
       the updates, whether a busy queue was cut). The game plays on from there. Without it the
       fake's fights end as the engine's do, the queue drained.
     - ``human`` and ``autoplay``: the advisor (`sts_bridge.advisor`; the bridge mod's version 13 reports
-      ``selfsts.autoplay``, here ``autoplay``): ``human(game, command)`` is asked at every command of a run and answers
+      ``selfsts.autoplay``, here ``autoplay``; version 22's ``selfsts.delay``, here ``delay``): ``human(game, command)`` is asked at every command of a run and answers
       ``"toggle"`` (the hotkey: ``autoplay`` flips, the command then runs), an engine input (the human's click: only at
       a ``wait`` or ``state`` while ``autoplay`` is off; the input is applied in place of the wait's answer, as
       CommunicationMod reports the state a click settles into), a list of engine inputs (clicks the game reports as
@@ -571,7 +571,7 @@ class FakeGame:
                  discard_souls: float | None = None, exhaust_effects: float | None = None, human=None,
                  autoplay: bool = True, start_as: str | None = None, canon_delay: int = 0, canon_width: int = 1280,
                  canon_corrupt: bool = False, canon_error: str | None = None, canon_drop: int = 0,
-                 canon_skew: bool = False, canon_form: str | None = None):
+                 canon_skew: bool = False, canon_form: str | None = None, delay: float | None = None):
         self.content, self.stop, self.tip, self.beyond_events = content, stop, tip, beyond_events
         self.final_act, self.facing_patch, self.portal_open = final_act, facing_patch, portal_open
         self.shuffle_exhaust = shuffle_exhaust
@@ -595,6 +595,7 @@ class FakeGame:
         self.souls_cut: list[dict] = []  # each reset of a card that left the discard pile in flight
         self.tail_cuts: list[dict] = []  # each `tail_cut` applied: the input count before it, the updates, `cut`
         self.human, self.autoplay = human, autoplay
+        self.delay = delay  # the bridge mod's ``selfsts.delay`` (version 22: the [ and ] keys' autoplay delay), or None
         self.idle = True  # the bridge mod's ``selfsts.idle`` (a test's human may clear it for a message)
         self.surplus: list[dict] = []  # messages that arrive before the next command's reply
         self.late: dict | None = None  # a state the next command's reply comes behind (a human's ``"surplus"``)
@@ -870,6 +871,8 @@ class FakeGame:
             if node is not None:
                 mod["node"] = list(node)
             mod["played"] = {"n": len(self.played), "last": self.played[-12:]}  # the cards used (its `Advisor.played`)
+            if self.mod >= 22 and self.delay is not None:
+                mod["delay"] = self.delay  # the autoplay's delay the mod reports (its `Advisor.delay`)
             if self.mod >= 14 and self.ep.kind == "COMBAT_REWARD":
                 # The bridge mod's reward cards (its `RngStatePatch.rewardCards`): what each card reward holds.
                 eng = self.state()

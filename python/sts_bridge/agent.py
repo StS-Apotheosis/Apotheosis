@@ -21,6 +21,8 @@ import traceback
 from collections import Counter
 from pathlib import Path
 
+from .search_torch import SearchFailed  # (torch-free: the full search's stop, `search_torch` module docs)
+
 
 # The settle loop of the shadow's comparison: up to MAX_WAITS ``wait WAIT_FRAMES`` before a
 # difference counts (about 3 s of game time at 60 fps).
@@ -588,8 +590,12 @@ def run_shadow(job: dict, link: Link) -> dict:
         if search_kw is not None and search_kw != ("full",) and search_kw[1] is None:
             search_kw = None  # "default" for a network that never searched: off
     # The run's player first: a search that cannot start leaves the run to the network, and then the
-    # prediction is on by default as without the search.
-    player = _search_player(job, net, search_kw, final_act, stop, env_base, link) if search_kw is not None else None
+    # prediction is on by default as without the search. The full search's never does: the run stops before its first
+    # decision (`search_torch` module docs "A failure stops the run").
+    try:
+        player = _search_player(job, net, search_kw, final_act, stop, env_base, link) if search_kw is not None else None
+    except SearchFailed as e:
+        return search_stopped(e, out, link)
     predict = job.get("predict")
     predict = player is None if predict is None else bool(predict)
     predicted = None
@@ -599,7 +605,11 @@ def run_shadow(job: dict, link: Link) -> dict:
         # of its own; the search with the run's seeds, by a player of its own).
         ahead_choose = choose
         if player is not None:
-            ahead_choose = _search_player(job, net, search_kw, final_act, stop, env_base, link, prediction=True) or choose
+            try:
+                ahead_choose = _search_player(job, net, search_kw, final_act, stop, env_base, link, prediction=True) or choose
+            except SearchFailed as e:  # (the full search's own stop, here before the prediction's first decision)
+                player.close()
+                return search_stopped(e, out, link)
         try:  # a failing prediction ends the run (as before the search): its workers and the run's stop first
             ahead = Taker(ahead_choose, logits) if take else ahead_choose
             predicted = simulate(job["seed_long"], job["ascension"], ahead, env_base=env_base, stop=stop,
@@ -610,6 +620,10 @@ def run_shadow(job: dict, link: Link) -> dict:
                 predicted["free_kills_unended"] = sum(t["ended"] is False for t in ahead.taken)
             if ahead_choose is not choose:
                 predicted["search"] = {k: ahead_choose.summary()[k] for k in ("searched", "changed", "seconds", "failures")}
+        except SearchFailed as e:  # (the full search failed in the prediction: the run's stop, as in the run itself)
+            if player is not None:
+                player.close()
+            return search_stopped(e, out, link)
         except BaseException:
             if player is not None:
                 player.close()
@@ -692,6 +706,25 @@ def run_shadow(job: dict, link: Link) -> dict:
     return result
 
 
+def search_stopped(e: "SearchFailed", out: Path, link, sh=None, taker=None) -> dict:
+    """The run's result when the full search failed or could not start (`search_torch.SearchFailed`): class
+    ``search``, the error and its traceback in ``search_failure.json``, the reason in the log (and so in the launch's
+    terminal)."""
+    link.log(f"{e}: the run stops (search_failure.json)")
+    try:
+        (out / "search_failure.json").write_text(json.dumps(e.record(), indent=1) + "\n")
+    except OSError:
+        pass
+    res = {"ok": False, "why": str(e), "class": "search"}
+    if sh is not None:
+        from .recover import decision_index
+
+        res["decisions"] = decision_index(sh)
+    if taker is not None:
+        res["free_kills_taken"] = taker.finish(sh)
+    return res
+
+
 def _search_player(job: dict, net, search_kw: tuple, final_act: bool, stop: str, env_base, link, prediction: bool = False):
     """The play-time search's `search.Player` for the job (`run_shadow`'s docs), on the shadow's env
     config; None (logged) when it cannot start, so the run plays the network alone."""
@@ -704,9 +737,12 @@ def _search_player(job: dict, net, search_kw: tuple, final_act: bool, stop: str,
             from .search_torch import from_job
 
             player = from_job(job, cfg, log=link.log)
-        except Exception as e:  # noqa: BLE001
-            link.log(f"search off: {type(e).__name__}: {e}")
-            return None
+        except BaseException as e:  # noqa: BLE001 - the run stops on it, never plays on without the search it was asked for
+            if isinstance(e, KeyboardInterrupt):  # (a SystemExit from the checkpoint's loader, a Rust panic: the stop)
+                raise
+            error = f"{type(e).__name__}: {e}"
+            raise SearchFailed(f"the full search cannot start: {error}", None, None, error,
+                               traceback.format_exc()[-6000:]) from e
         if not prediction:
             link.log(f"search: full (the trainer's Lookahead on {player.device}, float32 eager passes; recipe "
                      f"{job.get('search_recipe')}, kinds {player.kinds_spec}, seed {player.seed})")
@@ -784,7 +820,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     (`recover.may_report`: with version 21 the shops, reward screens, rest sites, chests, boss relics, grids, hand
     selects, card choices and events too; a state the reader refuses is recorded ``unsupported`` and play goes on)."""
     from .advisor import (ADVISOR_MOD_VERSION, DECK_MOD_VERSION, HAND_WAITS, LOG_MOD_VERSION, LOST_POLLS, POLL_FRAMES, THOUGHT,
-                          WIN_MOD_VERSION, WINIF_MOD_VERSION, autoplay,
+                          WIN_MOD_VERSION, WINIF_MOD_VERSION, Pace, autoplay,
                           extra_diffs, hinted, hinted_pair, idle, moves, pct, same_state, two_steps)
     from . import recover
     from .recent import Recent
@@ -802,6 +838,10 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     tracker = HazardTracker()
     ethereal = EtherealOrder()
     soul = SoulRace()
+    # The autoplay's delay between the network's actions (``job["delay"]``: launch --delay; the mod's [ and ] keys
+    # once it reports one): `advisor.Pace`.
+    pace = Pace(float(job.get("delay") or 0.0), log=link.log)
+    paced = [False]  # (the launch's marker written: ``out/paced``)
     resets = (PileResets("discard"), PileResets("exhaust"))
     if "rng" not in (msg.get("game_state") or {}):
         return {"ok": False, "why": "the game reports no RNG streams: is SelfStsBridge.jar loaded? (java/bridge-mod)"}
@@ -1849,6 +1889,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                 else:
                     unseen = False
                     link.send(cmd)
+                    pace.sent()
                     msg = link.recv()
                     if msg is None:
                         return report("the game closed stdin", input=x, command=cmd)
@@ -2023,7 +2064,16 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                     continue
             n_rec = len(player.records) if player is not None else 0
             thought = time.monotonic()
-            a = choose(sh)
+            try:
+                a = choose(sh)
+            except SearchFailed as e:  # (the full search: the run stops, `search_torch` module docs)
+                return search_stopped(e, out, link, sh=sh, taker=taker)
+            # For a watcher: the network's action the autoplay's delay after its previous one (`advisor.Pace`; the
+            # game's own delay, its [ and ] keys, from the decision's message), once per action. Before the look below:
+            # a key pressed during the wait gives the decision to the human, as one pressed while the agent thought does.
+            if pace.wait(msg) > 0 and not paced[0]:
+                (out / "paced").touch()  # (launch: a run slowed down for watching takes a watcher's time)
+                paced[0] = True
             if adv is not None and time.monotonic() - thought > THOUGHT:
                 # The key pressed while the agent thought (a search's seconds): the decision is the human's, not this action's.
                 now = state_message()

@@ -51,6 +51,16 @@ moment later in the same payload (the same ``seq``: the marks do not fade in aga
 ``win_worlds`` sets the worlds it averages over. The recommendation stays the network's own choice: where a number says
 another option is better, both are shown as they are.
 
+**The autoplay's delay** (``launch --delay SECONDS``; the user, 2026-12-08: streamers found autoplay too fast to
+follow): while the network plays, its actions go at least that many seconds apart (`Pace`, once per action, right after the
+network chose and before the agent's look for the key, so a key pressed during the wait gives the decision to the
+human; counted from its previous command, so a search's own time counts toward it; the human's moves and the env's own
+steps under the human's hand are never delayed; a run slowed down this way gets launch's timeout of a run a human
+plays: the agent's marker ``paced``). Every payload carries the
+agent's ``delay``; the mod (version 22) adopts it from the first payload it accepts, then ``[`` and ``]`` in the game
+window step it along `DELAYS` (slower, faster), its title line shows it, and it reports it on every message as
+``selfsts.delay``, which `Pace` takes over the launch's. An older mod has no keys: the launch's delay holds.
+
 ``advisor.ndjson`` records each recommendation (each option's ``win`` when it arrived in time) and what the human then
 played.
 """
@@ -145,6 +155,66 @@ WINIF_MOD_VERSION = 19
 # The largest payload sent (bytes): macOS refuses a UDP datagram past 9,216 (net.inet.udp.maxdgram), and `hud.Sender`
 # swallows the refusal, so a payload past it would silently never arrive.
 MAX_DATAGRAM = 8000
+
+
+# The bridge mod's version with the autoplay's delay (``selfsts.delay``, the ``[`` and ``]`` keys: module docs).
+DELAY_MOD_VERSION = 22
+# The delays ``[`` and ``]`` step through, in seconds (the mod's own ladder, ``Advisor.DELAYS``: kept equal by
+# tests/test_advisor.py). The largest a launch takes (`launch`'s ``--delay``) and the mod reports.
+DELAYS = (0.0, 0.25, 0.5, 1.0, 2.0)
+MAX_DELAY = 60.0
+
+
+def mod_delay(msg: dict | None) -> float | None:
+    """The autoplay's delay the game reports (the bridge mod's ``selfsts.delay``, seconds: the agent's own until a key
+    moved it), or None: an older mod, or none adopted yet."""
+    mod = ((msg or {}).get("game_state") or {}).get("selfsts") or {}
+    d = mod.get("delay")
+    if isinstance(d, bool) or not isinstance(d, (int, float)) or not 0.0 <= d <= MAX_DELAY:
+        return None
+    return float(d)
+
+
+class Pace:
+    """The network's actions at least ``delay`` seconds apart while it autoplays (module docs): `wait` before each of its
+    commands sleeps what is left of the delay since the previous one was sent (`sent`), so the agent's own time (a
+    search's, the free-kill probe's) counts toward it; the first command waits for nothing. The delay the game reports
+    (`mod_delay`: the keys) wins over ``delay`` (the launch's) once there is one. ``clock`` and ``sleep`` are the
+    tests'."""
+
+    _sleep = staticmethod(time.sleep)  # (the default sleep, looked up at each call: a test replaces it here)
+
+    def __init__(self, delay: float = 0.0, log=None, clock=time.monotonic, sleep=None):
+        self.delay = float(delay)
+        self.log = log or (lambda m: None)
+        self.clock = clock
+        self.sleep = sleep or (lambda s: Pace._sleep(s))
+        self.last: float | None = None
+        self.said: float | None = None
+        self.slept = 0.0
+
+    def current(self, msg: dict | None) -> float:
+        d = mod_delay(msg)
+        return self.delay if d is None else d
+
+    def wait(self, msg: dict | None) -> float:
+        """Sleeps before one of the network's commands at the game's message ``msg``; the seconds slept."""
+        d = self.current(msg)
+        if d != self.said and (self.said is not None or d > 0):
+            self.log(f"autoplay delay: {d:g} s between the network's actions")
+        self.said = d
+        if d <= 0 or self.last is None:
+            return 0.0
+        left = d - (self.clock() - self.last)
+        if left <= 0:
+            return 0.0
+        self.sleep(left)
+        self.slept += left
+        return left
+
+    def sent(self) -> None:
+        """One of the network's commands went to the game now."""
+        self.last = self.clock()
 
 
 def autoplay(msg: dict | None) -> bool:
@@ -341,8 +411,9 @@ class Advisor:
     ``"simple"``, ``procs``), or None: no win rates."""
 
     def __init__(self, port: int | None, net=None, take: bool = False, out: Path | None = None, log=None,
-                 style_path: str | Path | None = None, win: dict | None = None):
+                 style_path: str | Path | None = None, win: dict | None = None, delay: float = 0.0):
         self.sender = Sender(port) if port else None
+        self.delay = float(delay)  # the autoplay's delay the mod adopts from the first payload (module docs)
         self.net, self.take = net, take
         self.log = log or (lambda m: None)
         self.seq = 0
@@ -408,6 +479,7 @@ class Advisor:
         """The payload on show in the current style, with the log panel's rows (the lock held)."""
         adv = self.last["adv"]
         adv["style"] = {**{k: self.style[k] for k in MOD_STYLE}, "win": self.style["win_color"]}
+        adv["delay"] = self.delay  # (the mod adopts the first it accepts: the keys move it from there)
         adv.pop("deck", None)
         if self.style["deck"]:
             # How to draw the deck panel: the mod reads the cards from the game's piles itself.
@@ -700,4 +772,5 @@ def from_job(job: dict, net, link) -> Advisor | None:
     if not job.get("advisor"):
         return None
     return Advisor(job.get("advisor_port"), net=net, take=bool(job.get("take_free_kills")), out=Path(job["out"]),
-                   log=link.log, style_path=job.get("advisor_style"), win=win_of(job, net))
+                   log=link.log, style_path=job.get("advisor_style"), win=win_of(job, net),
+                   delay=float(job.get("delay") or 0.0))

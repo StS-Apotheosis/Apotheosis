@@ -535,6 +535,40 @@ def agent_command(job: Path, python: str | None = None) -> str:
     return agent
 
 
+# The line `search_torch.check` ends with when the search is ready (anything else is a failed check: an interpreter
+# whose own sts_bridge has no check would exit 0 and say nothing).
+SEARCH_READY = "search full: ready"
+
+
+def agent_env(game: Path, root: Path, rng_fix: bool, environ: dict | None = None) -> dict:
+    """The environment the game runs in, and so the agent it starts: `gamedir.game_env`, the RNG Fix mode's variable
+    (`rngfix.ask`: the flag is the launch's whole word on it) and this checkout's ``python/`` first on ``PYTHONPATH``
+    (the agent's code is the checkout's, whichever interpreter runs it). The full search's check runs in it too."""
+    env = gamedir.game_env(game, environ)
+    rngfix.ask(env, rng_fix)
+    env["PYTHONPATH"] = str(root / "python") + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    return env
+
+
+def search_check(job: Path, python: str | None, env: dict | None = None, timeout: float = 900.0) -> tuple[bool, str]:
+    """``--search full``'s check before the game starts: `search_torch.check` run by the search's interpreter (``python``,
+    the one with torch; None: this one) on the agent's job file, in the agent's environment (``env``: `agent_env`).
+    (True, the line to show: `SEARCH_READY`'s) or (False, why: the error's text, its traceback's tail)."""
+    try:
+        r = subprocess.run([python or sys.executable, "-m", "sts_bridge.search_torch", "--check", str(job)],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, env=env)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return False, f"{type(e).__name__}: {e}"
+    said = ((r.stderr or "") + (r.stdout or "")).strip()
+    if r.returncode != 0:
+        return False, said[-4000:] or f"the check exited with {r.returncode}"
+    out = (r.stdout or "").strip().splitlines()
+    if not out or not out[-1].startswith(SEARCH_READY):
+        return False, (f"the check did not say the search is ready (its interpreter's sts_bridge may be another "
+                       f"checkout's): {said[-2000:] or 'no output'}")
+    return True, out[-1]
+
+
 def spaced_path(*paths: str | Path) -> str | None:
     """The first of ``paths`` whose word in the agent's command (`command_path`) holds whitespace, or None:
     CommunicationMod splits the command at whitespace (its ``command`` property, run by ``ProcessBuilder`` word by
@@ -757,6 +791,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                          "either way and stops the run at the first difference")
     ap.add_argument("--pause", type=float, default=0.0,
                     help="seconds to hold card choice screens and potion uses on screen (for watching)")
+    ap.add_argument("--delay", type=float, default=0.0, metavar="SECONDS",
+                    help="while the network plays, at least this many seconds between its actions (for watching; "
+                         "default 0: as fast as the game takes them). In the game window [ and ] make it slower and "
+                         "faster (0, 0.25, 0.5, 1, 2 s; the bridge mod's version 22). Your own moves are never delayed; "
+                         f"a slowed-down run gets the --advise timeout ({ADVISE_TIMEOUT:.0f} s)")
     ap.add_argument("--window", type=window_spec, default=None, metavar="WxH",
                     help="the game window's size, 16:9 (e.g. 1600x900); it is remembered: later launches keep it, as they "
                          "keep a 16:9 size chosen in the game's own settings; 'default' goes back to the pinned "
@@ -892,6 +931,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.rng_fix and not rngfix.compiled():
         print(f"[launch] --rng-fix: {rngfix.NO_MODE}", flush=True)
         return 2
+    from .advisor import MAX_DELAY
+
+    if not 0.0 <= args.delay <= MAX_DELAY:  # (NaN too)
+        print(f"[launch] --delay {args.delay}: seconds from 0 to {MAX_DELAY:g}", flush=True)
+        return 2
     seed_str = args.seed.upper() if args.seed else seeds.get_string(args.seed_long)
     if not seed_str:
         # Seed 0's string is empty: `start` would get no seed and the game would pick one.
@@ -965,6 +1009,7 @@ def main(argv: list[str] | None = None) -> int:
         "model": model,
         "fps": args.fps or 60,
         "pause": args.pause,
+        "delay": args.delay,
         "actions": _actions(args.actions),
         "out": str(out),
     }
@@ -1047,6 +1092,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[launch] {spaced_message(spaced)}", flush=True)
         return 2
     agent = agent_command(out / "job.json", agent_python)
+    if job.get("search") == "full":
+        # The full search built before the game starts, as the agent will build it (`search_torch.check`, in the search's
+        # own interpreter): a setup that cannot run it stops here, never a run that plays on without it.
+        print("[launch] --search full: checking the search (torch, the device, the three networks) ...", flush=True)
+        ok, line = search_check(out / "job.json", agent_python, env=agent_env(game, root, args.rng_fix))
+        if not ok:
+            print(f"[launch] --search full cannot run, so the game does not start:\n{line}", flush=True)
+            return 2
+        print(f"[launch] {line}", flush=True)
     pinned = tuple(int(x) for x in json.loads((root / "data/profile/profile.json").read_text())["display_config"][:2]) \
         if args.window == "default" else None
     sized = gamedir.prepare(game, files, agent, check_jar=args.check_jar, fps=args.fps, final_act=final_act,
@@ -1054,12 +1108,10 @@ def main(argv: list[str] | None = None) -> int:
                             verbose=args.verbose_game_log, rng_fix=args.rng_fix,
                             screen_shake=args.turn_on_screen_shake)
 
-    env = gamedir.game_env(game)
     # The flag is this launch's whole word on the RNG Fix mod: the bridge's variable goes into the game's environment
     # (and so the agent's and its workers') with the flag, and one left in the shell is removed without it. Only the
-    # game's: this process makes no game, and the engine itself reads no environment.
-    rngfix.ask(env, args.rng_fix)
-    env["PYTHONPATH"] = str(root / "python") + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    # game's: this process makes no game, and the engine itself reads no environment (`agent_env`).
+    env = agent_env(game, root, args.rng_fix)
     try:
         cmd = jvm_command(files, game, port, args.open_portal, autoplay=not args.advise, rng_fix=args.rng_fix)
         if canon:
@@ -1112,8 +1164,9 @@ def main(argv: list[str] | None = None) -> int:
                 agent_log.poll()
                 print(f"[launch] the game exited (rc {proc.returncode}) without a result; see {out / 'game.log'}")
                 break
-            if not human and (out / "human").exists():
-                # The key handed the run to a human (the agent's marker): the timeout is a human's from here.
+            if not human and ((out / "human").exists() or (out / "paced").exists()):
+                # The key handed the run to a human, or the network plays slowed down for watching (--delay, the game's
+                # [ and ] keys; the agent's markers): the timeout is a watcher's from here.
                 human, deadline = True, max(deadline, started + ADVISE_TIMEOUT)
             if time.monotonic() > deadline:
                 agent_log.poll()

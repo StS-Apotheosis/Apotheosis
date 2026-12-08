@@ -148,7 +148,13 @@ public class HudCheck {
     send(port, "{\"v\":1,\"seq\":2,\"w\":{\"p\":[0.5,0.625],\"act\":[1,2],\"lo\":0.4,\"hi\":0.7,\"lo_text\":\"40%\","
         + "\"hi_text\":\"70%\",\"text\":\"62.5%\",\"label\":\"Win\"}}");
     send(port, "{\"adv\":{\"auto\":false,\"marks\":[{\"cmd\":\"end\"}]}}");  // no seq: malformed
-    send(port, "{\"adv\":{\"seq\":7,\"auto\":false,\"screen\":\"NONE\",\"floor\":3,\"hand\":[\"a\",\"b\"],\"marks\":["
+    send(port, "{\"adv\":{\"seq\":6,\"delay\":\"slow\",\"auto\":true,\"marks\":[]}}");  // (no number: no delay, the payload kept)
+    long sixEnd = System.nanoTime() + 3_000_000_000L;
+    while (!String.valueOf(Advisor.latestText()).startsWith("6 ") && System.nanoTime() < sixEnd) {
+      Thread.sleep(20);
+    }
+    boolean sixOk = String.valueOf(Advisor.latestText()).startsWith("6 ") && Advisor.delay < 0.0F;
+    send(port, "{\"adv\":{\"seq\":7,\"delay\":0.75,\"auto\":false,\"screen\":\"NONE\",\"floor\":3,\"hand\":[\"a\",\"b\"],\"marks\":["
         + "{\"cmd\":\"play 2 0\",\"p\":0.75,\"uuid\":\"b\",\"win\":\"91.3%\"},{\"cmd\":\"end\",\"p\":0.25,\"win\":[1]}],"
         + "\"lines\":[[[\"Bash\",\"adv\"],[\" win 91.3%\",\"win\"]]],"
         + "\"style\":{\"color\":\"5cff7a\",\"labels\":false,\"win\":\"3399ff\"},\"lost\":true,\"log\":{\"rows\":[{\"f\":\"7\",\"room\":["
@@ -160,6 +166,10 @@ public class HudCheck {
     send(port, "{\"canon\":{\"seq\":42}}");
     String got = await(3.0, "lines");
     String gotW = await(3.0, "w");
+    long sevenEnd = System.nanoTime() + 3_000_000_000L;  // (seq 7's payload, after seq 6's: wait for it by its number)
+    while (!String.valueOf(Advisor.latestText()).startsWith("7 ") && System.nanoTime() < sevenEnd) {
+      Thread.sleep(20);
+    }
     String gotA = await(3.0, "adv");
     long canonEnd = System.nanoTime() + 3_000_000_000L;
     while (!Long.valueOf(42).equals(selfsts.bridge.HudOverlay.canonRequested()) && System.nanoTime() < canonEnd) {
@@ -189,11 +199,27 @@ public class HudCheck {
     // the game's Gson passed such a check and came out as {"json": "..."} in the real game). This check runs that
     // very Gson on a flat class path; the proof in the game itself is a real-game run with --recover-check whose
     // recover_check.ndjson shows the side values' own keys (no path "json", no key missing on the mod's side).
+    // Version 22: the autoplay's delay, adopted from the first payload that carries one (seq 7's 0.75, not seq 8's 2),
+    // stepped along Advisor.DELAYS by [ and ], and shown in the panel's title.
+    boolean delayOk = sixOk && Advisor.delay == 0.75F;
+    send(port, "{\"adv\":{\"seq\":8,\"delay\":2,\"auto\":true,\"marks\":[]}}");
+    long delayEnd = System.nanoTime() + 3_000_000_000L;
+    while (!String.valueOf(Advisor.latestText()).startsWith("8 ") && System.nanoTime() < delayEnd) {
+      Thread.sleep(20);
+    }
+    delayOk &= String.valueOf(Advisor.latestText()).startsWith("8 ") && Advisor.delay == 0.75F
+        && Advisor.slower(0.75F) == 1.0F && Advisor.faster(0.75F) == 0.5F && Advisor.slower(0.0F) == 0.25F
+        && Advisor.faster(0.25F) == 0.0F && Advisor.slower(2.0F) == 2.0F && Advisor.faster(0.0F) == 0.0F
+        && Advisor.slower(5.0F) == 5.0F && Advisor.faster(5.0F) == 2.0F
+        && "0.25 s".equals(Advisor.delayText(0.25F)) && "1 s".equals(Advisor.delayText(1.0F))
+        && "0 s".equals(Advisor.delayText(0.0F));
+    System.out.println("advisor delay: " + (delayOk ? "adopted from the first payload that carries one, stepped along 0, 0.25, 0.5, 1, 2 s"
+        : "FAILED: delay " + Advisor.delay + " latest " + Advisor.latestText()));
     String reply = replyCheck();
     System.out.println("reply: " + (reply == null
         ? "the side values are a string in the map handed to CommunicationMod, and its own Gson (com.autoplay.gson) writes them as a JSON string, null members kept"
         : "FAILED: " + reply));
-    System.exit(ok && reply == null ? 0 : 1);
+    System.exit(ok && delayOk && reply == null ? 0 : 1);
   }
 
   // ---- render: the W panel drawn through java.awt from WPanel's layout --------------------------------------------
