@@ -4,6 +4,10 @@
 game files: no jar, no game code, no art, no text. To play you need your own copy of the game, which `setup_game.py`
 links to (it copies nothing).
 
+The licenses here cover only what this project wrote (its code and its trained networks). They grant no rights in Slay
+the Spire's name, trademarks or content (card, relic, potion, monster and event names, and the game's numbers), which
+belong to Mega Crit Games.
+
 **The engine** (`crates/`) is an independent reimplementation of the game's rules, written so that for a given seed and
 the same choices it plays exactly as the game does. Its tables (`crates/sts-generated`) record the game's identifiers
 and numbers (card costs, damage, monster hit points and the like).

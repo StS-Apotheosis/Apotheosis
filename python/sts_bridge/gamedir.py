@@ -89,6 +89,11 @@ GAME_JSON_OPTIONAL = ("bridge_mod", "launcher", "game_dir", "rngfix")
 PREFS_DIRS = ("betaPreferences", "preferences")
 # The prefs that make `Settings.setFinalActAvailability` true (module docs): every class's first win.
 FINAL_ACT_PREFS = {"IRONCLAD_WIN": "true", "THE_SILENT_WIN": "true", "DEFECT_WIN": "true"}
+# The game's screen shake (``STSGameplaySettings``' "Screen Shake", J:core/Settings.java:385; on in the pinned profile, as
+# in a fresh install): off unless asked (`profile_prefs`' ``screen_shake``; ``launch --turn-on-screen-shake``), the
+# streamers' and their viewers' preference (the user, 2026-12-07). It only moves the camera
+# (J:helpers/ScreenShake.java:53, the one reader of ``Settings.SCREEN_SHAKE``): no logic reads it.
+SCREEN_SHAKE = ("STSGameplaySettings", "Screen Shake")
 
 
 def repo_root() -> Path:
@@ -374,15 +379,18 @@ def pinned_profile(profile_dir: Path) -> dict:
     return profile
 
 
-def profile_prefs(profile: dict, final_act: bool) -> dict[str, dict[str, str]]:
+def profile_prefs(profile: dict, final_act: bool, screen_shake: bool = False) -> dict[str, dict[str, str]]:
     """The pref files to write (name -> entries, as strings): the pinned profile's, with the final
-    act's overlay on ``STSPlayer`` when ``final_act`` (module docs)."""
+    act's overlay on ``STSPlayer`` when ``final_act`` (module docs), and the game's screen shake on only with
+    ``screen_shake`` (`SCREEN_SHAKE`; the profile's pin stays on the base file, as for the final act)."""
     prefs = {name: {k: str(v) for k, v in entries.items()} for name, entries in profile["prefs"].items()}
     if final_act:
         clash = {k: prefs["STSPlayer"][k] for k in FINAL_ACT_PREFS if k in prefs["STSPlayer"]}
         if clash:
             raise SystemExit(f"the pinned profile already sets {clash}: the final act's overlay expects none")
         prefs["STSPlayer"] = {**prefs["STSPlayer"], **FINAL_ACT_PREFS}
+    name, key = SCREEN_SHAKE
+    prefs[name] = {**prefs[name], key: "true" if screen_shake else "false"}
     return prefs
 
 
@@ -413,7 +421,7 @@ def window_size(game: Path, asked: tuple[int, int] | None, pinned: tuple[int, in
 def prepare(game: Path, files: GameFiles, agent_command: str, *, check_jar: bool = True, fps: int | None = None,
             final_act: bool = False, mod_jar: Path | None = None,
             window: tuple[int, int] | None = None, verbose: bool = False,
-            rng_fix: bool = False) -> tuple[tuple[int, int], str]:
+            rng_fix: bool = False, screen_shake: bool = False) -> tuple[tuple[int, int], str]:
     """Materializes ``game`` (creating it, or reusing one marked by ``MARKER``) for one launch with ``files``
     (`game_files`: the game's jar and Java stay where they are; the three mods' jars are copied in, `copy_mods`).
     ``fps`` overrides the profile's frame cap (and turns vsync off): at 10 fps the game's frame
@@ -436,7 +444,8 @@ def prepare(game: Path, files: GameFiles, agent_command: str, *, check_jar: bool
     ``game.log``; notes/communication-mod-notes.md). ``messages.ndjson`` holds every message anyway.
 
     ``rng_fix`` (``launch --rng-fix``): the RNG Fix mod's jar (``game.json``'s ``rngfix``) is copied in beside the
-    three."""
+    three. ``screen_shake`` (``launch --turn-on-screen-shake``): the game's screen shake on (`SCREEN_SHAKE`: off by
+    default; the game's own options screen still turns it on or off for the rest of a launch)."""
     root = repo_root()
     profile_dir = root / "data/profile"
     jar = files.game_jar
@@ -469,7 +478,7 @@ def prepare(game: Path, files: GameFiles, agent_command: str, *, check_jar: bool
 
     for d in ("saves", "runs", *PREFS_DIRS):
         shutil.rmtree(game / d, ignore_errors=True)
-    prefs = profile_prefs(profile, final_act)
+    prefs = profile_prefs(profile, final_act, screen_shake)
     for d in PREFS_DIRS:
         (game / d).mkdir()
         for name, entries in prefs.items():

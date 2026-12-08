@@ -747,6 +747,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                          "log in the game's memory, and about 168 MB of it exhausts the game's 1 GB. A run you play "
                          "yourself (--advise, P) gets there in under half an hour, then the game freezes or dies. "
                          "messages.ndjson in the run's folder holds every message without it")
+    ap.add_argument("--turn-on-screen-shake", action="store_true",
+                    help="the game's screen shake on (off by default since 2026-12-07; the game's own options screen "
+                         "turns it on or off for the rest of a launch, and the next launch starts with it off again)")
     ap.add_argument("--no-check-jar", dest="check_jar", action="store_false",
                     help="play on any game jar (desktop-1.0.jar). Without it a build other than the one the engine was "
                          "checked against (V2.2, data/profile/jar.sha256) plays with a note when it is V2.2 or newer, and "
@@ -1048,7 +1051,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.window == "default" else None
     sized = gamedir.prepare(game, files, agent, check_jar=args.check_jar, fps=args.fps, final_act=final_act,
                             mod_jar=mod_jar, window=pinned if args.window == "default" else args.window,
-                            verbose=args.verbose_game_log, rng_fix=args.rng_fix)
+                            verbose=args.verbose_game_log, rng_fix=args.rng_fix,
+                            screen_shake=args.turn_on_screen_shake)
 
     env = gamedir.game_env(game)
     # The flag is this launch's whole word on the RNG Fix mod: the bridge's variable goes into the game's environment
