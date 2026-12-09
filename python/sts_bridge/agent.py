@@ -95,6 +95,22 @@ ASKING = "Waiting for the game to report its state, to follow it again"
 # sent again and again and answered once the view closes).
 PEEKED = "the game shows a state the agent cannot explain (at a screen the player may only be looking at)"
 PEEK_ASK = frozenset({"MAP", "CARD_REWARD"})
+# A resumed run (``launch --resume``, ``--resume-save``; the job's ``attach``): the bridge mod's first version that presses
+# the main menu's Continue (its ``ContinuePress``, under ``-Dselfsts.continue=on``).
+ATTACH_MOD_VERSION = 23
+# The agent's ``state`` polls at the main menu while the game loads the save (`attach_run`): one every ATTACH_MENU_PACE
+# seconds, at most ATTACH_MENU_POLLS of them (two minutes) before the run ends as one that never loaded.
+ATTACH_MENU_PACE = 0.1
+ATTACH_MENU_POLLS = 1200
+# Polls (``state``, POLL_FRAMES apart) the attach gives the game's reply under autoplay, where nobody moves the game: a
+# reply that has not come by then never will (a screen the mod writes no state at), and the run ends saying so.
+ATTACH_POLLS = 300
+# The result's ``why`` (class ``attach``) when a resumed save opens where the engine's reader cannot take the game's state
+# (an event's dialog, Neow's) and nobody is there to play it.
+# The job's ``resume`` keys the result repeats (``resumed``): no path (launch prints the result).
+RESUMED_KEYS = ("name", "floor", "kind", "room", "sha256")
+UNREADABLE = ("the resumed save opens at a screen the bot cannot read yet ({where}: an event's dialog or Neow's): use "
+              "--advise and play it; the bot takes over at the next decision it can read")
 
 
 class _Adopted(BaseException):
@@ -319,6 +335,28 @@ def start_run(job: dict, link: Link, character: str = "ironclad") -> dict | None
             link.send(start_command(character, job["ascension"], job["seed"]))
         else:
             link.send("state")
+
+
+def attach_run(job: dict, link: Link) -> tuple[dict | None, str | None]:
+    """A resumed run's start (the job's ``attach``; `start_run`'s counterpart): the bridge mod presses the main menu's
+    Continue on the save launch put in the game folder, and the agent polls (``state``, `ATTACH_MENU_PACE` apart) until
+    the game reports the loaded run. Returns its first message, or None and why: the game closed stdin, or it stayed out
+    of a run for `ATTACH_MENU_POLLS` polls (an older mod jar, or a save the game refused: its log says which)."""
+    pace = getattr(link, "pace", time.sleep)
+    for polls in range(ATTACH_MENU_POLLS + 1):
+        msg = link.recv()
+        if msg is None:
+            return None, "the game closed stdin before the resumed run loaded"
+        if msg.get("in_game"):
+            link.log(f"attach: the game loaded the resumed run after {polls} polls at the main menu")
+            return msg, None
+        if polls == 0:
+            link.log("attach: waiting at the main menu for the bridge mod to press Continue on the resumed save")
+        pace(ATTACH_MENU_PACE)
+        link.send("state")
+    return None, (f"the game stayed at the main menu for {ATTACH_MENU_POLLS * ATTACH_MENU_PACE:.0f} s: the bridge mod (version "
+                  f"{ATTACH_MOD_VERSION}, -Dselfsts.continue=on) did not press Continue, or the game refused the save "
+                  "(game.log says which; java/bridge-mod/build.sh rebuilds the mod)")
 
 
 def at_tip(msg: dict | None) -> bool:
@@ -598,6 +636,8 @@ def run_shadow(job: dict, link: Link) -> dict:
         return search_stopped(e, out, link)
     predict = job.get("predict")
     predict = player is None if predict is None else bool(predict)
+    if job.get("attach"):
+        predict = False  # (a resumed run: the simulator's own play starts at the seed's Neow)
     predicted = None
     if policy == "net" and predict:
         # The simulator's prediction for this seed (greedy and the search are deterministic): with a
@@ -633,7 +673,8 @@ def run_shadow(job: dict, link: Link) -> dict:
                 ahead_choose.close()
         link.log(f"predicted: {predicted}")
     elif policy == "net":
-        link.log("no prediction: " + ("the search would play the whole run before the game starts (launch --predict computes it)"
+        link.log("no prediction: " + ("a resumed run (the simulator's own play starts at Neow)" if job.get("attach") else
+                                      "the search would play the whole run before the game starts (launch --predict computes it)"
                                       if player is not None else "off unless asked for (launch --predict)"))
     if player is not None:
         choose = player
@@ -687,6 +728,10 @@ def run_shadow(job: dict, link: Link) -> dict:
         result = _play(job, link, sh, taker or choose, taker, hud, out, steps, full, final_act, predicted, player, wtrack,
                        adv)
     finally:
+        if job.get("resume"):
+            # (launch --resume, --resume-save: where the run was joined. Launch prints the result on the terminal, which a
+            # streamer may show: no paths here; job.json keeps them.)
+            result["resumed"] = {k: job["resume"][k] for k in RESUMED_KEYS if k in job["resume"]}
         if adv is not None:
             try:
                 result["advisor"] = adv.summary()
@@ -828,9 +873,17 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     from .recover import decision_index, input_index
     from .translate import Translator, Unsupported
 
-    msg = start_run(job, link, sh.character)
-    if msg is None:
-        return {"ok": False, "why": "the game closed stdin before the run started"}
+    # A resumed run (the job's ``attach``: `attach_run`, then the attach below): the bridge mod presses Continue on the
+    # save and the shadow adopts the loaded game's state; else the job's seeded run from Neow (`start_run`).
+    attach = bool(job.get("attach"))
+    if attach:
+        msg, why = attach_run(job, link)
+        if msg is None:
+            return {"ok": False, "class": "attach", "why": why}
+    else:
+        msg = start_run(job, link, sh.character)
+        if msg is None:
+            return {"ok": False, "why": "the game closed stdin before the run started"}
     t_run = time.monotonic()  # the run's first state: the wall clock's playtime (`playtime`)
     portal_wait = 0.0
 
@@ -846,6 +899,22 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     if "rng" not in (msg.get("game_state") or {}):
         return {"ok": False, "why": "the game reports no RNG streams: is SelfStsBridge.jar loaded? (java/bridge-mod)"}
     mod = (msg.get("game_state") or {}).get("selfsts") or {}  # java/bridge-mod's version 2 on
+    if attach:
+        from .compare import PLAYER_CLASS
+
+        loaded = msg["game_state"]
+        if mod.get("version", 1) < ATTACH_MOD_VERSION:
+            return {"ok": False, "class": "mod",
+                    "why": f"a resumed run needs the bridge mod's version {ATTACH_MOD_VERSION} (it presses Continue); the "
+                           f"game runs version {mod.get('version', 1)}: rebuild it with java/bridge-mod/build.sh"}
+        floor = (job.get("resume") or {}).get("floor")
+        want = (job["seed_long"], job["ascension"], PLAYER_CLASS.get(sh.character), floor)
+        got = (loaded.get("seed"), loaded.get("ascension_level"), loaded.get("class"),
+               loaded.get("floor") if floor is not None else None)
+        if got != want:
+            return {"ok": False, "class": "attach",
+                    "why": f"the game loaded another run (seed {got[0]}, A{got[1]}, {got[2]}, floor {got[3]}) than the "
+                           f"save's (seed {want[0]}, A{want[1]}, {want[2]}, floor {want[3]})"}
     if final_act and mod.get("version", 1) < 4:
         return {"ok": False, "class": "mod",
                 "why": f"a heart run needs the bridge mod's version 4 (the Surrounded facing patch, the final act's fields); "
@@ -900,7 +969,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     probe_polls = max(1, int(job.get("recover_check_polls") or PROBE_POLLS))
     rq = None
     fields_digest = None
-    if recovery != "off" or check_every or adopt_every:
+    if recovery != "off" or check_every or adopt_every or attach:
         ask = getattr(link, "canon_request", None)  # (the fake game's end of the wire: tests/fake_game.py)
         if ask is None and job.get("canon_port"):
             from .hud import Sender
@@ -930,6 +999,10 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                              "fight's turn and at the map between rooms, so a recovery waits for one of the two (version "
                              f"{recover.WIDE_MOD_VERSION} answers at every settled decision, a shop or a reward screen too: "
                              "rebuild it with java/bridge-mod/build.sh)")
+    if rq is None and attach:
+        return {"ok": False, "class": "attach",
+                "why": "joining a resumed run needs the game's state from the bridge mod (the overlay's port, the engine's "
+                       "canonical_fields_json): the log says what is missing"}
     if rq is None:
         recovery, check_every, adopt_every = "off", 0, 0
     # A mod that answers at every settled decision (`recover.may_report`): the recovery's polls are ``state`` commands
@@ -1768,12 +1841,97 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                 if wide:
                     recover_poll(nxt, lost)  # (asked at once: the reply rides the next poll's answer)
 
-    try:
-        diffs, waits = settled_diffs()
-    except Exception:
-        return report("comparator exception at the run's start", trace=traceback.format_exc())
-    if diffs:
-        return report("divergence at the run's start", diffs=diffs, waits=waits)
+    def attach_adopt():
+        """A resumed run's start (the job's ``attach``): the game stands in the run its save loaded, and the shadow (built
+        at the seed's Neow) adopts its state through the recovery's wire (`adopt_reply`): one request, sent again as
+        the recovery sends one (`recover.Requests`), polled by ``state`` (`poll`), the first reply the reader takes
+        adopted. Returns ``(why, moved)`` once adopted (``why``: the agent is still lost there, the game having moved on
+        after it wrote its state, as after a recovery), or the run's result when it cannot join: a state the reader
+        refuses (an event's dialog or Neow's, `UNREADABLE`) while nobody holds the run (autoplay since the load: no one
+        will play it), no reply under autoplay within `ATTACH_POLLS` polls, `recover.MAX_FAILURES` failures in a row,
+        an adoption that does not explain the game, or the game leaving the run. While a human holds the run (the
+        advisor's key, ``--advise``) a refused state is waited out: they play it, the request goes again once the game
+        shows another state, and the bot joins at the first decision the reader takes; and a give-up (the failures, the
+        mismatch) is returned only once their run ends (`given_up`)."""
+        nonlocal msg
+        polls, said = 0, None
+        human = adv is not None and not autoplay(msg)  # a human has held the run since the load
+
+        def given_up(rep: dict) -> dict:
+            """The attach given up (``rep``, the run's result): returned at once while nobody holds the run; under a
+            human's hand, as `lost_run` does, said in the log and on the panel and returned only once the game shows the
+            run's end, leaves the run or closes stdin (launch closes the game at the result: never on the human). Only
+            polls meanwhile: no request for the game's state."""
+            if not human:
+                return rep
+            link.log(f"attach: the bot cannot join this run ({rep.get('why')}): play on, the run is reported when it ends")
+            adv.lost(str(rep.get("why")), "The bot cannot join this run: play on")
+            while True:
+                nxt = poll(30)
+                if nxt is None or "error" in nxt or not nxt.get("in_game", True) or "game_state" not in nxt \
+                        or nxt["game_state"].get("screen_type") == "GAME_OVER":
+                    return rep
+        while True:
+            got = rq.reply()
+            if got is not None:
+                canon, carrier = got
+                held = adv is not None and not autoplay(msg)
+                outcome, moved = adopt_reply(canon, carrier, msg, held=held)
+                if outcome in ("adopted", "repeat"):
+                    return ("the game moved on after it wrote its state" if moved else None), moved
+                if outcome == "mismatch":
+                    return given_up(report("the state adopted at the resumed run's start does not explain the game's "
+                                           "message", diffs=explained(carrier), **{"class": "attach"}))
+                if outcome == "unsupported":
+                    at = carrier.get("game_state") or {}
+                    where = f"{at.get('screen_type')} in the {at.get('room_type')}"
+                    if not human:
+                        rq.record(event="attach_unreadable", where=where)
+                        link.log(f"attach: {UNREADABLE.format(where=where)}")
+                        return {"ok": False, "class": "attach", "why": UNREADABLE.format(where=where), **rq.result(sh)}
+                    if said != where:
+                        said = where
+                        link.log(f"attach: the game shows {where}, which the bot cannot read yet: waiting while you "
+                                 "play; the bot takes over at the next decision it can read")
+                        adv.mode(False, [[["Joining the resumed run", "bad"]], [[f"The bot cannot read this screen yet ({where})", "dim"]],
+                                         [["Play it (P gives it to you): the bot takes over at the next decision it can read", "dim"]]])
+            if rq.stopped:
+                return given_up({"ok": False, "class": "attach", "why": f"the game's state could not be adopted "
+                                 f"({recover.MAX_FAILURES} failures in a row: recover.ndjson)", **rq.result(sh)})
+            if got is None and rq.pending is not None:
+                rq.tick()
+            elif rq.pending is None and rq.wants(msg):
+                rq.ask("attach", decision_index(sh), msg)
+            if not human and polls >= ATTACH_POLLS:
+                at = msg.get("game_state") or {}
+                return {"ok": False, "class": "attach",
+                        "why": f"no state of the game the shadow could adopt within {ATTACH_POLLS} polls at {at.get('screen_type')} "
+                               f"in the {at.get('room_type')} (floor {at.get('floor')}): recover.ndjson says why", **rq.result(sh)}
+            nxt = poll(POLL_FRAMES)
+            polls += 1
+            if nxt is None:
+                return {"ok": False, "class": "attach", "why": "the game closed stdin before the bot joined the resumed run"}
+            if "error" in nxt or "game_state" not in nxt:
+                if not nxt.get("in_game", True):
+                    return {"ok": False, "class": "manual", "why": "the game left the run before the bot joined it"}
+                continue
+            msg = nxt
+            if msg["game_state"].get("screen_type") == "GAME_OVER":
+                return {"ok": False, "class": "manual", "why": "the run ended in the game before the bot joined it"}
+            human = human or (adv is not None and not autoplay(msg))
+
+    joined = None
+    if attach:
+        joined = attach_adopt()
+        if isinstance(joined, dict):
+            return joined
+    else:
+        try:
+            diffs, waits = settled_diffs()
+        except Exception:
+            return report("comparator exception at the run's start", trace=traceback.format_exc())
+        if diffs:
+            return report("divergence at the run's start", diffs=diffs, waits=waits)
     tr = Translator()
     saw_screens(sh.replica_state()["ui"])
     pending = sh.take_inputs()
@@ -1789,6 +1947,20 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     relost = None  # why the agent is still lost after an adoption that did not explain the game (`_Adopted`)
     confirm_auto = False  # the next step of the env's own is the first after an adoption under the human's hand
     probed = -1  # the decision of the last request under autoplay (`probe`: once a decision)
+    if joined is not None:
+        # The resumed run joined (`attach_adopt`): the loop starts at the adopted decision as after any adoption (its
+        # `_Adopted` branch below): the env's auto chain there sent and checked, by the human's rules while a human
+        # holds the run.
+        relost = joined[0]
+        in_hand = adv is not None and not autoplay(msg)
+        confirm_auto = wide and in_hand and bool(pending)
+        action_start = None
+        if adv is not None:
+            adv.found()
+        st = sh.replica_state()
+        link.log(f"attach: the shadow joined the resumed run at floor {st['run']['floor']} ({sh.replica.kind}), act "
+                 f"{st['run']['act']}" + (f", the env's auto chain to send: {pending}" if pending else "")
+                 + (f"; still lost: {relost}" if relost else ""))
     while True:
         try:
             if relost is not None and (pending or not in_hand):

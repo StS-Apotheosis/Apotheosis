@@ -115,8 +115,22 @@ decision without adopting anything (``recover_check.ndjson``; the result's ``can
 one; each check's line names the decision kind, the screen and the room, with or without a reply, and how many polls
 the reply took: ``--recover-check-polls N`` gives it more than the five of the default).
 
+**Resuming a run mid-way** (the user, 2026-12-09: a community request; `sts_bridge.saves`; the bridge mod's version
+23): every run keeps a copy of the game's own save each time the game writes it (a room's entry, after a fight, after
+Neow's choice) in its folder's ``saves/`` (``floor03_enter_monster.autosave``, ``floor03_after_fight_monster.autosave``, ...,
+and ``index.json``: each copy's floor, act, kind, room, HP and gold). ``--resume RUN_DIR --floor N [--after-fight]``
+plays on from such a copy, ``--resume-save FILE`` from any save file of the game (an Ironclad's standard run): launch
+puts the save where the game reads it (``saves/IRONCLAD.autosave``, after the folder's wipe), the bridge mod presses the
+main menu's Continue once (``-Dselfsts.continue=on``), and the agent joins the loaded run (the job's ``attach``: the
+shadow adopts the game's state through the recovery's wire, `agent._play`'s docs), then plays or advises as ever. The
+seed, the ascension and the final act are the save's (``--seed``, ``--ascension``, ``--act1``, ``--act3-only``,
+``--rng-fix``, ``--policy replay`` and the prediction are refused with it: `resume_refusal`); an older mod jar is
+refused before the game starts, and so is a save at Neow (floor 0) without ``--advise``. A save that opens in an event
+room, which the engine's reader does not take yet, ends an autoplay run at once with a note; under ``--advise`` the human plays it and the bot takes over at
+the next decision the reader takes.
+
 Outputs go to
-``runs/bridge/<name>_<unix seconds>/``: ``job.json``, ``result.json``, the agent's ``agent.log`` (also
+``runs/bridge/<name>_<unix seconds>/``: ``job.json``, ``result.json``, ``saves/`` (the game's saves, above), the agent's ``agent.log`` (also
 printed as it grows, ``[agent]``: Secret Portal's hold on the map, Calling Bell's tip, resyncs) and
 ``messages.ndjson`` (every command and message, but a poll that showed nothing new: `agent.Record`), ``game.log`` (the
 game's and ModTheSpire's output), ``hud.ndjson`` (each panel sent and each win estimate), ``w.ndjson`` (the win-probability series) and ``summary.txt`` (``sts_bridge.summary``'s table of the run, also printed when the game
@@ -127,6 +141,7 @@ a timeout or a launch failure.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import platform
@@ -480,6 +495,12 @@ def search_line(search: dict) -> str:
             f"{st.get('beta')}, every legal option, {search.get('search_procs')} worker processes)")
 
 
+def resumed_line(resume: dict) -> str:
+    """The launch line's words on a resumed run (the job's ``resume``): ``, resumed from FILE, floor N (...)``."""
+    what = {"enter": "at its room's entry", "after_fight": "after its fight", "after_neow": "after Neow"}.get(resume.get("kind"), "")
+    return f", resumed from {resume.get('name')}, floor {resume.get('floor')}" + (f" ({what}, {resume.get('room')})" if what else "")
+
+
 def window_spec(value: str):
     """``--window``'s value: ``WxH`` as ``(W, H)`` (a size the bridge runs in: `gamedir.window_ok`), or ``default``
     (the pinned profile's size again)."""
@@ -623,14 +644,16 @@ LAUNCH_CLASS = "selfsts.launch.Launch"
 
 
 def jvm_command(files: gamedir.GameFiles, game: Path, hud_port: int | None, open_portal: bool = False,
-                autoplay: bool = True, rng_fix: bool = False) -> list[str]:
+                autoplay: bool = True, rng_fix: bool = False, continue_save: bool = False) -> list[str]:
     """The game's JVM command: the game's own Java by its path, ModTheSpire's jar and the launcher's on the class path,
     and the launcher (`LAUNCH_CLASS`) told where the game's jar and the game folder's ``mods/`` are: it sets
     ModTheSpire's ``Loader.STS_JAR`` and ``Loader.MOD_DIR`` and calls ``Loader.main`` with the arguments after
     ``--`` (ModTheSpire with BaseMod, CommunicationMod and our bridge mod), so nothing is linked into the game's
     folder (`gamedir`). The profile's home redirected (`gamedir`), the HUD's port when the HUD is on, Secret Portal's
     gate open (``open_portal``: the bridge mod's `PortalGatePatch`, version 8), and the run starting with the
-    human playing (``autoplay`` off: the bridge mod's `Advisor`, version 13; ``--advise``). Every path by `jvm_path`
+    human playing (``autoplay`` off: the bridge mod's `Advisor`, version 13; ``--advise``), and the main menu's
+    Continue pressed once (``continue_save``: `CONTINUE_PROPERTY`, the bridge mod's `ContinuePress`, version 23; a
+    resumed run, whose save launch put in the game folder's ``saves/``). Every path by `jvm_path`
     (ValueError where Windows' Java cannot read one; the paths exist by then: `gamedir.prepare` ran). On Windows also
     ``-Dfile.encoding=UTF-8``: CommunicationMod writes the game's state to the agent in the JVM's default charset
     (``String.getBytes()``), which is UTF-8 on macOS and Linux and the system's code page on Windows, while the agent
@@ -645,6 +668,7 @@ def jvm_command(files: gamedir.GameFiles, game: Path, hud_port: int | None, open
         *([f"-Dselfsts.hud.port={hud_port}"] if hud_port else []),
         *(["-Dselfsts.portal=open"] if open_portal else []),
         *([] if autoplay else ["-Dselfsts.autoplay=off"]),
+        *([CONTINUE_PROPERTY] if continue_save else []),
         "-cp",
         f"{jvm_path(files.modthespire)}{os.pathsep}{jvm_path(files.launcher)}",
         LAUNCH_CLASS,
@@ -668,6 +692,67 @@ def with_canon_fields(cmd: list[str], path: Path) -> list[str]:
     mod's state writer writes: the engine's, `CANON_FIELDS`) among the JVM's options, before its class path."""
     k = cmd.index("-cp")
     return [*cmd[:k], f"-Dselfsts.canon.fields={jvm_path(path)}", *cmd[k:]]
+
+
+# The bridge mod's first version that presses the main menu's Continue under ``-Dselfsts.continue=on`` (its
+# ``ContinuePress``): a resumed run (``--resume``, ``--resume-save``) needs it.
+RESUME_MOD_VERSION = 23
+# The JVM property that has the bridge mod press Continue once at the main menu (a resumed run).
+CONTINUE_PROPERTY = "-Dselfsts.continue=on"
+
+
+def resume_refusal(args: argparse.Namespace) -> str | None:
+    """Why the command line cannot resume a run (a text), or None: ``--floor`` and ``--after-fight`` belong to
+    ``--resume``, which needs ``--floor``; a resumed run's seed, ascension, place in the run and final act are its save's
+    (no ``--seed``, ``--seed-long``, ``--ascension``, ``--act1``, ``--act3-only``); it plays the shadow (no ``--mode log``)
+    from where the save stands (no ``--policy replay``, no simulator's prediction, which plays from Neow); and not
+    with the RNG Fix mod (its seeding of a continued save is not ported: out of scope for now)."""
+    resuming = bool(args.resume or args.resume_save)
+    if not args.resume and (args.floor is not None or args.after_fight):
+        return "--floor and --after-fight go with --resume RUN_DIR"
+    if args.resume and args.floor is None:
+        return "--resume RUN_DIR needs --floor N (the floor to play on from)"
+    if not resuming:
+        return None
+    given = [o for o, v in (("--seed", args.seed), ("--seed-long", args.seed_long), ("--ascension", args.ascension))
+             if v is not None]
+    given += [o for o, v in (("--act1", args.act1), ("--act3-only", args.act3_only)) if v]
+    if given:
+        return f"a resumed run's seed, ascension and final act are its save's: drop {', '.join(given)}"
+    if args.mode != "shadow" or args.policy == "replay":
+        return "a resumed run is played by the shadow (--mode shadow) with the network or a random policy, not --policy replay"
+    if args.predict or args.predict_auto:
+        return "the simulator's prediction plays the seed from Neow: not for a resumed run"
+    if args.rng_fix:
+        return "--rng-fix with a resumed run is not supported yet (the RNG Fix mod's seeding of a continued save is not ported)"
+    return None
+
+
+def resume_save(args: argparse.Namespace, cwd: Path | None = None) -> dict:
+    """The save a resumed run plays on from (``--resume RUN_DIR --floor N [--after-fight]``: that run's checkpoint,
+    `saves.checkpoint`; ``--resume-save FILE``: the file), read and checked (`saves.refusal`): its path, its bytes
+    (``raw``), its `saves.facts` and, from a run's checkpoints, that run's folder. ValueError (or OSError) saying why
+    it cannot be played."""
+    from . import saves
+
+    base = Path(cwd) if cwd is not None else Path.cwd()
+    entry = None
+    if args.resume:
+        run = Path(args.resume)
+        run = run if run.is_absolute() else base / run
+        path, entry = saves.checkpoint(run, args.floor, args.after_fight)
+    else:
+        path = Path(args.resume_save)
+        path = path if path.is_absolute() else base / path
+        run = None
+    raw, save = saves.read(path)
+    # (A checkpoint's own name is ours: the class is the name the game wrote it under, kept in the index.)
+    name = entry["source"] if entry else path.name
+    why = saves.refusal(save, name)
+    if why:
+        raise ValueError(f"{path}: {why}")
+    facts = saves.facts(save, name)
+    return {"path": path, "raw": raw, "run": run, "facts": facts}
 
 
 def recover_mode(args: argparse.Namespace) -> str | None:
@@ -758,10 +843,24 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--character", default=None, choices=list(CHARACTERS),
                     help="the class the run plays (the game's `start`, the shadow's sts.character). Default: with --policy "
                          "net the network's own (its agent.json's env_config; another is refused), else the Ironclad")
-    seed = ap.add_mutually_exclusive_group(required=True)
-    seed.add_argument("--seed", help="the game's seed string (SeedHelper, as shown in game)")
+    seed = ap.add_mutually_exclusive_group()
+    seed.add_argument("--seed", help="the game's seed string (SeedHelper, as shown in game); required unless resuming")
     seed.add_argument("--seed-long", type=int, help="the seed as the game's long")
-    ap.add_argument("--ascension", type=int, default=0)
+    ap.add_argument("--ascension", type=int, default=None, help="the run's ascension (default 0; a resumed run's is its save's)")
+    resume = ap.add_mutually_exclusive_group()
+    resume.add_argument("--resume", default=None, metavar="RUN_DIR",
+                        help="play on from a floor of an earlier bridge run (its folder under runs/bridge/, whose saves/ "
+                             "holds a copy of the game's save at each floor): --floor N picks the save at that floor's "
+                             "room entry, with --after-fight the one after its fight (the reward screen). The seed, the "
+                             "ascension and the final act are the save's. RUN_DIR may also be a run's folder of the Run "
+                             "Resumer mod's saves (runresumer/IRONCLAD/<the run's timestamp>/ in the game's folder: room "
+                             "entries only). Needs the bridge mod's version 23")
+    resume.add_argument("--resume-save", default=None, metavar="FILE",
+                        help="play on from any save file of the game (saves/IRONCLAD.autosave, or a copy of one, such as Run "
+                             "Resumer's per-floor copies): the run as the save left it. Needs the bridge mod's version 23")
+    ap.add_argument("--floor", type=int, default=None, help="with --resume: the floor to play on from")
+    ap.add_argument("--after-fight", action="store_true",
+                    help="with --resume: the save after the floor's fight (its reward screen), not the one at its entry")
     ap.add_argument("--name", default="bridge")
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--act1", action="store_true",
@@ -908,6 +1007,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                     help="worker processes for the HUD's win estimates (default 4, at low priority; lower it if the "
                          "game stutters; 0: no estimates)")
     args = ap.parse_args(argv)
+    resume_error = resume_refusal(args)
+    if resume_error:
+        ap.error(resume_error)
+    if not (args.resume or args.resume_save) and args.seed is None and args.seed_long is None:
+        ap.error("one of the arguments --seed --seed-long is required (or --resume RUN_DIR --floor N, or --resume-save FILE)")
+    if args.ascension is None:
+        args.ascension = 0  # (a resumed run's is its save's: `main`)
     args.stop = "act_end" if args.act1 else "none"
     args.final_act = not args.act3_only
     if args.advise and not args.advisor:
@@ -936,7 +1042,25 @@ def main(argv: list[str] | None = None) -> int:
     if not 0.0 <= args.delay <= MAX_DELAY:  # (NaN too)
         print(f"[launch] --delay {args.delay}: seconds from 0 to {MAX_DELAY:g}", flush=True)
         return 2
-    seed_str = args.seed.upper() if args.seed else seeds.get_string(args.seed_long)
+    resume = None
+    if args.resume or args.resume_save:
+        # A resumed run (`resume_save`): the seed, the ascension and the final act are its save's.
+        try:
+            resume = resume_save(args)
+        except (ValueError, OSError) as e:
+            print(f"[launch] cannot resume: {e}", flush=True)
+            return 2
+        facts = resume["facts"]
+        if facts["room"] == "NeowRoom" and not args.advise:
+            # (Neow's dialog is no state the engine's reader takes yet, and a save at floor 0 always opens there. An event
+            # room's save is not refused: a `?` room's roll is redone on load and may come out a fight or a shop.)
+            print(f"[launch] cannot resume {resume['path'].name} under autoplay: it opens at Neow, whose dialog the bot "
+                  "cannot read yet; use --advise and play Neow, the bot takes over after (P hands it the run)", flush=True)
+            return 2
+        args.ascension, args.final_act = facts["ascension"], facts["final_act"]
+        seed_str = facts["seed"]
+    else:
+        seed_str = args.seed.upper() if args.seed else seeds.get_string(args.seed_long)
     if not seed_str:
         # Seed 0's string is empty: `start` would get no seed and the game would pick one.
         raise SystemExit("seed 0 has no seed string; pick another")
@@ -962,6 +1086,10 @@ def main(argv: list[str] | None = None) -> int:
     else:  # not loaded: as given, absolute
         model = str(Path(args.model).absolute()) if args.model else str(gamedir.repo_root() / DEFAULT_MODEL)
         character = args.character or "ironclad"
+    if resume is not None and character != "ironclad":
+        print(f"[launch] cannot resume: the run would play the {character}, and resumed runs are the Ironclad's "
+              "(the save's class, the bridge mod's Continue)", flush=True)
+        return 2
     if args.policy == "net" and final_act and args.mode == "shadow":
         from .net import heart_run_refusal
 
@@ -1027,7 +1155,18 @@ def main(argv: list[str] | None = None) -> int:
         job["take_free_kills"] = True  # sts_bridge.take; left out under --no-take-free-kills, the network alone
     if search is not None:
         job.update(search)  # sts_bridge.search: the kinds searched ("off" too) and the knobs given
-    if args.predict is not None:
+    if resume is not None:
+        # The bridge mod presses Continue on the save launch puts in the game folder, and the agent joins the loaded run
+        # (`agent._play`'s attach): no `start`, the shadow adopts the game's state. The simulator's prediction plays the
+        # seed from Neow: off.
+        f = resume["facts"]
+        job["attach"] = True
+        job["resume"] = {"file": str(resume["path"]), "name": resume["path"].name,
+                         **({"run": str(resume["run"])} if resume["run"] is not None else {}),
+                         **{k: f[k] for k in ("floor", "act", "kind", "room", "hp", "gold", "class")},
+                         "sha256": hashlib.sha256(resume["raw"]).hexdigest()}
+        job["predict"] = False
+    elif args.predict is not None:
         job["predict"] = args.predict
     elif args.advise or not args.predict_auto:
         # Off unless asked for (the user, 2026-11-19); under --advise whatever the rule (the simulator's own run of the
@@ -1036,7 +1175,8 @@ def main(argv: list[str] | None = None) -> int:
     advisor = args.advisor and args.mode == "shadow"
     # The recovery and the state checks (`sts_bridge.recover`): their requests go to the overlay's port too.
     recovery = recover_mode(args)
-    canon = args.mode == "shadow" and bool(recovery or args.recover_check or args.recover_adopt_every)
+    # (A resumed run joins the game through the same wire: `agent._play`'s attach.)
+    canon = args.mode == "shadow" and bool(recovery or args.recover_check or args.recover_adopt_every or resume)
     # The overlay's one port (the JVM's -Dselfsts.hud.port): the HUD's packets, the W display's, the advisor's and the
     # recovery's requests go there.
     port = free_udp_port() if (args.hud or w_model or advisor or canon) and args.mode == "shadow" else None
@@ -1068,6 +1208,10 @@ def main(argv: list[str] | None = None) -> int:
 
             (out / CANON_FIELDS).write_text(canonical_fields_json()[0])  # (the mod's writer reads it: -Dselfsts.canon.fields)
         except (ImportError, AttributeError) as e:  # (a native build older than the reader's: the run plays without)
+            if resume is not None:
+                print(f"[launch] cannot resume: the engine's build has no canonical_fields_json ({type(e).__name__}): "
+                      "a resumed run needs the engine's state reader (rebuild: uv sync)", flush=True)
+                return 2
             print(f"[launch] the engine's build has no canonical_fields_json ({type(e).__name__}): the recovery and the "
                   "state checks are off (rebuild: uv sync)", flush=True)
             canon, recovery = False, None
@@ -1086,6 +1230,16 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     game = files.game_dir
     mod_jar = files.bridge_mod if os.environ.get("SELFSTS_MOD_JAR") else None
+    if resume is not None:
+        # The jar the game will load (`gamedir.prepare` copies it in): a version older than 23 never presses Continue,
+        # and the run would wait at the main menu.
+        got = gamedir.mod_version(mod_jar or files.bridge_mod)
+        if got is None or got < RESUME_MOD_VERSION:
+            print(f"[launch] cannot resume: the bridge mod {mod_jar or files.bridge_mod} is "
+                  f"{'older than version ' + str(RESUME_MOD_VERSION) if got is None else f'version {got}'}; a resumed run "
+                  f"needs version {RESUME_MOD_VERSION} (it presses the main menu's Continue): rebuild it with "
+                  "java/bridge-mod/build.sh", flush=True)
+            return 2
     agent_python = job.get("search_python")  # (--search full: the interpreter that has torch; None: this one)
     spaced = spaced_path(agent_python or sys.executable, out / "job.json")
     if spaced:
@@ -1107,13 +1261,18 @@ def main(argv: list[str] | None = None) -> int:
                             mod_jar=mod_jar, window=pinned if args.window == "default" else args.window,
                             verbose=args.verbose_game_log, rng_fix=args.rng_fix,
                             screen_shake=args.turn_on_screen_shake)
+    if resume is not None:
+        from . import saves
+
+        saves.place(resume["raw"], game)  # (after `prepare` emptied saves/: the name the game reads, slot 0)
 
     # The flag is this launch's whole word on the RNG Fix mod: the bridge's variable goes into the game's environment
     # (and so the agent's and its workers') with the flag, and one left in the shell is removed without it. Only the
     # game's: this process makes no game, and the engine itself reads no environment (`agent_env`).
     env = agent_env(game, root, args.rng_fix)
     try:
-        cmd = jvm_command(files, game, port, args.open_portal, autoplay=not args.advise, rng_fix=args.rng_fix)
+        cmd = jvm_command(files, game, port, args.open_portal, autoplay=not args.advise, rng_fix=args.rng_fix,
+                          **({"continue_save": True} if resume is not None else {}))
         if canon:
             cmd = with_canon_fields(cmd, out / CANON_FIELDS)
     except ValueError as e:
@@ -1127,6 +1286,7 @@ def main(argv: list[str] | None = None) -> int:
           f"{f', the {character}' if character != 'ironclad' else ''}"
           f"{', full run' if args.stop == 'none' else ''}{', heart run (the final act on)' if final_act else ''}"
           f"{', the RNG Fix mod on' if args.rng_fix else ''}"
+          f"{resumed_line(job['resume']) if resume is not None else ''}"
           f"{f', network {Path(model).name}' if args.policy == 'net' else ''}"
           f"{f', HUD on port {hud_port}' if hud_port else ''}"
           f"{f', win probability from {Path(w_model).name} at each map screen' if w_model else ''}"
@@ -1143,6 +1303,11 @@ def main(argv: list[str] | None = None) -> int:
                                                         "asked": " (remembered for the next launches)"}.get(sized[1], "")
              if sized and (sized[1] != "pinned" or args.window) else ""),
           flush=True)
+    # A copy of the game's save each time it writes one (room entries, after fights, after Neow) in the run's saves/,
+    # with their index (`saves.Checkpoints`): what --resume RUN_DIR --floor N plays on from.
+    from .saves import Checkpoints
+
+    checkpoints = Checkpoints(game / "saves", out / "saves").start()
     with open(out / "game.log", "wb") as log:
         proc = subprocess.Popen(cmd, cwd=game, env=env, stdout=log, stderr=subprocess.STDOUT, **popen_kwargs())
     result_path = out / "result.json"
@@ -1177,6 +1342,7 @@ def main(argv: list[str] | None = None) -> int:
         agent_log.poll()
         if not args.keep_open and proc.poll() is None:
             stop_game(proc)
+        checkpoints.stop()
     if args.summary:
         try:
             from . import summary

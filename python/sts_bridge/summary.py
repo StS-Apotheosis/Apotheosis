@@ -818,18 +818,28 @@ def _header(job: dict) -> list[Span]:
         st = job.get("search_settings") or {}
         chains = f", chains {st['chains']}" if st.get("chains") not in (None, "step") else ""
         run += f", search {job['search']} (K {st.get('macro_k', '?')}, combat K {st.get('combat_k') or 1}{chains}, beta {st.get('beta', '?')})"
-    return [("Seed ", ""), (str(job.get("seed")), "bold"), (f", A{job.get('ascension')}{run}, policy {policy}", "")]
+    out = [("Seed ", ""), (str(job.get("seed")), "bold"), (f", A{job.get('ascension')}{run}, policy {policy}", "")]
+    resume = job.get("resume")
+    if resume:  # (launch --resume, --resume-save: the run starts where its save stood; the table from there)
+        out.append((f", resumed from {resume.get('name')}, floor {resume.get('floor')}", "cyan"))
+    return out
 
 
 def _adopted(result: dict) -> list[Span]:
     """The footer's word on a run whose shadow adopted the game's state (`sts_bridge.recover`): after losing track (a
     recovered run, never to be read as a clean one), and as scheduled by ``--recover-adopt-every`` (the verification
-    option: the run was in step), counted apart."""
+    option: the run was in step), counted apart; a resumed run's joining adoption (``launch --resume``) is said as the
+    run's start, not as a recovery."""
     adoptions = result.get("adoptions") or []
     n = result.get("adopted") or len(adoptions)
     scheduled = sum(1 for a in adoptions if isinstance(a, dict) and a.get("why") == "adopt_every")
-    lost = n - scheduled
+    # (A resumed run's first adoption joins the loaded game, launch --resume: no recovery.)
+    joined = sum(1 for a in adoptions if isinstance(a, dict) and a.get("why") == "attach")
+    lost = n - scheduled - joined
     out: list[Span] = []
+    if result.get("resumed"):
+        r = result["resumed"]
+        out.append((f". Resumed from {r.get('name')}, floor {r.get('floor')}", "cyan"))
     if lost:
         out.append((f". Recovered: the shadow adopted the game's state {lost} time{'s' if lost != 1 else ''} after losing "
                     "track (recover.ndjson)", "yellow"))

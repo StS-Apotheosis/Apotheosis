@@ -51,6 +51,10 @@
 # - Advisor's version 22 (2026-12-08): the autoplay's delay (python/sts_bridge/advisor.py's Pace): adopted from the
 #   agent's first payload (`delay`: launch --delay), stepped by `[` (slower) and `]` (faster) along 0, 0.25, 0.5, 1, 2 s,
 #   shown in the advisor panel's title and reported as `selfsts.delay`. The agent waits; the mod only says.
+# - ContinuePress (version 23, 2026-12-09): under -Dselfsts.continue=on, the main menu's Continue pressed once on the
+#   Ironclad's save (the button's own effect: a resumed run, python/sts_bridge/launch.py --resume, whose save launch puts
+#   in the game folder's saves/). The version is also written into the jar (selfsts/bridge/VERSION, from
+#   RngStatePatch.VERSION) so that the launcher refuses an older jar before the game starts (gamedir.mod_version).
 # - The launcher (2026-12-02): `selfsts.launch.Launch` (src/selfsts/launch), in a jar of its own, SelfStsLaunch.jar
 #   (installed as ext-tools/lib/SelfStsLaunch.jar): it points ModTheSpire at the game's jar and the mods' folder where
 #   they are and calls its Loader, so the bridge links nothing (python/sts_bridge/launch.py jvm_command). Not a mod and
@@ -123,6 +127,10 @@ java -cp "$cp:$out/classes:$out/check" AnchorCheck "$sts_jar" "$out/classes" "$c
 javac -nowarn -cp "$cp:$out/classes" -d "$out/check" "$here/check/HudCheck.java" "$here/check/DeckCheck.java"
 java -cp "$cp:$out/classes:$out/check" HudCheck
 cp "$here/ModTheSpire.json" "$out/classes/"
+# The mod's version where the launcher reads it (python/sts_bridge/gamedir.py mod_version; a resumed run needs 23).
+version="$(sed -n 's/^  public static final int VERSION = \([0-9][0-9]*\);$/\1/p' "$here/src/selfsts/bridge/RngStatePatch.java")"
+[ -n "$version" ] || { echo "no VERSION in src/selfsts/bridge/RngStatePatch.java" >&2; exit 2; }
+printf '%s\n' "$version" > "$out/classes/selfsts/bridge/VERSION"
 mkdir -p "$(dirname "$jar")"
 (cd "$out/classes" && jar cf "$out/SelfStsBridge.jar.tmp" . && mv "$out/SelfStsBridge.jar.tmp" "$jar")
 echo "installed $jar"

@@ -91,9 +91,12 @@ public class RngStatePatch {
    * go as the state goes, as the canonical writer's text in a string, their null members kept; the number is
    * unchanged: a build of 21 without them answers as before and the reader refuses its room states. 22 {@code
    * selfsts.delay}, the autoplay's delay in seconds once {@link Advisor} adopted one from the agent's payload, moved
-   * by its {@code [} and {@code ]} keys (the agent waits it out between the network's actions; 2026-12-08).
+   * by its {@code [} and {@code ]} keys (the agent waits it out between the network's actions; 2026-12-08). 23 the
+   * main menu's Continue pressed once under {@code -Dselfsts.continue=on} ({@link ContinuePress}: a resumed run, the
+   * bridge's {@code --resume}; nothing else changes), and this number in the jar ({@code selfsts/bridge/VERSION},
+   * written by build.sh) so that the launcher can tell an older jar before the game starts (2026-12-09).
    */
-  public static final int VERSION = 22;
+  public static final int VERSION = 23;
 
   public static java.util.HashMap<String, Object> Postfix(java.util.HashMap<String, Object> __result) {
     // The recovery's side value shop_seen: the shop screen is looked for at every message built, as at every

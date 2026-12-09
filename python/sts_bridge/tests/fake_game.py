@@ -557,7 +557,13 @@ class FakeGame:
       stand still). ``state`` is always answered. ``unanswerable_waits`` counts those ``wait``s, and the ``wait``s
       received with a request pending at a screen the mod writes no state at (`recover.may_report`: a poll that
       cannot bring a reply): the agent must send none of either. `pace` is the agent's own clock between two
-      ``state`` polls (`agent.Link.pace`): the playtime moves on, nothing sleeps (``paced``: the seconds so far)."""
+      ``state`` polls (`agent.Link.pace`): the playtime moves on, nothing sleeps (``paced``: the seconds so far).
+    - **A resumed run** (``launch --resume``; the bridge mod's version 23 presses the main menu's Continue): ``loaded``,
+      ``(episode, seed, class)``, the game a save would load (an `EngineEpisode` at a decision, copied when the run
+      loads; the seed its long, the class the env's name). The fake starts at the main menu as ever and answers the
+      agent's ``state`` polls there with the menu until ``continue_after`` of them, then with the loaded run (the mod's
+      Continue and the load, which take the real game a few frames). A ``start`` sent meanwhile is answered as before
+      (the test checks the agent sends none)."""
 
     MENU = {"in_game": False, "ready_for_command": True, "available_commands": ["start", "state"]}
 
@@ -571,7 +577,8 @@ class FakeGame:
                  discard_souls: float | None = None, exhaust_effects: float | None = None, human=None,
                  autoplay: bool = True, start_as: str | None = None, canon_delay: int = 0, canon_width: int = 1280,
                  canon_corrupt: bool = False, canon_error: str | None = None, canon_drop: int = 0,
-                 canon_skew: bool = False, canon_form: str | None = None, delay: float | None = None):
+                 canon_skew: bool = False, canon_form: str | None = None, delay: float | None = None,
+                 loaded: tuple | None = None, continue_after: int = 2):
         self.content, self.stop, self.tip, self.beyond_events = content, stop, tip, beyond_events
         self.final_act, self.facing_patch, self.portal_open = final_act, facing_patch, portal_open
         self.shuffle_exhaust = shuffle_exhaust
@@ -639,6 +646,8 @@ class FakeGame:
         self.tip_phase: str | None = None  # "tip", then "reward"
         self.tip_screens: tuple[dict, dict] | None = None  # the reward screen and the next act's
         self.tips = 0
+        self.loaded, self.continue_after = loaded, continue_after  # a resumed run's game (class docs)
+        self.menu_polls = 0  # the agent's `state` polls answered at the main menu while a resumed run loads
 
     # ---- agent.Link -----------------------------------------------------------------------------
     def log(self, msg: str) -> None:
@@ -803,6 +812,15 @@ class FakeGame:
             self.character = self.start_as or START_CLASS[tok[1].lower()]
             self.ep = EngineEpisode(self.seed, int(tok[2]), self.content, self.stop, self.final_act, self.character)
             self.next = self.current()
+        elif self.ep is None and self.loaded is not None and tok[0] == "state":
+            # A resumed run (class docs): the menu until the mod's Continue has loaded the save.
+            self.menu_polls += 1
+            if self.menu_polls >= self.continue_after:
+                ep, self.seed, self.character = self.loaded
+                self.ep = ep.copy()
+                self.next = self.current()
+            else:
+                self.next = dict(self.MENU)
         elif self.ep is None or tok[0] in ("wait", "state"):
             if self.ep is not None and self.tip_phase is None and self._human(command, True):
                 if self.echo:

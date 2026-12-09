@@ -260,6 +260,20 @@ def jar_version(jar: Path) -> tuple[tuple[int, ...], str] | None:
     return tuple(int(x) for x in m.groups()[:3] if x is not None), m.group(0).decode()
 
 
+# The bridge mod's version as its jar holds it (java/bridge-mod/build.sh writes ``RngStatePatch.VERSION`` there from
+# version 23 on; an older jar has no such entry).
+MOD_VERSION_ENTRY = "selfsts/bridge/VERSION"
+
+
+def mod_version(jar: Path) -> int | None:
+    """The bridge mod's version in its ``jar`` (`MOD_VERSION_ENTRY`): None for a jar older than version 23, or no jar."""
+    try:
+        with zipfile.ZipFile(jar) as z:
+            return int(z.read(MOD_VERSION_ENTRY).decode("ascii").strip())
+    except (OSError, KeyError, ValueError, zipfile.BadZipFile):
+        return None
+
+
 def jar_check(jar: Path, pinned: str | None = None) -> tuple[bool, str | None]:
     """Whether to play on ``jar`` and a line for the terminal (None when there is nothing to say). The build the engine
     was checked against (``pinned``, default data/profile/jar.sha256's) plays silently; any other build of version

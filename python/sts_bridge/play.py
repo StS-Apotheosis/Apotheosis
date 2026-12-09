@@ -4,7 +4,8 @@ with the three keys, on a random seed.
     uv run python -m sts_bridge.play [launch's options]
 
 Every option goes to `sts_bridge.launch` (``--help`` lists them; a later one wins over this module's ``--policy net
---ascension 20``); ``--seed`` or ``--seed-long`` replaces the random seed. On Windows the run's table and logs need UTF-8
+--ascension 20``); ``--seed`` or ``--seed-long`` replaces the random seed; ``--resume RUN_DIR --floor N`` or
+``--resume-save FILE`` plays on from a save (no seed and no ascension added: they are the save's). On Windows the run's table and logs need UTF-8
 mode (a console's code page is not UTF-8): ``play.cmd`` starts the interpreter with ``-X utf8``; started without it,
 this module starts the interpreter again in that mode, and leaves Ctrl+C to that process (it closes the game).
 """
@@ -17,16 +18,31 @@ import subprocess
 import sys
 
 SEED_OPTIONS = ("--seed", "--seed-long")
+# A resumed run (`sts_bridge.launch`'s ``--resume RUN_DIR --floor N``, ``--resume-save FILE``): its seed and ascension
+# are its save's.
+RESUME_OPTIONS = ("--resume", "--resume-save")
+
+
+def _names(argv: list[str], options: tuple[str, ...]) -> bool:
+    return any(a in options or a.startswith(tuple(f"{o}=" for o in options)) for a in argv)
 
 
 def has_seed(argv: list[str]) -> bool:
     """Whether ``argv`` names the run's seed (``--seed X``, ``--seed=X``, ``--seed-long N``, ``--seed-long=N``)."""
-    return any(a in SEED_OPTIONS or a.startswith(tuple(f"{o}=" for o in SEED_OPTIONS)) for a in argv)
+    return _names(argv, SEED_OPTIONS)
+
+
+def resumes(argv: list[str]) -> bool:
+    """Whether ``argv`` resumes a run (``--resume``, ``--resume-save``, or their ``=`` forms)."""
+    return _names(argv, RESUME_OPTIONS)
 
 
 def launch_argv(argv: list[str], rng: random.Random | None = None) -> list[str]:
     """`sts_bridge.launch`'s arguments for ``./play ARGV``: the network at Ascension 20, a random seed (a positive
-    63-bit long, as the game's own) unless ``argv`` names one, then ``argv``."""
+    63-bit long, as the game's own) unless ``argv`` names one, then ``argv``; a resumed run (`resumes`) the network
+    alone, its seed and ascension being its save's."""
+    if resumes(argv):
+        return ["--policy", "net", *argv]
     seed = [] if has_seed(argv) else ["--seed-long", str((rng or random.SystemRandom()).getrandbits(63) or 1)]
     return ["--policy", "net", "--ascension", "20", *seed, *argv]
 
