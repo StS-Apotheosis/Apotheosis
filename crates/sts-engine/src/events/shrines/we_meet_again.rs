@@ -8,7 +8,7 @@ use crate::cards::CardRef;
 use crate::cards::card_group;
 use crate::characters::abstract_player;
 use crate::dungeons::abstract_dungeon;
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::enums::{CardRarity, CardType};
 use crate::generated::ids::{EventId, PotionId, RelicId};
@@ -59,37 +59,62 @@ impl EventClass for WeMeetAgain {
         })
     }
 
-    /// `WeMeetAgain()` (:32-56): the potion (`player.getRandomPotion()`, OPTIONS 0, else the
-    /// disabled 1), the gold (`getGoldAmount()`, :75-81; OPTIONS 2 with the amount, else the
-    /// disabled 3), the card (`getRandomNonBasicCard()`, :58-73; OPTIONS 4 with its preview, else
-    /// the disabled 5), leave (7).
+    /// `WeMeetAgain()` (:32-56): the potion (`player.getRandomPotion()`), the gold
+    /// (`getGoldAmount()`, :75-81) and the card (`getRandomNonBasicCard()`, :58-73) in Java's
+    /// order of draws, then the page they build ([`intro_page`]; its buttons draw nothing, so
+    /// building them after the three draws is the interleaved constructor's result).
     fn construct(g: &mut Game) {
         let potion = abstract_player::get_random_potion(g);
         let id = potion.and_then(|s| g.player.potions[s].as_ref().map(|p| p.id));
         let f = Self::f_mut(g);
         f.potion_slot = potion;
         f.potion_option = id;
-        if potion.is_some() {
-            ev_mut(g).dialog.add_option(0, &[], false);
-        } else {
-            ev_mut(g).dialog.add_option(1, &[], true);
-        }
         let gold_amount = gold_amount(g);
         Self::f_mut(g).gold_amount = gold_amount;
-        if gold_amount != 0 {
-            ev_mut(g).dialog.add_option(2, &[gold_amount], false);
-        } else {
-            ev_mut(g).dialog.add_option(3, &[], true);
-        }
         let card = random_non_basic_card(g);
         Self::f_mut(g).card_option = card.map_or(DeckCard::None, DeckCard::Master);
-        if card.is_some() {
-            // `cardOption.makeStatEquivalentCopy()` as the preview: display.
-            ev_mut(g).dialog.add_option(4, &[], false);
-        } else {
-            ev_mut(g).dialog.add_option(5, &[], true);
+        intro_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
+    /// through the constructor's own builder ([`intro_page`], from the fields), and the offered
+    /// potion's slot (`[rust_only]`: Java keeps the object, the state its id): the one slot that
+    /// holds that id. No input of the page moves the potions (`canUse` and `canDiscard` are
+    /// false while this event is the room's, J:potions/AbstractPotion.java:379-393, and the
+    /// overrides of the potions usable outside a fight, e.g. FruitJuice.java:34-38), so the slot
+    /// is the constructor's when the id is held once; two potions of the id leave Java's pick
+    /// out of the state (refused), as does an offered id no slot holds. The COMPLETE page is
+    /// refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen != CurScreen::Intro {
+            return Err("a page after the first");
         }
-        ev_mut(g).dialog.add_option(7, &[], false);
+        let slot = match Self::f(g).potion_option {
+            None => None,
+            Some(id) => {
+                let mut held = g
+                    .player
+                    .potions
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| p.as_ref().is_some_and(|p| p.id == id))
+                    .map(|(s, _)| s);
+                match (held.next(), held.next()) {
+                    (Some(s), None) => Some(s),
+                    (None, _) => return Err("the offered potion is not held"),
+                    (Some(_), Some(_)) => {
+                        return Err(
+                            "two potions of the offered id: Java's pick is not in the state",
+                        );
+                    }
+                }
+            }
+        };
+        Self::f_mut(g).potion_slot = slot;
+        intro_page(g);
+        Ok(Relabelled::Exact)
     }
 
     /// The RL env's rows (DESIGN §7.4): the dialog's buttons, and on the INTRO page what the two
@@ -165,6 +190,34 @@ impl EventClass for WeMeetAgain {
             CurScreen::Complete => events::open_map(g),
         }
     }
+}
+
+/// The constructor's buttons (:34-55), from the fields: give the potion (OPTIONS 0, its name),
+/// else the disabled 1; give the gold (OPTIONS 2 with the amount), else the disabled 3; give the
+/// card (OPTIONS 4, its name and preview), else the disabled 5; leave (7).
+/// [`WeMeetAgain::construct`]'s and [`WeMeetAgain::relabel`]'s.
+fn intro_page(g: &mut Game) {
+    let f = WeMeetAgain::f(g);
+    let (potion, gold_amount) = (f.potion_option.is_some(), f.gold_amount);
+    let card = f.card_option.master().is_some();
+    let d = &mut ev_mut(g).dialog;
+    if potion {
+        d.add_option(0, &[], false);
+    } else {
+        d.add_option(1, &[], true);
+    }
+    if gold_amount != 0 {
+        d.add_option(2, &[gold_amount], false);
+    } else {
+        d.add_option(3, &[], true);
+    }
+    if card {
+        // `cardOption.makeStatEquivalentCopy()` as the preview: display.
+        d.add_option(4, &[], false);
+    } else {
+        d.add_option(5, &[], true);
+    }
+    d.add_option(7, &[], false);
 }
 
 /// `getRandomNonBasicCard()` (:58-73): the master-deck cards neither BASIC nor a CURSE, shuffled

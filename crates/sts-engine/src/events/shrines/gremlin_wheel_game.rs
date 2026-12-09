@@ -15,7 +15,7 @@ use crate::cards::card_group;
 use crate::cards::damage_info::DamageInfo;
 use crate::characters::abstract_player;
 use crate::dungeons::abstract_dungeon;
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::enums::{DamageType, RoomPhase};
 use crate::generated::ids::{CardId, EventId};
@@ -84,7 +84,7 @@ impl EventClass for GremlinWheelGame {
         if g.ascension_level >= 15 {
             Self::f_mut(g).hp_loss_percent = 0.15;
         }
-        ev_mut(g).dialog.add_option(0, &[], false);
+        intro_page(g);
         Self::f_mut(g).gold_amount = match g.act_num {
             1 => 100,
             2 => 200,
@@ -94,6 +94,21 @@ impl EventClass for GremlinWheelGame {
         let e = ev_mut(g);
         e.has_dialog = true;
         e.has_focus = true;
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO before
+    /// its button: no spin armed, `startSpin` and `buttonPressed` false), through the
+    /// constructor's own builder ([`intro_page`]). The spin (its dialog hidden) and the result's
+    /// pages are refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        let f = Self::f(g);
+        if f.screen != CurScreen::Intro || f.start_spin || f.button_pressed {
+            return Err("a page after the first");
+        }
+        intro_page(g);
+        Ok(Relabelled::Exact)
     }
 
     /// `update()` (:99-159) after `super.update()`: `updatePosition()` (display), `purgeLogic()`
@@ -190,6 +205,12 @@ impl EventClass for GremlinWheelGame {
             None
         }
     }
+}
+
+/// The constructor's button (:81): OPTIONS 0. [`GremlinWheelGame::construct`]'s and
+/// [`GremlinWheelGame::relabel`]'s.
+fn intro_page(g: &mut Game) {
+    ev_mut(g).dialog.add_option(0, &[], false);
 }
 
 /// `preApplyResult()` (:178-207): the result's text and button (OPTIONS 1-6; the HP loss's number

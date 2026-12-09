@@ -3,7 +3,7 @@
 
 use crate::cards::card_group;
 use crate::dungeons::abstract_dungeon;
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::ids::EventId;
 use crate::rng::Stream;
@@ -38,11 +38,21 @@ impl EventClass for Transmogrifier {
         })
     }
 
-    /// `Transmogrifier()` (:23-27): two buttons (OPTIONS 0, 1).
+    /// `Transmogrifier()` (:23-27): the first page ([`first_page`]).
     fn construct(g: &mut Game) {
-        let e = ev_mut(g);
-        e.dialog.add_option(0, &[], false);
-        e.dialog.add_option(1, &[], false);
+        first_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
+    /// through the constructor's own builder ([`first_page`]). The COMPLETE page is refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen != CurScreen::Intro {
+            return Err("a page after the first");
+        }
+        first_page(g);
+        Ok(Relabelled::Exact)
     }
 
     // `onEnterRoom()` (:30-32): music.
@@ -86,4 +96,12 @@ impl EventClass for Transmogrifier {
             CurScreen::Complete => events::open_map(g),
         }
     }
+}
+
+/// The constructor's buttons (:25-26): OPTIONS 0 and 1. [`Transmogrifier::construct`]'s and
+/// [`Transmogrifier::relabel`]'s.
+fn first_page(g: &mut Game) {
+    let e = ev_mut(g);
+    e.dialog.add_option(0, &[], false);
+    e.dialog.add_option(1, &[], false);
 }

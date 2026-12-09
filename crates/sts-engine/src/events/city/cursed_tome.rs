@@ -5,7 +5,7 @@
 
 use crate::cards::damage_info::DamageInfo;
 use crate::characters::abstract_player;
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::enums::{DamageType, RoomPhase};
 use crate::generated::ids::{EventId, RelicId};
@@ -64,10 +64,20 @@ impl EventClass for CursedTome {
         let f = Self::f_mut(g);
         f.damage_taken = 0;
         f.final_dmg = final_dmg;
-        let e = ev_mut(g);
-        e.no_cards_in_rewards = true;
-        e.dialog.add_option(OPT_READ, &[], false);
-        e.dialog.add_option(OPT_LEAVE, &[], false);
+        ev_mut(g).no_cards_in_rewards = true;
+        intro_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
+    /// through the constructor's own builder ([`intro_page`]). The pages after it are refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen != CurScreen::Intro {
+            return Err("a page after the first");
+        }
+        intro_page(g);
+        Ok(Relabelled::Exact)
     }
 
     /// `buttonEffect(buttonPressed)` (:58-127). The sounds and body texts are display.
@@ -187,4 +197,12 @@ fn random_book(g: &mut Game) {
     g.room.phase = RoomPhase::Complete;
     combat_reward_screen::open(g);
     CursedTome::f_mut(g).screen = CurScreen::End;
+}
+
+/// The constructor's buttons (`CursedTome()`, :53-54): read (OPT_READ), leave (OPT_LEAVE).
+/// [`CursedTome::construct`]'s and [`CursedTome::relabel`]'s.
+fn intro_page(g: &mut Game) {
+    let d = &mut ev_mut(g).dialog;
+    d.add_option(OPT_READ, &[], false);
+    d.add_option(OPT_LEAVE, &[], false);
 }

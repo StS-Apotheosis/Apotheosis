@@ -2,7 +2,7 @@
 //! for 50 (75 at A15+) through a purge grid polled in `update()`, or leave.
 
 use crate::characters::abstract_player;
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::ids::EventId;
 use crate::screens::grid_select_screen;
@@ -45,22 +45,24 @@ impl EventClass for Cleric {
     fn construct(g: &mut Game) {
         let purify_cost = if g.ascension_level >= 15 { 75 } else { 50 };
         Self::f_mut(g).purify_cost = purify_cost;
-        let gold = g.player.c.gold;
-        if gold >= 35 {
-            let heal_amt = (g.player.c.max_hp as f32 * 0.25) as i32;
-            Self::f_mut(g).heal_amt = heal_amt;
-            ev_mut(g).dialog.add_option(0, &[heal_amt], gold < 35);
-        } else {
-            ev_mut(g).dialog.add_option(1, &[35], gold < 35);
+        if g.player.c.gold >= 35 {
+            Self::f_mut(g).heal_amt = (g.player.c.max_hp as f32 * 0.25) as i32;
         }
-        if gold >= 50 {
-            ev_mut(g)
-                .dialog
-                .add_option(3, &[purify_cost], gold < purify_cost);
-        } else {
-            ev_mut(g).dialog.add_option(5, &[], gold < purify_cost);
+        first_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (the base
+    /// `screenNum` 0), through the constructor's own builder ([`first_page`]: the gold, which no
+    /// input of the page can change, and the fields; `healAmt` is the max HP's at the build, so a
+    /// Fruit Juice drunk on the page since does not move it). Every later page is refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if events::ev(g).screen_num != 0 {
+            return Err("a page after the first");
         }
-        ev_mut(g).dialog.add_option(6, &[], false);
+        first_page(g);
+        Ok(Relabelled::Exact)
     }
 
     /// `update()` (:56-65) after `super.update()`: a grid selection removes the card from the
@@ -99,6 +101,30 @@ impl EventClass for Cleric {
             _ => events::open_map(g),
         }
     }
+}
+
+/// The constructor's buttons (`Cleric()`, :37-52), from the gold and the fields `healAmt` and
+/// `purifyCost`: with 35 gold the heal option shows its amount, else the disabled 35-gold label;
+/// the purify option with its cost (disabled below it) when the player has 50 gold, else the
+/// disabled label; then leave. [`Cleric::construct`]'s and [`Cleric::relabel`]'s.
+fn first_page(g: &mut Game) {
+    let gold = g.player.c.gold;
+    let Fields {
+        purify_cost,
+        heal_amt,
+    } = *Cleric::f(g);
+    let d = &mut ev_mut(g).dialog;
+    if gold >= 35 {
+        d.add_option(0, &[heal_amt], gold < 35);
+    } else {
+        d.add_option(1, &[35], gold < 35);
+    }
+    if gold >= 50 {
+        d.add_option(3, &[purify_cost], gold < purify_cost);
+    } else {
+        d.add_option(5, &[], gold < purify_cost);
+    }
+    d.add_option(6, &[], false);
 }
 
 // A `cme_guard!` import is unused here; the loops of this class are Java indexed loops.

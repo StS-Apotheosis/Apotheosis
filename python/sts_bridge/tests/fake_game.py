@@ -539,7 +539,10 @@ class FakeGame:
       only after that many more messages (the mod's "not a dumpable moment yet"); ``canon_width``: the window's width,
       every ``draw_x`` of the state written at it (a value whose rescale by `recover.rescale_x` gives the engine's own
       back, so the rescale is exercised end to end); ``canon_corrupt``: a hash that is not the state's;
-      ``canon_error``: an ``error`` reply; ``canon_drop``: that many first datagrams lost on the way; ``canon_skew``:
+      ``canon_error``: an ``error`` reply; ``canon_edit``: a function of the state written (a dict) that returns it
+      edited, or None to leave it (`refused_neow`, `refused_dialog`: a state the engine's reader always refuses, so a
+      test of the agent's refusals does not depend on what the reader takes); ``canon_drop``: that many first
+      datagrams lost on the way; ``canon_skew``:
       after each dump the game's ``monsterHpRng`` moves on a draw and the message that carries the reply shows that
       (the carrier differs from the state written: an adoption that does not explain the game); ``"after"``: the
       carrier is the state written and a second message, read in the same batch, shows the game moved on. Each reply
@@ -576,7 +579,7 @@ class FakeGame:
                  discovery_burn: int | dict[int, int] = 0, tail_cut: dict[int, int] | None = None,
                  discard_souls: float | None = None, exhaust_effects: float | None = None, human=None,
                  autoplay: bool = True, start_as: str | None = None, canon_delay: int = 0, canon_width: int = 1280,
-                 canon_corrupt: bool = False, canon_error: str | None = None, canon_drop: int = 0,
+                 canon_corrupt: bool = False, canon_error: str | None = None, canon_edit=None, canon_drop: int = 0,
                  canon_skew: bool = False, canon_form: str | None = None, delay: float | None = None,
                  loaded: tuple | None = None, continue_after: int = 2):
         self.content, self.stop, self.tip, self.beyond_events = content, stop, tip, beyond_events
@@ -611,7 +614,7 @@ class FakeGame:
         self.played: list[str] = []  # the uuid of each card a command or a click played (the cards a card plays apart)
         self.human_inputs: list[tuple[int, str]] = []
         self.canon_delay, self.canon_width = canon_delay, canon_width
-        self.canon_corrupt, self.canon_error = canon_corrupt, canon_error
+        self.canon_corrupt, self.canon_error, self.canon_edit = canon_corrupt, canon_error, canon_edit
         self.canon_drop, self.canon_skew = canon_drop, canon_skew
         self.canon_form = ("text" if mod >= 21 else "object") if canon_form is None else canon_form
         if self.canon_form not in ("text", "object", "wrapped"):
@@ -769,6 +772,11 @@ class FakeGame:
         state = mod_state(self.ep.state_json())
         if self.canon_width != ENGINE_WIDTH:
             state = widened(state, self.canon_width)
+        if self.canon_edit is not None:
+            from sts_bridge.recover import dumps
+
+            edited = self.canon_edit(json.loads(state))
+            state = state if edited is None else dumps(edited)
         h = fnv1a64(state.encode("utf-8"))
         if self.canon_corrupt:
             h = f"0x{int(h, 16) ^ 1:016x}"
@@ -1126,6 +1134,31 @@ class FakeGame:
 # The other characters' starter relics, and one twice: the real game's ``relicsToRemoveOnStart`` is its session's
 # history (every character object it built adds its starter relic: 18 entries where the engine's run holds one).
 SESSION_RELICS = ["Burning Blood", "Ring of the Snake", "Cracked Core", "PureWater", "Ring of the Snake"]
+
+
+def refused_neow(state: dict) -> dict | None:
+    """``canon_edit``: in Neow's room before its choice is done (phase EVENT: its dialog, the screens over it), the
+    state written with Neow's own ``screenNum`` the daily run's (10), which the engine does not play: a state the reader
+    always refuses (`NeowEvent`'s relabel); elsewhere None (as written)."""
+    room = state["room"]
+    if not room["class"].endswith("NeowRoom") or room["phase"] != "EVENT" or not room.get("event"):
+        return None
+    room["event"]["f"]["screenNum"] = 10
+    return state
+
+
+def refused_dialog(state: dict) -> dict | None:
+    """``canon_edit``: at an event's dialog in its room (phase EVENT, no screen up, its buttons shown), the state written
+    with the dialog hidden (``dialog_options`` empty): no decision the reader takes stands at a hidden dialog of a class
+    without a special click (`events::relabel` refuses one), so it is refused whatever classes the reader rebuilds;
+    elsewhere None (as written)."""
+    room = state["room"]
+    event = room.get("event")
+    if not room["class"].endswith("EventRoom") or room["phase"] != "EVENT" or not event or \
+            state["ui"]["screen"] != "NONE" or not event["dialog_options"]:
+        return None
+    event["dialog_options"] = []
+    return state
 
 
 def mod_state(state_json: str) -> str:

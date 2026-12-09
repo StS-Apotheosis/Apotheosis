@@ -2,7 +2,7 @@
 //! (rounded up, at most max HP − 1): five Apparitions (three at A15+); or refuse.
 
 use crate::creature::{self, Creature};
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::ids::{CardId, EventId};
 use crate::num::jceil;
@@ -44,10 +44,20 @@ impl EventClass for Ghosts {
             hp_loss = max_hp.wrapping_sub(1);
         }
         Self::f_mut(g).hp_loss = hp_loss;
-        let label = if g.ascension_level >= 15 { 3 } else { 0 };
-        let e = ev_mut(g);
-        e.dialog.add_option(label, &[hp_loss], false);
-        e.dialog.add_option(2, &[], false);
+        first_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (the class's
+    /// `screenNum` 0), through the constructor's own builder ([`first_page`]: the ascension and
+    /// the field `hpLoss`, the max HP's at the build). Every later page is refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen_num != 0 {
+            return Err("a page after the first");
+        }
+        first_page(g);
+        Ok(Relabelled::Exact)
     }
 
     // `onEnterRoom()` (:46-50): a sound.
@@ -88,4 +98,15 @@ fn become_ghost(g: &mut Game) {
         let c = events::new_card(g, CardId::Ghostly);
         events::obtain_in_effect_list(g, c);
     }
+}
+
+/// The constructor's buttons (`Ghosts()`, :35-42), from the ascension and the field `hpLoss`:
+/// accept with the loss (OPTIONS 3 at A15+, 0 below), refuse (2). [`Ghosts::construct`]'s and
+/// [`Ghosts::relabel`]'s.
+fn first_page(g: &mut Game) {
+    let hp_loss = Ghosts::f(g).hp_loss;
+    let label = if g.ascension_level >= 15 { 3 } else { 0 };
+    let d = &mut ev_mut(g).dialog;
+    d.add_option(label, &[hp_loss], false);
+    d.add_option(2, &[], false);
 }

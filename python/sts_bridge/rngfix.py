@@ -12,8 +12,8 @@ was.** It holds by construction, in three parts:
    environment says. The released engine package alone has it (the release's ``engine/pyproject.toml``).
 2. In a build that has it, the mode is off when a process starts and only a call turns it on (``set_rng_fix``): the
    engine reads no environment.
-3. Only this module makes that call (and the released wheel's smoke test, once on and off). ``launch --rng-fix``
-   writes `ENV` into the environment of the game it starts; the agent (the game's child) and the agent's workers
+3. Only this module makes that call (and the released wheel's smoke test, once on and off). ``launch --rng-fix`` (or
+   ``launch --resume RUN_DIR`` of a run whose job.json recorded the mode: `launch.resolve_rng_fix`) writes `ENV` into the environment of the game it starts; the agent (the game's child) and the agent's workers
    (``python -m sts_bridge.search``, ``.estimate``, ``.winif``) inherit it, and each calls `apply` before it makes a
    game. Nothing but the bridge, the engine and the release's own files may name the mode: the development
    repository's tests and its merge queue's tripwire hold the trainer, the env's Python, the kits and the scripts to

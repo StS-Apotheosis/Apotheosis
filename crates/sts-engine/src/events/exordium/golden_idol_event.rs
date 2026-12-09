@@ -5,7 +5,7 @@
 use crate::cards::damage_info::DamageInfo;
 use crate::characters::abstract_player;
 use crate::creature::{self, Creature};
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::ids::{CardId, EventId, RelicId};
 use crate::relics::Relic;
@@ -42,13 +42,11 @@ impl EventClass for GoldenIdolEvent {
         })
     }
 
-    /// `GoldenIdolEvent()` (:40-55): two buttons (OPTIONS 0 with the relic preview, 1); the
-    /// damage and max-HP loss by ascension (`(int)(maxHealth * 0.35F)` and `0.1F`, else `0.25F`
-    /// and `0.08F`; javap i2f, fmul, f2i), the loss at least 1.
+    /// `GoldenIdolEvent()` (:40-55): two buttons ([`intro_page`]); the damage and max-HP loss by
+    /// ascension (`(int)(maxHealth * 0.35F)` and `0.1F`, else `0.25F` and `0.08F`; javap i2f,
+    /// fmul, f2i), the loss at least 1.
     fn construct(g: &mut Game) {
-        let e = ev_mut(g);
-        e.dialog.add_option(0, &[], false);
-        e.dialog.add_option(1, &[], false);
+        intro_page(g);
         let max_hp = g.player.c.max_hp as f32;
         let (damage, mut max_hp_loss) = if g.ascension_level >= 15 {
             ((max_hp * 0.35) as i32, (max_hp * 0.1) as i32)
@@ -61,6 +59,19 @@ impl EventClass for GoldenIdolEvent {
         let f = Self::f_mut(g);
         f.damage = damage;
         f.max_hp_loss = max_hp_loss;
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (the class's
+    /// `screenNum` 0), through the constructor's own builder ([`intro_page`]: no number; the
+    /// damage and max-HP loss the next page shows are fields). Every later page is refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen_num != 0 {
+            return Err("a page after the first");
+        }
+        intro_page(g);
+        Ok(Relabelled::Exact)
     }
 
     // `onEnterRoom()` (:58-62): a sound.
@@ -127,4 +138,12 @@ impl EventClass for GoldenIdolEvent {
             _ => events::open_map(g),
         }
     }
+}
+
+/// The constructor's buttons (`GoldenIdolEvent()`, :42-43): OPTIONS 0 (take, the Golden Idol
+/// preview), 1 (leave). [`GoldenIdolEvent::construct`]'s and [`GoldenIdolEvent::relabel`]'s.
+fn intro_page(g: &mut Game) {
+    let d = &mut ev_mut(g).dialog;
+    d.add_option(0, &[], false);
+    d.add_option(1, &[], false);
 }

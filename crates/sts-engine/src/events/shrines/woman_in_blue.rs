@@ -4,7 +4,7 @@
 
 use crate::cards::damage_info::DamageInfo;
 use crate::characters::abstract_player;
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::enums::{DamageType, RoomPhase};
 use crate::generated::ids::EventId;
@@ -47,21 +47,31 @@ impl EventClass for WomanInBlue {
         })
     }
 
-    /// `WomanInBlue()` (:28-39): `noCardsInRewards = true`; the three buys (OPTIONS 0, 1, 2 with
-    /// 20, 30, 40) and leave (4; at A15+ 5 with the HP loss).
+    /// `WomanInBlue()` (:28-39): `noCardsInRewards = true`, then the first page
+    /// ([`intro_page`]).
     fn construct(g: &mut Game) {
-        let punch = punch(g);
-        let a15 = g.ascension_level >= 15;
-        let e = ev_mut(g);
-        e.no_cards_in_rewards = true;
-        e.dialog.add_option(0, &[20], false);
-        e.dialog.add_option(1, &[30], false);
-        e.dialog.add_option(2, &[40], false);
-        if a15 {
-            e.dialog.add_option(5, &[punch], false);
-        } else {
-            e.dialog.add_option(4, &[], false);
+        ev_mut(g).no_cards_in_rewards = true;
+        intro_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
+    /// through the constructor's own builder ([`intro_page`]). At A15+ the leave button's HP
+    /// loss is the max HP's at the build (`MathUtils.ceil(maxHealth * 0.05F)`, :35, kept in no
+    /// field), which a Fruit Juice drunk on the page moves: rebuilt from the max HP now
+    /// ([`Relabelled::LiveValue`]); below A15 every number is a constant. The RESULT page is
+    /// refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen != CurScreen::Intro {
+            return Err("a page after the first");
         }
+        intro_page(g);
+        Ok(if g.ascension_level >= 15 {
+            Relabelled::LiveValue
+        } else {
+            Relabelled::Exact
+        })
     }
 
     /// `buttonEffect(buttonPressed)` (:42-95).
@@ -95,5 +105,22 @@ impl EventClass for WomanInBlue {
             }
             CurScreen::Result => events::open_map(g),
         }
+    }
+}
+
+/// The constructor's buttons (:31-38): the three buys (OPTIONS 0, 1, 2 with 20, 30, 40) and leave
+/// (4; at A15+ 5 with the HP loss, [`punch`]). [`WomanInBlue::construct`]'s and
+/// [`WomanInBlue::relabel`]'s.
+fn intro_page(g: &mut Game) {
+    let punch = punch(g);
+    let a15 = g.ascension_level >= 15;
+    let d = &mut ev_mut(g).dialog;
+    d.add_option(0, &[20], false);
+    d.add_option(1, &[30], false);
+    d.add_option(2, &[40], false);
+    if a15 {
+        d.add_option(5, &[punch], false);
+    } else {
+        d.add_option(4, &[], false);
     }
 }

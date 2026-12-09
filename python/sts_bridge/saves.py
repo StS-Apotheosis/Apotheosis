@@ -31,6 +31,7 @@ import re
 import threading
 import time
 from pathlib import Path
+from typing import Optional
 
 KEY = b"key"  # SaveFileObfuscator's key
 
@@ -57,6 +58,9 @@ ROOM_WORDS = {"MonsterRoom": "monster", "MonsterRoomElite": "elite", "MonsterRoo
 
 # The index of a run's checkpoints, in its ``saves/`` folder.
 INDEX = "index.json"
+# A checkpoint's `facts` its index entry keeps (beside its file, the name the game wrote it under, when, its sha256; an
+# inherited one's ``inherited``, ``from`` and ``label``: `inherit`).
+INDEX_FACTS = ("floor", "act", "kind", "room", "hp", "gold", "class", "ascension", "seed", "final_act")
 # A save file modified within this many ns is read again even when its (size, mtime) stamp is unchanged (`Checkpoints._take`).
 FRESH_NS = 2_500_000_000
 
@@ -89,6 +93,11 @@ def decode(raw: bytes | str) -> dict:
     if not isinstance(save, dict) or not isinstance(save.get("seed"), int) or "floor_num" not in save:
         raise ValueError("not a save file (no seed or floor_num)")
     return save
+
+
+def content_digest(save: dict) -> str:
+    """A save's content as `Checkpoints` tells saves apart: its decoded JSON, keys sorted."""
+    return hashlib.sha256(json.dumps(save, sort_keys=True).encode("utf-8")).hexdigest()
 
 
 def is_save_name(name: str, backups: bool = False) -> bool:
@@ -213,14 +222,20 @@ class Checkpoints:
     ``save``), so each name's backup is watched too and taken first (the older save), and the polls are fast (``every``
     0.02 s). A copy that fails to be written is tried again at the next poll; a save whose facts cannot be read is
     counted in ``errors`` and left. `start` polls on a thread of its own every ``every`` seconds until `stop`, which
-    polls a last time."""
+    polls a last time. ``inherited``: a resumed run's entries `inherit` copied into ``dest`` first, the index's head
+    (their saves never copied again, their file names taken)."""
 
-    def __init__(self, source: Path, dest: Path, every: float = 0.02, clock=time.monotonic):
+    def __init__(self, source: Path, dest: Path, every: float = 0.02, clock=time.monotonic, inherited=()):
         self.source, self.dest, self.every, self.clock = Path(source), Path(dest), every, clock
         self.t0 = clock()
         self.seen: dict[str, tuple[int, int]] = {}  # name -> (size, mtime_ns) last decoded
         self.copied: set[str] = set()  # digests of the saves copied (their decoded JSON)
-        self.entries: list[dict] = []
+        self.entries: list[dict] = [dict(e) for e in inherited]
+        for e in self.entries:
+            try:
+                self.copied.add(content_digest(decode((self.dest / e["file"]).read_bytes())))
+            except (OSError, ValueError, KeyError):
+                pass
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.errors = 0
@@ -266,7 +281,7 @@ class Checkpoints:
             save = decode(raw)
         except (OSError, ValueError):
             return None  # (gone, or caught mid-write: the next poll)
-        digest = hashlib.sha256(json.dumps(save, sort_keys=True).encode("utf-8")).hexdigest()
+        digest = content_digest(save)
         if digest in self.copied:
             self.seen[name] = stamp
             return None
@@ -285,8 +300,7 @@ class Checkpoints:
             return None
         self.seen[name] = stamp
         self.copied.add(digest)
-        entry = {"file": file, "source": name, **{k: f[k] for k in ("floor", "act", "kind", "room", "hp", "gold",
-                                                                    "class", "ascension", "seed", "final_act")},
+        entry = {"file": file, "source": name, **{k: f[k] for k in INDEX_FACTS},
                  "t": round(self.clock() - self.t0, 2), "sha256": hashlib.sha256(raw).hexdigest()}
         self.entries.append(entry)
         return entry
@@ -320,7 +334,8 @@ def index(run_dir: Path) -> list[dict]:
         entries = json.loads(path.read_text())
     except (OSError, ValueError) as e:
         raise ValueError(f"{run_dir}: no checkpoints ({path}: {e}); runs record them from 2026-12-09 on") from e
-    if not isinstance(entries, list) or not entries:
+    entries = [e for e in entries if isinstance(e, dict) and isinstance(e.get("file"), str)] if isinstance(entries, list) else []
+    if not entries:
         raise ValueError(f"{run_dir}: no checkpoints in {path}")
     return entries
 
@@ -328,7 +343,7 @@ def index(run_dir: Path) -> list[dict]:
 def floors_line(entries: list[dict]) -> str:
     """The floors a run's checkpoints offer, for an error: room entries (Neow's at floor 0) and after a fight."""
     def fl(kinds) -> str:
-        got = sorted({e["floor"] for e in entries if e.get("kind") in kinds})
+        got = sorted({e["floor"] for e in entries if isinstance(e, dict) and e.get("kind") in kinds})
         return ", ".join(str(f) for f in got) or "none"
 
     return (f"room entries (floor 0: after Neow's choice, else the run's start): {fl(('enter', 'after_neow'))}; after a "
@@ -346,12 +361,41 @@ def runresumer_floors(run_dir: Path) -> list[int]:
         return []
 
 
+def copies_beside(save: Path) -> Optional[Path]:
+    """Run Resumer's folder of copies of the run in progress beside a save file the game reads (``saves/[N_]CLASS
+    .autosave`` -> ``saves/[N_]CLASS/``: its ``CopySaves``), when there is one."""
+    m = re.match(r"^((?:[1-9]_)?(?:IRONCLAD|THE_SILENT|DEFECT|WATCHER))\.autosave$", Path(save).name)
+    folder = Path(save).with_name(m.group(1)) if m else None
+    return folder if folder is not None and folder.is_dir() else None
+
+
+def runresumer_source(run_dir: Path) -> str:
+    """The save name a folder of Run Resumer's copies stands for (`character` reads the class from it): its parent's
+    name for an ended run's (``runresumer/[N_]CLASS/<timestamp>/``: the mod's ``SaveTheSaves`` names it after the
+    folder of the game's ``.run``), its own for the run in progress (``saves/[N_]CLASS/``: ``CopySaves`` names it after
+    the save's file name without ``.autosave``)."""
+    run_dir = Path(run_dir)
+    stem = run_dir.name if run_dir.parent.name == "saves" else run_dir.parent.name
+    return f"{stem.upper()}.autosave"
+
+
+def pick(entries: list[dict], floor: int, after_fight: bool = False) -> dict | None:
+    """The entry of a run's index (`index`) that `checkpoint` plays on from for ``floor``: its room-entry save (at floor 0
+    the one after Neow's choice, else the run's start), or with ``after_fight`` the save after its fight; the first of
+    several; None when there is none."""
+    kinds = ("after_fight",) if after_fight else ("after_neow", "enter")
+    hit = sorted((e for e in entries if isinstance(e, dict) and e.get("floor") == floor and e.get("kind") in kinds),
+                 key=lambda e: kinds.index(e["kind"]))
+    return hit[0] if hit else None
+
+
 def checkpoint(run_dir: Path, floor: int, after_fight: bool = False) -> tuple[Path, dict]:
     """The checkpoint of ``floor`` in a bridge run's folder: its room-entry save (at floor 0 the save after Neow's
     choice, else the run's start), or with ``after_fight`` the save after its fight (the reward screen); the first of
     several. ValueError, listing the floors there are, when it has none. A folder of Run Resumer's saves
     (`runresumer_floors`, no index) gives its save of ``floor`` (room entries only), its class from the folder's
-    parent's name (``runresumer/IRONCLAD/...``)."""
+    parent's name (``runresumer/IRONCLAD/...``), or its own for the copies of a run in progress (``saves/IRONCLAD/``:
+    `runresumer_source`)."""
     run_dir = Path(run_dir)
     if not (run_dir / "saves" / INDEX).exists():
         got = runresumer_floors(run_dir)
@@ -361,13 +405,79 @@ def checkpoint(run_dir: Path, floor: int, after_fight: bool = False) -> tuple[Pa
             if floor not in got:
                 raise ValueError(f"{run_dir}: no Run Resumer save on floor {floor}. Floors there: "
                                  f"{', '.join(str(f) for f in got)}")
-            return run_dir / str(floor), {"file": str(floor), "source": f"{run_dir.parent.name.upper()}.autosave",
-                                          "floor": floor, "kind": "enter"}
+            return run_dir / str(floor), {"file": str(floor), "source": runresumer_source(run_dir), "floor": floor,
+                                          "kind": "enter"}
     entries = index(run_dir)
-    kinds = ("after_fight",) if after_fight else ("after_neow", "enter")
-    hit = sorted((e for e in entries if e.get("floor") == floor and e.get("kind") in kinds),
-                 key=lambda e: kinds.index(e["kind"]))
-    if not hit:
+    hit = pick(entries, floor, after_fight)
+    if hit is None:
         what = "after a fight" if after_fight else "at a room's entry"
         raise ValueError(f"{run_dir}: no save {what} on floor {floor}. Saves there: {floors_line(entries)}")
-    return Path(run_dir) / "saves" / hit[0]["file"], hit[0]
+    return Path(run_dir) / "saves" / hit["file"], hit
+
+
+def inherit(source: Path, chosen: dict, dest: Path, label=None, seed: Optional[str] = None) -> list[dict]:
+    """A resumed run's folder made whole (the user, 2026-12-09: each run's folder self-contained): the checkpoints of the
+    run ``source`` that came before its save ``chosen`` (`checkpoint`'s entry: its file, floor and kind), copied into
+    ``dest`` (the new run's ``saves/``) with their index entries, written as its `INDEX`; returns the entries, which seed
+    `Checkpoints`.
+
+    A bot run's folder: every entry before ``chosen`` in its index (the floors below its floor, and with a save after a
+    fight that floor's room entry too; an entry it inherited itself included, so a run resumed from a resumed run holds
+    all of them), each as it was (its file name, ``t``, floor, kind, room, HP, gold, ...) with ``inherited`` and
+    ``from`` (the run that wrote it: the source's name, or the ``from`` it already had). A Run Resumer folder
+    (`runresumer_floors`: room entries): its saves of the floors below (and of the same floor when ``chosen`` is the
+    save after its fight), only ``seed``'s when given (the copies of a run in progress may hold another run's), named
+    and indexed as `Checkpoints` would (their `facts`; ``t`` None), ``from`` the folder from the game's folder on
+    (``runresumer/CLASS/<timestamp>``, or ``saves/CLASS`` for the run in progress). ``label(entry)``: the room's name
+    for an entry that has none yet (`sts_bridge.picker.labeler`, from the source's records), kept as ``label``. A save
+    that cannot be read or copied is left out and the rest go on; so is a label that cannot be made."""
+    source, dest = Path(source), Path(dest)
+    dest.mkdir(parents=True, exist_ok=True)
+    out: list[dict] = []
+
+    def copy(raw_from: Path, file: str) -> Optional[bytes]:
+        try:
+            raw = raw_from.read_bytes()
+            (dest / file).write_bytes(raw)
+            return raw
+        except OSError:
+            return None
+
+    if (source / "saves" / INDEX).exists():
+        entries = index(source)
+        at = next((i for i, e in enumerate(entries) if e.get("file") == chosen.get("file")), None)
+        if at is None:
+            raise ValueError(f"{source.name}: {chosen.get('file')} is not in its index")
+        for e in entries[:at]:
+            if copy(source / "saves" / e["file"], e["file"]) is not None:
+                out.append({**e, "inherited": True, "from": e.get("from") or source.name})
+    else:
+        name = runresumer_source(source)
+        origin = f"{source.parent.name}/{source.name}" if source.parent.name == "saves" else \
+            f"runresumer/{source.parent.name}/{source.name}"
+        last = chosen["floor"] + (1 if chosen.get("kind") == "after_fight" else 0)
+        for floor in (f for f in runresumer_floors(source) if f < last):
+            try:
+                raw, save = read(source / str(floor))
+                f = facts(save, name)
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+            if seed is not None and f["seed"] != seed:
+                continue
+            file = checkpoint_name(f, {e["file"] for e in out})
+            if copy(source / str(floor), file) is not None:
+                out.append({"file": file, "source": name, **{k: f[k] for k in INDEX_FACTS}, "t": None,
+                            "sha256": hashlib.sha256(raw).hexdigest(), "inherited": True, "from": origin})
+    for e in out:
+        if not e.get("label") and label is not None:
+            try:
+                text = label(e)
+            except Exception:  # noqa: BLE001 - a row without a name rather than no inheritance
+                text = None
+            if text:
+                e["label"] = text
+    if out:
+        tmp = dest / (INDEX + ".tmp")
+        tmp.write_text(json.dumps(out, indent=1) + "\n")
+        tmp.replace(dest / INDEX)
+    return out

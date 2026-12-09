@@ -7,7 +7,7 @@ use crate::cards::abstract_card;
 use crate::cards::damage_info::DamageInfo;
 use crate::characters::abstract_player;
 use crate::dungeons::abstract_dungeon;
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::enums::{CardRarity, DamageType};
 use crate::generated::ids::{EventId, RelicId};
@@ -68,7 +68,7 @@ impl EventClass for KnowingSkull {
     /// `KnowingSkull()` (:46-61): one button (OPTIONS 0); the four `Reward`s into `options`
     /// (never read); every cost 6; the totals 0; new id lists.
     fn construct(g: &mut Game) {
-        ev_mut(g).dialog.add_option(0, &[], false);
+        intro_page(g);
         let f = Self::f_mut(g);
         f.leave_cost = 6;
         f.card_cost = f.leave_cost;
@@ -78,6 +78,19 @@ impl EventClass for KnowingSkull {
         f.gold_earned = 0;
         f.cards = Vec::new();
         f.potions = Vec::new();
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO_1),
+    /// through the constructor's own builder ([`intro_page`]). The ASK page (whose first label,
+    /// 4, the env's potion rule reads) and the COMPLETE page are refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen != CurScreen::Intro1 {
+            return Err("a page after the first");
+        }
+        intro_page(g);
+        Ok(Relabelled::Exact)
     }
 
     // `onEnterRoom()` (:64-68): a sound.
@@ -187,4 +200,10 @@ fn set_leave(g: &mut Game) {
     e.dialog.clear_all_dialogs();
     e.dialog.add_option(8, &[], false);
     KnowingSkull::f_mut(g).screen = CurScreen::Complete;
+}
+
+/// The constructor's button (`KnowingSkull()`, :48): one (OPTIONS 0). [`KnowingSkull::
+/// construct`]'s and [`KnowingSkull::relabel`]'s.
+fn intro_page(g: &mut Game) {
+    ev_mut(g).dialog.add_option(0, &[], false);
 }

@@ -3,7 +3,7 @@
 //! the portal straight to the act's boss room, or leave.
 
 use crate::dungeons::abstract_dungeon;
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::enums::RoomPhase;
 use crate::generated::ids::EventId;
@@ -41,9 +41,21 @@ impl EventClass for SecretPortal {
 
     /// `SecretPortal()` (:25-29): take the portal (OPTIONS 0), leave (1).
     fn construct(g: &mut Game) {
-        let e = ev_mut(g);
-        e.dialog.add_option(0, &[], false);
-        e.dialog.add_option(1, &[], false);
+        intro_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO, the
+    /// choice the env's decline rule reads by its labels: two buttons, the first OPTIONS 0),
+    /// through the constructor's own builder ([`intro_page`]). The ACCEPT and LEAVE pages are
+    /// refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen != CurScreen::Intro {
+            return Err("a page after the first");
+        }
+        intro_page(g);
+        Ok(Relabelled::Exact)
     }
 
     // `onEnterRoom()` (:32-36): a sound.
@@ -80,4 +92,12 @@ impl EventClass for SecretPortal {
             CurScreen::Leave => events::open_map(g),
         }
     }
+}
+
+/// The constructor's buttons (`SecretPortal()`, :27-28): take the portal (OPTIONS 0), leave (1).
+/// [`SecretPortal::construct`]'s and [`SecretPortal::relabel`]'s.
+fn intro_page(g: &mut Game) {
+    let d = &mut ev_mut(g).dialog;
+    d.add_option(0, &[], false);
+    d.add_option(1, &[], false);
 }

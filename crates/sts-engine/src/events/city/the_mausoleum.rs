@@ -2,7 +2,7 @@
 //! screenless relic and, half the time (always at A15+), Writhe; or leave.
 
 use crate::dungeons::abstract_dungeon;
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::ids::{CardId, EventId};
 use crate::rooms::abstract_room;
@@ -44,9 +44,20 @@ impl EventClass for TheMausoleum {
     fn construct(g: &mut Game) {
         let percent = if g.ascension_level >= 15 { 100 } else { 50 };
         Self::f_mut(g).percent = percent;
-        let e = ev_mut(g);
-        e.dialog.add_option(0, &[percent], false);
-        e.dialog.add_option(2, &[], false);
+        intro_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
+    /// through the constructor's own builder ([`intro_page`]: the field `percent`). The RESULT
+    /// page is refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen != CurScreen::Intro {
+            return Err("a page after the first");
+        }
+        intro_page(g);
+        Ok(Relabelled::Exact)
     }
 
     // `onEnterRoom()` (:41-45): a sound. `update()` (:48-50) is `super.update()` alone.
@@ -84,4 +95,14 @@ impl EventClass for TheMausoleum {
             CurScreen::Result => events::open_map(g),
         }
     }
+}
+
+/// The constructor's buttons (`TheMausoleum()`, :36-37), from the field `percent`: open
+/// (OPTIONS 0 with the percent), leave (2). [`TheMausoleum::construct`]'s and
+/// [`TheMausoleum::relabel`]'s.
+fn intro_page(g: &mut Game) {
+    let percent = TheMausoleum::f(g).percent;
+    let d = &mut ev_mut(g).dialog;
+    d.add_option(0, &[percent], false);
+    d.add_option(2, &[], false);
 }

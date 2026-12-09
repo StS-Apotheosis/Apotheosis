@@ -4,7 +4,7 @@
 //! 2088-2092).
 
 use crate::characters::abstract_player;
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::ids::{EventId, RelicId};
 use crate::num::jround;
@@ -51,15 +51,21 @@ impl EventClass for MoaiHead {
             jround(max_hp * 0.125)
         };
         Self::f_mut(g).hp_amt = hp_amt;
-        let has_idol = abstract_player::has_relic(g, RelicId::GoldenIdol);
-        let e = ev_mut(g);
-        e.dialog.add_option(0, &[hp_amt], false);
-        if has_idol {
-            e.dialog.add_option(2, &[], !has_idol);
-        } else {
-            e.dialog.add_option(3, &[], !has_idol);
+        first_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (the class's
+    /// `screenNum` 0), through the constructor's own builder ([`first_page`]: the field `hpAmt`,
+    /// the max HP's at the build, and the relics, which no input of the page can change). Every
+    /// later page is refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen_num != 0 {
+            return Err("a page after the first");
         }
-        e.dialog.add_option(4, &[], false);
+        first_page(g);
+        Ok(Relabelled::Exact)
     }
 
     /// `buttonEffect(buttonPressed)` (:44-88) on the class's `screenNum`. The body texts, the
@@ -101,4 +107,21 @@ impl EventClass for MoaiHead {
             _ => events::open_map(g),
         }
     }
+}
+
+/// The constructor's buttons (`MoaiHead()`, :33-40), from the field `hpAmt` and the relics: the
+/// heal (OPTIONS 0 with the max HP lost), the idol trade (2, or the disabled 3 without the Golden
+/// Idol: `isDisabled = !hasRelic` in both), leave (4). [`MoaiHead::construct`]'s and
+/// [`MoaiHead::relabel`]'s.
+fn first_page(g: &mut Game) {
+    let hp_amt = MoaiHead::f(g).hp_amt;
+    let has_idol = abstract_player::has_relic(g, RelicId::GoldenIdol);
+    let d = &mut ev_mut(g).dialog;
+    d.add_option(0, &[hp_amt], false);
+    if has_idol {
+        d.add_option(2, &[], !has_idol);
+    } else {
+        d.add_option(3, &[], !has_idol);
+    }
+    d.add_option(4, &[], false);
 }

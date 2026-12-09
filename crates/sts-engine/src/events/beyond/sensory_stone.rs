@@ -11,7 +11,7 @@
 
 use crate::cards::damage_info::DamageInfo;
 use crate::characters::abstract_player;
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::enums::{DamageType, RoomPhase};
 use crate::generated::ids::EventId;
@@ -53,9 +53,20 @@ impl EventClass for SensoryStone {
 
     /// `SensoryStone()` (:31-35): `noCardsInRewards = true`; one button (OPTIONS 5).
     fn construct(g: &mut Game) {
-        let e = ev_mut(g);
-        e.no_cards_in_rewards = true;
-        e.dialog.add_option(5, &[], false);
+        ev_mut(g).no_cards_in_rewards = true;
+        intro_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
+    /// through the constructor's own builder ([`intro_page`]). The pages after it are refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen != CurScreen::Intro {
+            return Err("a page after the first");
+        }
+        intro_page(g);
+        Ok(Relabelled::Exact)
     }
 
     // `onEnterRoom()` (:38-42): a sound.
@@ -141,4 +152,10 @@ fn reward(g: &mut Game, num: i32) {
 fn hp_loss(g: &mut Game, amount: i32) {
     let mut info = DamageInfo::new(None, amount, DamageType::HpLoss);
     abstract_player::damage(g, &mut info);
+}
+
+/// The constructor's button (`SensoryStone()`, :34): one (OPTIONS 5). [`SensoryStone::
+/// construct`]'s and [`SensoryStone::relabel`]'s.
+fn intro_page(g: &mut Game) {
+    ev_mut(g).dialog.add_option(5, &[], false);
 }

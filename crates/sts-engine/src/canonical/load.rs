@@ -16,11 +16,16 @@
 //! in a fight (no screen up, no action queued, no effect pending), or at a room's own decision
 //! outside a fight ([`in_scope`] lists them: the merchant's room and the shop screen, the
 //! reward screens, a rest site, a chest, a done room's Proceed, the card grids; of an event's
-//! room only the reward screen of an event that is over). Outside a
+//! room the reward screen of an event that is over, and the dialog of a class whose dialog the
+//! engine rebuilds: Neow's at every page and the screens over it, the first page of the
+//! classes that rebuild it). Outside a
 //! fight a decision reads state the canonical state holds only while its screen is the current
 //! one, or not at all (the Proceed and cancel buttons, the stock behind a closed shop screen):
-//! those come as side values too. Anything else is refused as [`LoadError::unsupported`], never
-//! guessed ([`in_scope`], and the refusals of each block).
+//! those come as side values too. **An event's dialog** is in the state as its buttons'
+//! disabled flags alone: the labels and numbers the env shows are rebuilt by the event's class
+//! from its fields and the game (`events::EventClass::relabel`; notes/design.md "The reader
+//! takes an event's dialog"), and must give the state's buttons back. Anything else is refused
+//! as [`LoadError::unsupported`], never guessed ([`in_scope`], and the refusals of each block).
 
 use crate::actions::game_action_manager::{ActionManager, AmPhase};
 use crate::canonical::dump::FORMAT;
@@ -729,7 +734,7 @@ fn load_extras(g: &mut Game, x: &Value, scope: Scope) -> Res<()> {
         }
         // The map between rooms and a fight's turn: what `DungeonMapScreen.open` leaves
         // ([`load_ui`]) and a new overlay's. A room's decision reads the buttons.
-        None if scope == Scope::Room => {
+        None if scope.at_room() => {
             return Err(LoadError::unsupported(
                 "the side value `ui` (the Proceed and cancel buttons) is absent",
             ));
@@ -918,7 +923,9 @@ pub struct Loaded {
     /// `shop.seen` (a merchant's room with nothing to say whether its stock was shown: taken
     /// as not shown) and `rewards.hidden` (a fight in a combat event's room over the relic or
     /// gold the event drew before it, with no replica in the room to say how: the determinizer
-    /// takes them for shown).
+    /// takes them for shown), and `event.labels` (an event's page whose label numbers were
+    /// rebuilt from a value its potion verbs can move: `events::Relabelled::LiveValue`; for
+    /// Face Trader also the touch's HP loss, the static the page's logic reads).
     pub approximate: Vec<&'static str>,
     /// Not Java: whether the hints of [`load_with`] held a fight's monsters (a replica stood in
     /// the state's fight at its turn, so its per-fight bookkeeping was carried over).
@@ -1438,12 +1445,25 @@ pub fn load_with(run: &Game, state: &Value, extra: &Value, hints: &Value) -> Res
     rewards_hidden(&mut g, scope, hints, &mut approximate).map_err(|e| e.at("(hints)"))?;
     // Colosseum's first fight rolls a potion the player never sees (`crate::know`): entered in
     // this act with no record of the roll, the env would show the pity counter with the roll
-    // in it. The roll's result is not in the state; the gap is named.
+    // in it. The roll's result is not in the state; the gap is named. Not on Colosseum's own
+    // pages before that fight (its INTRO and FIGHT pages, J:events/city/Colosseum.java:26-45):
+    // the event the room was rolled as has left the list, and its roll is still to come.
     if colosseum_built
         && !g.event_list.contains(&EventId::Colosseum)
         && g.know.potion_roll.is_none()
+        && !events::hidden_roll_to_come(&g)
     {
         approximate.push("know.potion_roll");
+    }
+    // Not Java: an event's dialog in scope has its labels, numbers and port-only fields rebuilt
+    // by its class, for the page it stands at, and checked against the state's buttons; a page
+    // the class does not rebuild, or buttons other than the state's, refuse the state.
+    if scope == Scope::Event {
+        let said =
+            events::relabel(&mut g).map_err(|why| LoadError::unsupported(why).at("room.event"))?;
+        if said == events::Relabelled::LiveValue {
+            approximate.push(events::LIVE_LABELS);
+        }
     }
     // The loaded game must stand at a decision of the kinds in scope as it is: a state with
     // something pending (a death, an escape, a relic's fly-in, a turn ending, a Proceed button
@@ -1455,7 +1475,8 @@ pub fn load_with(run: &Game, state: &Value, extra: &Value, hints: &Value) -> Res
     };
     let taken = match (scope, kind) {
         (Scope::Room, Some(k)) => room_kind_in_scope(k),
-        (_, Some(DecisionKind::Map | DecisionKind::CombatTurn)) => scope != Scope::Room,
+        (Scope::Event, Some(k)) => event_kind_in_scope(k),
+        (Scope::Between | Scope::Fight, Some(DecisionKind::Map | DecisionKind::CombatTurn)) => true,
         _ => false,
     };
     if !taken {
@@ -2339,7 +2360,8 @@ fn load_room(g: &mut Game, r: &Value, cx: &LoadCx<'_>) -> Res<()> {
 
 /// An event record (canonical_state.md §6). The dialog's buttons are in the state only as their
 /// `isDisabled` flags: each is a button without a label, which is what an event that is over
-/// needs (the env shows no option of it).
+/// needs (the env shows no option of it); at a dialog in scope ([`Scope::Event`]) the class
+/// rebuilds the labels afterwards ([`events::relabel`]).
 fn event(e: &Value, cx: &LoadCx<'_>) -> Res<EventState> {
     let class = string(e, "class")?;
     let id = EventId::ALL
@@ -2804,7 +2826,7 @@ fn load_screens(
                 g.ui.combat_reward.rewards = screen_rewards(g, items, slots, &side_card)
                     .map_err(|e| e.at("(extras).screens.combat_reward.rewards"))?;
             }
-            None if scope == Scope::Room => {
+            None if scope.at_room() => {
                 return Err(LoadError::unsupported(
                     "the side value `screens.combat_reward.rewards` is absent",
                 ));
@@ -2823,7 +2845,7 @@ fn load_screens(
                     ));
                 }
             }
-            None if scope == Scope::Room => {
+            None if scope.at_room() => {
                 return Err(LoadError::unsupported(
                     "the side value `screens.grid.selected_count` is absent",
                 ));
@@ -2957,7 +2979,7 @@ fn load_screens(
                 }
                 c.hide_stuff_timer = t.to_bits();
             }
-            None if scope == Scope::Room && c.something_selected && !c.hidden => {
+            None if scope.at_room() && c.something_selected && !c.hidden => {
                 return Err(LoadError::unsupported(
                     "a rest site's option chosen, its buttons not hidden yet, and no side \
                      value `campfire_hide_timer`",
@@ -2975,7 +2997,7 @@ fn load_screens(
                     g.ui.shop_screen =
                         shop_screen(v, &side_card).map_err(|e| e.at("(extras).screens.shop"))?;
                 }
-                None if scope == Scope::Room => {
+                None if scope.at_room() => {
                     return Err(LoadError::unsupported(
                         "the side value `screens.shop` (the stock behind the screen) is absent",
                     ));
@@ -2994,7 +3016,7 @@ fn load_screens(
         let seen = side_value(extra, "shop_seen");
         let up = screen == CurrentScreen::Shop || g.ui.previous_screen == Some(CurrentScreen::Shop);
         if let Some(sh) = g.room.shop.as_mut()
-            && (scope == Scope::Room || shop.is_some())
+            && (scope.at_room() || shop.is_some())
         {
             sh.screen_opened = match seen {
                 _ if up => true,
@@ -3161,6 +3183,19 @@ enum Scope {
     Fight,
     /// A room's own decision outside a fight: no screen up, or one of the room's screens.
     Room,
+    /// An event's dialog (Neow's included) in its room outside a fight, of a class whose dialog
+    /// the engine rebuilds ([`events::relabels`]), or a screen over Neow's dialog: a room's own
+    /// decision, which also needs the event's labels rebuilt ([`events::relabel`]).
+    Event,
+}
+
+impl Scope {
+    /// A room's own decision outside a fight ([`Scope::Room`], [`Scope::Event`]): what such a
+    /// decision reads beside the state (the buttons, the lists behind the current screen) must
+    /// come with the side values.
+    fn at_room(self) -> bool {
+        matches!(self, Scope::Room | Scope::Event)
+    }
 }
 
 /// The decision kinds a room's own decision outside a fight may be ([`Scope::Room`]).
@@ -3179,10 +3214,25 @@ fn room_kind_in_scope(kind: DecisionKind) -> bool {
     )
 }
 
+/// The decision kinds an event's room may stand at in [`Scope::Event`]: the dialog (NEOW, EVENT)
+/// and the screens over Neow's dialog (its grids, its cards, its potions' reward screen).
+fn event_kind_in_scope(kind: DecisionKind) -> bool {
+    matches!(
+        kind,
+        DecisionKind::Neow
+            | DecisionKind::Event
+            | DecisionKind::CombatReward
+            | DecisionKind::CardReward
+            | DecisionKind::DeckSelect
+    )
+}
+
 /// The decision kinds a loaded game may stand at: the map between rooms (or a done room's
-/// Proceed), a fight's turn, and a room's own decisions in scope.
+/// Proceed), a fight's turn, and a room's own decisions in scope (an event's dialog among them).
 pub fn kind_in_scope(kind: DecisionKind) -> bool {
-    matches!(kind, DecisionKind::Map | DecisionKind::CombatTurn) || room_kind_in_scope(kind)
+    matches!(kind, DecisionKind::Map | DecisionKind::CombatTurn)
+        || room_kind_in_scope(kind)
+        || event_kind_in_scope(kind)
 }
 
 /// The states this reader takes (module docs "Scope"), told by the state's own fields before
@@ -3199,21 +3249,30 @@ pub fn kind_in_scope(kind: DecisionKind) -> bool {
 ///   or the shop (a grid over the boss relics is refused: their list is not in the state);
 /// - in an event's room, the reward screen (its card rewards, a grid over it) of the seven
 ///   classes whose Proceed opens the map (the fights' events and the Lab), once the room is
-///   complete: the event is over.
+///   complete: the event is over;
+/// - in an event's or Neow's room in phase EVENT, with no screen up, the dialog of a class
+///   whose dialog the engine rebuilds (the classes with `RELABEL`, [`events::relabels`], Neow
+///   among them), and the screens over Neow's dialog (its grids, its cards, its potions' reward
+///   screen) ([`Scope::Event`]). The state holds the dialog's buttons as their disabled flags
+///   alone; the class rebuilds their labels and numbers for the page the state stands at, or
+///   refuses the page, and the rebuilt buttons must be the state's ([`events::relabel`]).
+///   Neow's two save points are both taken: the run's start (`floor00_enter_neow`, screen 1)
+///   and after its choice (`floor00_after_neow`: `new NeowRoom(true)`, J:neow/NeowEvent.java:
+///   104-108, screen 99 with no rewards, which the engine's own run never holds).
 ///
 /// Everything else is refused: a screen up in a fight (an action is suspended behind it), a
-/// room's decision not listed, and every other decision of an event's or Neow's room, a reward
-/// screen that closes back to the dialog too (the dialog's labels, its statics and four
-/// classes' own fields are not in the state). Whether the state is at a decision (no death,
-/// escape or relic pending, no turn ending, the Proceed button out) the loaded game tells
-/// itself: [`load`] ends with the engine's own decision test.
+/// room's decision not listed, and every other decision of an event's or Neow's room: the
+/// dialog of another class, a page its class does not rebuild, a screen over an event's dialog
+/// (the reward screens that close back to it, its grids). Whether the state is at a decision
+/// (no death, escape or relic pending, no turn ending, the Proceed button out) the loaded game
+/// tells itself: [`load`] ends with the engine's own decision test.
 fn in_scope(state: &Value) -> Res<Scope> {
     let scope = scope_of(state)?;
     // A screen waiting behind the current one is reopened with its contents when the current
     // one closes (`openPreviousScreen`): outside the map between rooms those must come with the
     // state, which they do for the reward screen and the shop (the side values'), not for the
     // boss relics or any other.
-    if scope == Scope::Room {
+    if scope.at_room() {
         match key(key(state, "ui")?, "previous_screen")? {
             Value::Null => {}
             v if matches!(v.as_str(), Some("COMBAT_REWARD" | "SHOP")) => {}
@@ -3276,14 +3335,34 @@ fn scope_of(state: &Value) -> Res<Scope> {
                 .iter()
                 .any(|c| c.java_class() == class) =>
         {
-            // The reward screen of an event that is over: Proceed opens the map for seven
-            // classes (J:ui/buttons/ProceedButton.java:117-131: the fights' events and the
-            // Lab), so their dialog is not shown again; every other class's closes back to
-            // its dialog.
             let event = room
                 .get("event")
                 .and_then(|e| e.get("class"))
                 .and_then(Value::as_str);
+            // The dialog of a class whose dialog the engine rebuilds (`events::relabel`, run
+            // on the loaded game, takes the page or refuses it), and the screens over Neow's
+            // (its grids, its cards, its potions: each closes back to its dialog, or to the
+            // map). Every other class's dialog, and the screens over it, are refused here, by
+            // name, before anything is built.
+            let relabelled = EventId::ALL
+                .iter()
+                .find(|id| Some(id.java_class()) == event)
+                .filter(|&&id| events::relabels(id));
+            if let Some(&id) = relabelled
+                && phase == "EVENT"
+            {
+                match screen {
+                    "NONE" => return Ok(Scope::Event),
+                    "GRID" | "CARD_REWARD" | "COMBAT_REWARD" if id == EventId::Neow => {
+                        return Ok(Scope::Event);
+                    }
+                    _ => {}
+                }
+            }
+            // The reward screen of an event that is over: Proceed opens the map for seven
+            // classes (J:ui/buttons/ProceedButton.java:117-131: the fights' events and the
+            // Lab), so their dialog is not shown again; every other class's closes back to
+            // its dialog.
             let to_map = [
                 EventId::Mushrooms,
                 EventId::MaskedBandits,
@@ -3302,8 +3381,9 @@ fn scope_of(state: &Value) -> Res<Scope> {
                 return Ok(Scope::Room);
             }
             Err(LoadError::unsupported(format!(
-                "an event's room outside a fight (screen {screen}): its dialog is not in the \
-                 state"
+                "an event's room outside a fight ({}, screen {screen}, phase {phase}): its \
+                 dialog is not in the state",
+                event.unwrap_or("no event")
             ))
             .at("room.class"))
         }

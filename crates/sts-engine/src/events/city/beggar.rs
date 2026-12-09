@@ -5,7 +5,7 @@
 
 use crate::cards::card_group;
 use crate::characters::abstract_player;
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::ids::EventId;
 use crate::screens::grid_select_screen;
@@ -46,17 +46,25 @@ impl EventClass for Beggar {
     /// (2 with 75; `isDisabled = gold < 75` in both); leave (5); `hasDialog`, `hasFocus`;
     /// `screen = INTRO`.
     fn construct(g: &mut Game) {
-        let gold = g.player.c.gold;
+        intro_page(g);
         let e = ev_mut(g);
-        if gold >= GOLD_COST {
-            e.dialog.add_option(0, &[GOLD_COST], gold < GOLD_COST);
-        } else {
-            e.dialog.add_option(2, &[GOLD_COST], gold < GOLD_COST);
-        }
-        e.dialog.add_option(5, &[], false);
         e.has_dialog = true;
         e.has_focus = true;
         Self::f_mut(g).screen = Some(CurScreen::Intro);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
+    /// through the constructor's own builder ([`intro_page`]: the gold, which no input of the
+    /// page can change; its branch is also the offer's disabled flag, which the reader checks).
+    /// The GAVE_MONEY and LEAVE pages are refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen != Some(CurScreen::Intro) {
+            return Err("a page after the first");
+        }
+        intro_page(g);
+        Ok(Relabelled::Exact)
     }
 
     /// `update()` (:39-50) after `super.update()`: once the purge grid closed with its pick, the
@@ -112,4 +120,18 @@ impl EventClass for Beggar {
             }
         }
     }
+}
+
+/// The constructor's buttons (`Beggar()`, :26-32), from the gold: with 75 gold the offer (OPTIONS
+/// 0 with 75), else its disabled label (2 with 75; `isDisabled = gold < 75` in both); leave (5).
+/// [`Beggar::construct`]'s and [`Beggar::relabel`]'s.
+fn intro_page(g: &mut Game) {
+    let gold = g.player.c.gold;
+    let d = &mut ev_mut(g).dialog;
+    if gold >= GOLD_COST {
+        d.add_option(0, &[GOLD_COST], gold < GOLD_COST);
+    } else {
+        d.add_option(2, &[GOLD_COST], gold < GOLD_COST);
+    }
+    d.add_option(5, &[], false);
 }

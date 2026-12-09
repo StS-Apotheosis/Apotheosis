@@ -2,7 +2,7 @@
 //! 222 gold; without it, pay all your gold for the Red Mask; or leave (the map opens at once).
 
 use crate::characters::abstract_player;
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::ids::{EventId, RelicId};
 use crate::relics::Relic;
@@ -44,16 +44,20 @@ impl EventClass for TombRedMask {
     /// wear button (1) and the offer of every gold piece held (2 with the gold; its Red Mask
     /// preview, a `new RedMask()`, is display); leave (4).
     fn construct(g: &mut Game) {
-        let has_mask = abstract_player::has_relic(g, RelicId::RedMask);
-        let gold = g.player.c.gold;
-        let e = ev_mut(g);
-        if has_mask {
-            e.dialog.add_option(0, &[], false);
-        } else {
-            e.dialog.add_option(1, &[], true);
-            e.dialog.add_option(2, &[gold], false);
+        intro_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
+    /// through the constructor's own builder ([`intro_page`]: the relics and the gold, which no
+    /// input of the page can change). The RESULT page is refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen != CurScreen::Intro {
+            return Err("a page after the first");
         }
-        e.dialog.add_option(4, &[], false);
+        intro_page(g);
+        Ok(Relabelled::Exact)
     }
 
     /// `buttonEffect(buttonPressed)` (:37-65). The body texts, the RainingGoldEffect and the
@@ -84,4 +88,21 @@ impl EventClass for TombRedMask {
             CurScreen::Result => events::open_map(g),
         }
     }
+}
+
+/// The constructor's buttons (`TombRedMask()`, :26-33), from the relics and the gold: with the Red
+/// Mask, wear it (OPTIONS 0); without it, the disabled wear button (1) and the offer of every
+/// gold piece held (2 with the gold); leave (4). [`TombRedMask::construct`]'s and
+/// [`TombRedMask::relabel`]'s.
+fn intro_page(g: &mut Game) {
+    let has_mask = abstract_player::has_relic(g, RelicId::RedMask);
+    let gold = g.player.c.gold;
+    let d = &mut ev_mut(g).dialog;
+    if has_mask {
+        d.add_option(0, &[], false);
+    } else {
+        d.add_option(1, &[], true);
+        d.add_option(2, &[gold], false);
+    }
+    d.add_option(4, &[], false);
 }

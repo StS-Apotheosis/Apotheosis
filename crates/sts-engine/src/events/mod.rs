@@ -111,6 +111,23 @@ impl DialogOption {
     }
 }
 
+/// Not Java (the state reader): what [`EventClass::relabel`] says of the page it rebuilt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Relabelled {
+    /// Every label and number is the page's own: built from the class's fields and from values
+    /// no input of the page moves.
+    Exact,
+    /// A number the page computed inline from a value its potion verbs can move (HP, max HP),
+    /// rebuilt from that value now: the page's own unless such a potion was drunk on the page.
+    /// The reader names it in `Loaded::approximate` ([`LIVE_LABELS`]). Usually only a label's
+    /// number; for Face Trader the rebuilt static (`damage`) is also the touch's HP loss, so the
+    /// page's logic can then differ from Java's too.
+    LiveValue,
+}
+
+/// The name `Loaded::approximate` gives a page rebuilt from a live value ([`Relabelled::LiveValue`]).
+pub const LIVE_LABELS: &str = "event.labels";
+
 /// The event's dialog: `RoomEventDialog` (its statics `optionList`, `selectedOption`,
 /// `waitForInput` and its `show`, J:events/RoomEventDialog.java:25, 40-42) or
 /// `GenericEventDialog` (`optionList`, the statics `selectedOption`, `waitForInput`, `show`,
@@ -399,6 +416,58 @@ pub trait EventClass: Registered {
     fn hidden_preroll() -> bool {
         Self::HIDDEN_PREROLL
     }
+
+    /// Not Java: whether [`EventClass::relabel`] rebuilds some page of the class. The state
+    /// reader takes the class's dialog only then (`crate::canonical::load`'s scope: every other
+    /// class's dialog is refused by name before anything is built), and [`relabel`] runs the
+    /// hook only then, as [`EventClass::HIDDEN_PREROLL`] gates [`EventClass::determinize`].
+    const RELABEL: bool = false;
+
+    /// Not Java (the state reader, `crate::canonical::load`; notes/design.md "The reader takes an
+    /// event's dialog"): what the canonical state leaves out of the event at the page it stands
+    /// at, rebuilt on a game just loaded. The state holds each dialog button's `isDisabled` alone
+    /// (canonical_state.md §6); the label and numbers the env shows ([`DialogOption::label`],
+    /// [`DialogOption::params`]) and the class's port-only fields (`[rust_only]`, which load at
+    /// their defaults) are rebuilt here, the way the page's own code wrote them: the hook
+    /// rewrites `ev_mut(g).dialog.options` with [`EventDialog::add_option`] (labels, numbers
+    /// and disabled flags), best through the very function the page's own code builds them with
+    /// (one builder for `construct` or `buttonEffect` and `relabel`: no drift). It reads no
+    /// stream (a page's rolls are in its fields or already shown).
+    ///
+    /// **What it may read.** The class's fields (loaded exactly), its screen field, and game
+    /// values no input of the page can move: the ascension, the act and floor, the gold, the
+    /// relics and the deck. A dialog's only inputs besides its buttons are the potion verbs, so
+    /// HP, max HP and the potions can have moved since the page was built (a Fruit Juice, a Blood
+    /// Potion, a discard). **A number the page computed inline from such a value** (not kept in
+    /// a field: e.g. an A15 HP cost of `ceil(maxHealth * 0.05F)` read at the build) is never
+    /// rebuilt silently: the page is refused (`Err`), or rebuilt from the value now and the hook
+    /// returns [`Relabelled::LiveValue`], which the reader names in `Loaded::approximate`
+    /// (`event.labels`: the number is the page's unless such a potion was drunk on it). A
+    /// condition such a value decided may come from the state's disabled flags instead, which
+    /// are checked.
+    ///
+    /// [`relabel`] then compares the rebuilt buttons with the state's (their count and each
+    /// `disabled`): a difference refuses the state, never a guess. `Err(why)` refuses a page the
+    /// class does not rebuild (the hook must refuse every page it has not been written and
+    /// tested for); the default refuses all. A class that overrides it sets
+    /// [`EventClass::RELABEL`]. Put it beside the class's [`EventClass::options`], each arm
+    /// citing the Java lines it mirrors (the constructor's, a `buttonEffect` page's).
+    fn relabel(_g: &mut Game) -> Result<Relabelled, &'static str> {
+        Err("the class's dialog is not rebuilt")
+    }
+
+    /// [`EventClass::RELABEL`] for the dispatcher ([`relabels`]); not overridden.
+    fn relabels() -> bool {
+        Self::RELABEL
+    }
+
+    /// Not Java (the state reader): whether the room stands before a hidden roll the class makes
+    /// later in the room, so a load there names no gap for it (Colosseum: its first fight's potion
+    /// roll, never shown, `crate::know`, is still to come at its pages before that fight). The
+    /// default: none.
+    fn hidden_roll_to_come(_g: &Game) -> bool {
+        false
+    }
 }
 
 /// `AbstractEvent` itself: the base bodies, for an event whose class is not in the list.
@@ -434,6 +503,18 @@ impl EventClass for Base {
 macro_rules! event_classes {
     ($( $dir:ident { $( EventId::$id:ident => $m:ident :: $t:ident ),* $(,)? } )*) => {
         event_classes! { @emit ($) $( $( $id [$dir::$m::$t] ($dir::$m) )* )* }
+
+        /// The directory of event `id`'s class in `events::` (`exordium`, `city`, `beyond`,
+        /// `shrines`, `neow`; `""` outside the list): the family a class belongs to, for the
+        /// state reader's tests.
+        pub fn event_dir(id: EventId) -> &'static str {
+            match id {
+                $( $( EventId::$id => stringify!($dir), )* )*
+                // Every `EventId` has a class (SpireHeart, the last, since the final act).
+                #[allow(unreachable_patterns)]
+                _ => "",
+            }
+        }
     };
     (@emit ($d:tt) $( $id:ident [$t:ty] ($($seg:ident)::+) )*) => {
         $( const _: () = assert!(
@@ -799,6 +880,60 @@ pub fn determinize(g: &mut Game) {
 /// ([`EventClass::HIDDEN_PREROLL`]).
 pub fn hidden_preroll(id: EventId) -> bool {
     event_dispatch!(id => hidden_preroll())
+}
+
+/// Not Java: whether the state reader can rebuild a page of event `id`'s class
+/// ([`EventClass::RELABEL`]).
+pub fn relabels(id: EventId) -> bool {
+    event_dispatch!(id => relabels())
+}
+
+/// Not Java (the state reader): the current event's [`EventClass::hidden_roll_to_come`]; false
+/// without an event.
+pub fn hidden_roll_to_come(g: &Game) -> bool {
+    match g.room.event.as_deref() {
+        Some(e) => {
+            let id = e.id;
+            event_dispatch!(id => hidden_roll_to_come(g))
+        }
+        None => false,
+    }
+}
+
+/// Not Java (the state reader, `crate::canonical::load`): the current event's
+/// [`EventClass::relabel`] on a game just loaded, checked against the state's buttons. Its
+/// dialog must be shown (a hidden dialog's buttons are not in the state); the rebuilt buttons
+/// must be the state's, as many and each disabled alike; `Err` says why not (the reader refuses
+/// the state as unsupported). Nothing is done without an event.
+pub fn relabel(g: &mut Game) -> Result<Relabelled, String> {
+    let Some(e) = g.room.event.as_deref() else {
+        return Ok(Relabelled::Exact);
+    };
+    let id = e.id;
+    if !relabels(id) {
+        return Err(format!(
+            "{}: the class's dialog is not rebuilt",
+            id.java_id()
+        ));
+    }
+    if !e.dialog.show {
+        return Err(format!(
+            "{}: a hidden dialog (its buttons are not in the state)",
+            id.java_id()
+        ));
+    }
+    let state: Vec<bool> = e.dialog.options.iter().map(|o| o.disabled).collect();
+    ev_mut(g).dialog.options.clear();
+    let said =
+        event_dispatch!(id => relabel(g)).map_err(|why| format!("{}: {why}", id.java_id()))?;
+    let rebuilt: Vec<bool> = ev(g).dialog.options.iter().map(|o| o.disabled).collect();
+    if rebuilt != state {
+        return Err(format!(
+            "{}: the rebuilt dialog (disabled {rebuilt:?}) is not the state's ({state:?})",
+            id.java_id()
+        ));
+    }
+    Ok(said)
 }
 
 /// Not Java (the determinizer, `crate::determinize`; an `EventClass::determinize` hook calls it):

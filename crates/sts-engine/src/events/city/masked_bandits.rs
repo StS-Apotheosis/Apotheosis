@@ -5,7 +5,7 @@
 //! Proceed opens the map (`ProceedButton`'s `instanceof` list).
 
 use crate::characters::abstract_player;
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::enums::RoomPhase;
 use crate::generated::ids::{EncounterId, EventId, RelicId};
@@ -49,12 +49,24 @@ impl EventClass for MaskedBandits {
     /// bandits built now, their HP on `monsterHpRng` (Pointy's `setHp(30)` draws too), hidden
     /// until the fight (the env shows no monster out of combat; [`MaskedBandits::determinize`]).
     fn construct(g: &mut Game) {
+        intro_page(g);
         let e = ev_mut(g);
-        e.dialog.add_option(0, &[], false);
-        e.dialog.add_option(1, &[], false);
         e.has_dialog = true;
         e.has_focus = true;
         monster_helper::get_encounter(g, EncounterId::MaskedBandits);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO, the
+    /// room dialog with the bandits built and hidden), through the constructor's own builder
+    /// ([`intro_page`]). The PAID pages are refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen != CurScreen::Intro {
+            return Err("a page after the first");
+        }
+        intro_page(g);
+        Ok(Relabelled::Exact)
     }
 
     // `update()` (:37-42): a second `buttonEffect` check, a no-op after `super.update()` consumed
@@ -126,4 +138,12 @@ impl EventClass for MaskedBandits {
             events::rebuild_hidden_encounter(g, EncounterId::MaskedBandits);
         }
     }
+}
+
+/// The constructor's buttons (`MaskedBandits()`, :29-30): pay (OPTIONS 0), fight (1).
+/// [`MaskedBandits::construct`]'s and [`MaskedBandits::relabel`]'s.
+fn intro_page(g: &mut Game) {
+    let d = &mut ev_mut(g).dialog;
+    d.add_option(0, &[], false);
+    d.add_option(1, &[], false);
 }

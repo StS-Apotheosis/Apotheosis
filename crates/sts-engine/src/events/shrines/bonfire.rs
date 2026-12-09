@@ -6,7 +6,7 @@
 use crate::cards::{CardRef, card_group};
 use crate::characters::abstract_player;
 use crate::creature::{self, Creature};
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::enums::CardRarity;
 use crate::generated::ids::{EventId, RelicId};
@@ -49,9 +49,21 @@ impl EventClass for Bonfire {
         })
     }
 
-    /// `Bonfire()` (:28-31): one button (OPTIONS 0).
+    /// `Bonfire()` (:28-31): the first page ([`intro_page`]).
     fn construct(g: &mut Game) {
-        ev_mut(g).dialog.add_option(0, &[], false);
+        intro_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
+    /// through the constructor's own builder ([`intro_page`]). Every later page is refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen != CurScreen::Intro {
+            return Err("a page after the first");
+        }
+        intro_page(g);
+        Ok(Relabelled::Exact)
     }
 
     // `onEnterRoom()` (:34-38): a sound.
@@ -103,6 +115,12 @@ impl EventClass for Bonfire {
             CurScreen::Complete => events::open_map(g),
         }
     }
+}
+
+/// The constructor's button (`Bonfire()`, :30): OPTIONS 0. [`Bonfire::construct`]'s and
+/// [`Bonfire::relabel`]'s.
+fn intro_page(g: &mut Game) {
+    ev_mut(g).dialog.add_option(0, &[], false);
 }
 
 /// `setReward(rarity)` (:99-130).

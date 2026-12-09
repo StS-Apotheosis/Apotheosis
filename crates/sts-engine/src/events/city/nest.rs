@@ -3,7 +3,7 @@
 
 use crate::cards::damage_info::DamageInfo;
 use crate::characters::abstract_player;
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::ids::{CardId, EventId};
 
@@ -38,9 +38,22 @@ impl EventClass for Nest {
 
     /// `Nest()` (:29-37): one button (OPTIONS 5), then `goldGain` 50 at A15+, else 99.
     fn construct(g: &mut Game) {
-        ev_mut(g).dialog.add_option(5, &[], false);
+        first_page(g);
         let gold_gain = if g.ascension_level >= 15 { 50 } else { 99 };
         Self::f_mut(g).gold_gain = gold_gain;
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (the class's
+    /// `screenNum` 0), through the constructor's own builder ([`first_page`]). Every later page
+    /// is refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen_num != 0 {
+            return Err("a page after the first");
+        }
+        first_page(g);
+        Ok(Relabelled::Exact)
     }
 
     /// `buttonEffect(buttonPressed)` (:40-79) on the class's `screenNum`.
@@ -83,4 +96,10 @@ impl EventClass for Nest {
             _ => events::open_map(g),
         }
     }
+}
+
+/// The constructor's button (`Nest()`, :31): one (OPTIONS 5). [`Nest::construct`]'s and
+/// [`Nest::relabel`]'s.
+fn first_page(g: &mut Game) {
+    ev_mut(g).dialog.add_option(5, &[], false);
 }

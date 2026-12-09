@@ -15,7 +15,7 @@
 use crate::canonical::fields::EventRelic;
 use crate::cards::CardRef;
 use crate::characters::abstract_player;
-use crate::events::{self, EventClass, EventData, EventType, Named, OptionRow, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Named, OptionRow, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::ids::{EventId, RelicId};
 use crate::relics::{self, Relic};
@@ -71,10 +71,21 @@ impl EventClass for Nloth {
         f.choice1 = choice1;
         f.choice2 = choice2;
         f.gift = EventRelic::Object(Box::new(Relic::make_copy(RelicId::NlothsGift)));
-        let e = ev_mut(g);
-        e.dialog.add_option(0, &[], false);
-        e.dialog.add_option(0, &[], false);
-        e.dialog.add_option(2, &[], false);
+        first_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (the class's
+    /// `screenNum` 0), through the constructor's own builder ([`first_page`]; the relics the
+    /// buttons name are the fields', [`EventClass::options`]). `lost_card` loads at its INTRO
+    /// value (none: only a trade sets it). The page after a trade or a leave is refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen_num != 0 {
+            return Err("a page after the first");
+        }
+        first_page(g);
+        Ok(Relabelled::Exact)
     }
 
     // `onEnterRoom()` (:44-48): a sound.
@@ -123,6 +134,16 @@ impl EventClass for Nloth {
             _ => events::open_map(g),
         }
     }
+}
+
+/// The constructor's buttons (:38-40): trade the first choice (OPTIONS 0, its name and a N'loth's
+/// Gift preview), the second (OPTIONS 0 too), leave (2). [`Nloth::construct`]'s and
+/// [`Nloth::relabel`]'s.
+fn first_page(g: &mut Game) {
+    let e = ev_mut(g);
+    e.dialog.add_option(0, &[], false);
+    e.dialog.add_option(0, &[], false);
+    e.dialog.add_option(2, &[], false);
 }
 
 /// The relic at `i` of `player.relics` as Java's reference: its id and which copy of that id it

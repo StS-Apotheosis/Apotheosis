@@ -3,7 +3,7 @@
 
 use crate::cards::damage_info::DamageInfo;
 use crate::characters::abstract_player;
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::ids::{EventId, RelicId};
 use crate::relics::Relic;
@@ -45,18 +45,28 @@ impl EventClass for FaceTrader {
         })
     }
 
-    /// `FaceTrader()` (:27-41): the gold by ascension, `damage = maxHealth / 10` (Java int
-    /// division) floored at 1, one button (OPTIONS 4).
+    /// `FaceTrader()` (:27-41): the statics ([`set_statics`]), then the first page
+    /// ([`intro_page`]).
     fn construct(g: &mut Game) {
-        let gold = if g.ascension_level >= 15 { 50 } else { 75 };
-        let mut damage = g.player.c.max_hp.wrapping_div(10);
-        if damage == 0 {
-            damage = 1;
+        set_statics(g);
+        intro_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
+    /// through the constructor's own code: the statics the state cannot hold (Java statics, the
+    /// port's `[rust_only]` fields, [`set_statics`]) and the button ([`intro_page`]). The
+    /// `damage` is the max HP's at the build (`maxHealth / 10`, read by the MAIN page's label and
+    /// the touch), which a Fruit Juice drunk on the page moves: rebuilt from the max HP now
+    /// ([`Relabelled::LiveValue`]). The MAIN and RESULT pages are refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen != CurScreen::Intro {
+            return Err("a page after the first");
         }
-        let f = Self::f_mut(g);
-        f.gold_reward = gold;
-        f.damage = damage;
-        ev_mut(g).dialog.add_option(4, &[], false);
+        set_statics(g);
+        intro_page(g);
+        Ok(Relabelled::LiveValue)
     }
 
     /// `buttonEffect(buttonPressed)` (:44-86).
@@ -96,6 +106,26 @@ impl EventClass for FaceTrader {
             CurScreen::Result => events::open_map(g),
         }
     }
+}
+
+/// The constructor's statics (:29-38): `goldReward` by ascension (50 at A15+, else 75),
+/// `damage = maxHealth / 10` (Java int division) floored at 1. [`FaceTrader::construct`]'s and
+/// [`FaceTrader::relabel`]'s.
+fn set_statics(g: &mut Game) {
+    let gold = if g.ascension_level >= 15 { 50 } else { 75 };
+    let mut damage = g.player.c.max_hp.wrapping_div(10);
+    if damage == 0 {
+        damage = 1;
+    }
+    let f = FaceTrader::f_mut(g);
+    f.gold_reward = gold;
+    f.damage = damage;
+}
+
+/// The constructor's button (:40): OPTIONS 4. [`FaceTrader::construct`]'s and
+/// [`FaceTrader::relabel`]'s.
+fn intro_page(g: &mut Game) {
+    ev_mut(g).dialog.add_option(4, &[], false);
 }
 
 /// `getRandomFace()` (:88-116): the five faces not held (a Circlet when all are), shuffled with

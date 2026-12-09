@@ -5,7 +5,7 @@
 use crate::cards::{Card, abstract_card, card_group};
 use crate::characters::abstract_player;
 use crate::dungeons::abstract_dungeon;
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::enums::CurrentScreen;
 use crate::generated::ids::{CardId, EventId, RelicId};
@@ -45,15 +45,21 @@ impl EventClass for DrugDealer {
     /// purgeable cards (`getPurgeableCards()`, bottled ones included) the transform (1), else its
     /// disabled label (4); the mutagens (2; the relic preview is display).
     fn construct(g: &mut Game) {
-        let purgeable = card_group::master_deck_purgeable(g).len();
-        let e = ev_mut(g);
-        e.dialog.add_option(0, &[], false);
-        if purgeable >= 2 {
-            e.dialog.add_option(1, &[], false);
-        } else {
-            e.dialog.add_option(4, &[], true);
+        first_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (the class's
+    /// `screenNum` 0), through the constructor's own builder ([`first_page`]: the master deck,
+    /// which no input of the page can change; its branch is also the transform's disabled flag,
+    /// which the reader checks). Every later page is refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen_num != 0 {
+            return Err("a page after the first");
         }
-        e.dialog.add_option(2, &[], false);
+        first_page(g);
+        Ok(Relabelled::Exact)
     }
 
     /// `buttonEffect(buttonPressed)` (:43-85) on the class's `screenNum`.
@@ -146,4 +152,20 @@ fn transform(g: &mut Game) {
         g.ui.previous_screen = Some(g.ui.screen);
     }
     grid_select_screen::open_master_deck(g, cards, 2, false, false, false, false);
+}
+
+/// The constructor's buttons (`DrugDealer()`, :32-39), from the master deck: J.A.X. (OPTIONS 0);
+/// with two or more purgeable cards (`getPurgeableCards()`, bottled ones included) the transform
+/// (1), else its disabled label (4); the mutagens (2). [`DrugDealer::construct`]'s and
+/// [`DrugDealer::relabel`]'s.
+fn first_page(g: &mut Game) {
+    let purgeable = card_group::master_deck_purgeable(g).len();
+    let d = &mut ev_mut(g).dialog;
+    d.add_option(0, &[], false);
+    if purgeable >= 2 {
+        d.add_option(1, &[], false);
+    } else {
+        d.add_option(4, &[], true);
+    }
+    d.add_option(2, &[], false);
 }

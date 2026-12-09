@@ -5,7 +5,7 @@
 use crate::cards::card_group;
 use crate::characters::abstract_player;
 use crate::creature::{self, Creature};
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::enums::CardTags;
 use crate::generated::ids::{CardId, EventId, RelicId};
@@ -59,12 +59,21 @@ impl EventClass for Vampires {
         f.max_hp_loss = max_hp_loss;
         f.bites = Vec::with_capacity(5);
         f.has_vial = has_vial;
-        let e = ev_mut(g);
-        e.dialog.add_option(0, &[max_hp_loss], false);
-        if has_vial {
-            e.dialog.add_option(3, &[], false);
+        first_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (the class's
+    /// `screenNum` 0), through the constructor's own builder ([`first_page`]: the fields
+    /// `maxHpLoss`, the max HP's at the build, and `hasVial`, the relic's at the build). Every
+    /// later page is refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen_num != 0 {
+            return Err("a page after the first");
         }
-        e.dialog.add_option(2, &[], false);
+        first_page(g);
+        Ok(Relabelled::Exact)
     }
 
     /// `buttonEffect(buttonPressed)` (:51-91) on the class's `screenNum`.
@@ -121,4 +130,20 @@ fn replace_attacks(g: &mut Game) {
         events::obtain_in_effect_list(g, c);
         Vampires::f_mut(g).bites.push(CardId::Bite.java_id());
     }
+}
+
+/// The constructor's buttons (`Vampires()`, :41-47), from the fields `maxHpLoss` and `hasVial`:
+/// accept (OPTIONS 0 with the loss), the vial (3) when held, refuse (2). [`Vampires::construct`]'s
+/// and [`Vampires::relabel`]'s.
+fn first_page(g: &mut Game) {
+    let (max_hp_loss, has_vial) = {
+        let f = Vampires::f(g);
+        (f.max_hp_loss, f.has_vial)
+    };
+    let d = &mut ev_mut(g).dialog;
+    d.add_option(0, &[max_hp_loss], false);
+    if has_vial {
+        d.add_option(3, &[], false);
+    }
+    d.add_option(2, &[], false);
 }

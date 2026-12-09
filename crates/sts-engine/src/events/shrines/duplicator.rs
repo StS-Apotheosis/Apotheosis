@@ -3,7 +3,7 @@
 //! copy of one deck card (a grid over the whole master deck, no cancel), or leave.
 
 use crate::cards::abstract_card;
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::ids::EventId;
 use crate::screens::grid_select_screen;
@@ -31,11 +31,22 @@ impl EventClass for Duplicator {
         EventData::Duplicator(Fields { screen_num: 0 })
     }
 
-    /// `Duplicator()` (:23-27): pray (OPTIONS 0), leave (1).
+    /// `Duplicator()` (:23-27): the first page ([`first_page`]).
     fn construct(g: &mut Game) {
-        let e = ev_mut(g);
-        e.dialog.add_option(0, &[], false);
-        e.dialog.add_option(1, &[], false);
+        first_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (the class's
+    /// `screenNum` 0), through the constructor's own builder ([`first_page`]). Every later page
+    /// is refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen_num != 0 {
+            return Err("a page after the first");
+        }
+        first_page(g);
+        Ok(Relabelled::Exact)
     }
 
     // `onEnterRoom()` (:30-32): the shrine music.
@@ -83,6 +94,14 @@ impl EventClass for Duplicator {
             _ => {}
         }
     }
+}
+
+/// The constructor's buttons (`Duplicator()`, :25-26): pray (OPTIONS 0), leave (1).
+/// [`Duplicator::construct`]'s and [`Duplicator::relabel`]'s.
+fn first_page(g: &mut Game) {
+    let e = ev_mut(g);
+    e.dialog.add_option(0, &[], false);
+    e.dialog.add_option(1, &[], false);
 }
 
 /// `use()` (:80-82): `gridSelectScreen.open(masterDeck, 1, OPTIONS[2], false, false, false,

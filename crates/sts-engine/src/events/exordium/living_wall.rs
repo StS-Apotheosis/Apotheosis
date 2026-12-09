@@ -3,7 +3,7 @@
 
 use crate::cards::{abstract_card, card_group};
 use crate::dungeons::abstract_dungeon;
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::ids::EventId;
 use crate::rng::Stream;
@@ -47,18 +47,23 @@ impl EventClass for LivingWall {
         })
     }
 
-    /// `LivingWall()` (:27-36): forget, change, and grow (disabled as OPTIONS 7 without an
-    /// upgradable card).
+    /// `LivingWall()` (:27-36): the buttons ([`intro_page`]).
     fn construct(g: &mut Game) {
-        let has_upgradable = card_group::master_has_upgradable_cards(g);
-        let e = ev_mut(g);
-        e.dialog.add_option(0, &[], false);
-        e.dialog.add_option(1, &[], false);
-        if has_upgradable {
-            e.dialog.add_option(2, &[], false);
-        } else {
-            e.dialog.add_option(7, &[], true);
+        intro_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
+    /// through the constructor's own builder ([`intro_page`]: the master deck, which no input of
+    /// the page can change). The RESULT page is refused (and the grid over the dialog is outside
+    /// the reader's scope).
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen != CurScreen::Intro {
+            return Err("a page after the first");
         }
+        intro_page(g);
+        Ok(Relabelled::Exact)
     }
 
     // `onEnterRoom()` (:39-43): a sound.
@@ -141,5 +146,20 @@ impl EventClass for LivingWall {
             }
             CurScreen::Result => events::open_map(g),
         }
+    }
+}
+
+/// The constructor's buttons (`LivingWall()`, :29-35), from the master deck: forget (OPTIONS 0),
+/// change (1), and grow (2), disabled as 7 without an upgradable card
+/// (`masterDeck.hasUpgradableCards()`). [`LivingWall::construct`]'s and [`LivingWall::relabel`]'s.
+fn intro_page(g: &mut Game) {
+    let has_upgradable = card_group::master_has_upgradable_cards(g);
+    let d = &mut ev_mut(g).dialog;
+    d.add_option(0, &[], false);
+    d.add_option(1, &[], false);
+    if has_upgradable {
+        d.add_option(2, &[], false);
+    } else {
+        d.add_option(7, &[], true);
     }
 }

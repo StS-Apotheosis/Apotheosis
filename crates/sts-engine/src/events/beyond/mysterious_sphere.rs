@@ -10,7 +10,7 @@
 //! 3): the group through this class's `determinize` hook while the pages are up, the gold and the
 //! relic through their `RewardItem::hidden` marks.
 
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::enums::{RelicTier, RoomPhase};
 use crate::generated::ids::{EncounterId, EventId};
@@ -51,12 +51,24 @@ impl EventClass for MysteriousSphere {
     /// `MysteriousSphere()` (:22-30): the image and the body (display); open (OPTIONS 0), leave
     /// (1); `hasDialog`, `hasFocus`; the room's group `getEncounter("2 Orb Walkers")`.
     fn construct(g: &mut Game) {
+        intro_page(g);
         let e = ev_mut(g);
-        e.dialog.add_option(0, &[], false);
-        e.dialog.add_option(1, &[], false);
         e.has_dialog = true;
         e.has_focus = true;
         monster_helper::get_encounter(g, EncounterId::OrbWalkers2);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO, the
+    /// room dialog with the Orb Walkers built and hidden), through the constructor's own builder
+    /// ([`intro_page`]). The PRE_COMBAT and END pages are refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen != CurScreen::Intro {
+            return Err("a page after the first");
+        }
+        intro_page(g);
+        Ok(Relabelled::Exact)
     }
 
     /// The determinizer's re-roll (`crate::determinize`): while the event's pages are up (the
@@ -108,4 +120,12 @@ impl EventClass for MysteriousSphere {
             CurScreen::End => events::open_map(g),
         }
     }
+}
+
+/// The constructor's buttons (`MysteriousSphere()`, :25-26): open (OPTIONS 0), leave (1).
+/// [`MysteriousSphere::construct`]'s and [`MysteriousSphere::relabel`]'s.
+fn intro_page(g: &mut Game) {
+    let d = &mut ev_mut(g).dialog;
+    d.add_option(0, &[], false);
+    d.add_option(1, &[], false);
 }

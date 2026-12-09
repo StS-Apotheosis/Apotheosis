@@ -3,7 +3,7 @@
 //! STARTER_DEFEND card that can be upgraded).
 
 use crate::cards::{abstract_card, card_group};
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::enums::CardTags;
 use crate::generated::ids::EventId;
@@ -43,9 +43,19 @@ impl EventClass for BackToBasics {
 
     /// `BackToBasics()` (:29-33): Elegance (OPTIONS 0), Simplicity (1).
     fn construct(g: &mut Game) {
-        let e = ev_mut(g);
-        e.dialog.add_option(0, &[], false);
-        e.dialog.add_option(1, &[], false);
+        intro_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
+    /// through the constructor's own builder ([`intro_page`]). The COMPLETE page is refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen != CurScreen::Intro {
+            return Err("a page after the first");
+        }
+        intro_page(g);
+        Ok(Relabelled::Exact)
     }
 
     /// `onEnterRoom()` (:36-42): the ambiance sound, then `cardsUpgraded.clear()`.
@@ -108,4 +118,12 @@ fn upgrade_strike_and_defends(g: &mut Game) {
             BackToBasics::f_mut(g).cards_upgraded.push(id.java_id());
         }
     }
+}
+
+/// The constructor's buttons (`BackToBasics()`, :31-32): Elegance (OPTIONS 0), Simplicity (1).
+/// [`BackToBasics::construct`]'s and [`BackToBasics::relabel`]'s.
+fn intro_page(g: &mut Game) {
+    let d = &mut ev_mut(g).dialog;
+    d.add_option(0, &[], false);
+    d.add_option(1, &[], false);
 }

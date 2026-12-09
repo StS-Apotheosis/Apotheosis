@@ -3,7 +3,7 @@
 
 use crate::characters::abstract_player;
 use crate::dungeons::abstract_dungeon;
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::ids::{CardId, EventId};
 use crate::rooms::abstract_room;
@@ -37,15 +37,21 @@ impl EventClass for Addict {
     /// label (2 with 85; `isDisabled = gold < 85` in both); the theft (4, the Shame preview:
     /// display); leave (5).
     fn construct(g: &mut Game) {
-        let gold = g.player.c.gold;
-        let e = ev_mut(g);
-        if gold >= GOLD_COST {
-            e.dialog.add_option(0, &[GOLD_COST], gold < GOLD_COST);
-        } else {
-            e.dialog.add_option(2, &[GOLD_COST], gold < GOLD_COST);
+        first_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (the class's
+    /// `screenNum` 0), through the constructor's own builder ([`first_page`]: the gold, which no
+    /// input of the page can change; its branch is also the purchase's disabled flag, which the
+    /// reader checks). Every later page is refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen_num != 0 {
+            return Err("a page after the first");
         }
-        e.dialog.add_option(4, &[], false);
-        e.dialog.add_option(5, &[], false);
+        first_page(g);
+        Ok(Relabelled::Exact)
     }
 
     /// `buttonEffect(buttonPressed)` (:37-73) on the class's `screenNum`.
@@ -94,4 +100,20 @@ impl EventClass for Addict {
             _ => {}
         }
     }
+}
+
+/// The constructor's buttons (`Addict()`, :25-33), from the gold: with 85 gold the purchase
+/// (OPTIONS 0 with 85), else its disabled label (2 with 85; `isDisabled = gold < 85` in both);
+/// the theft (4, the Shame preview: display); leave (5). [`Addict::construct`]'s and
+/// [`Addict::relabel`]'s.
+fn first_page(g: &mut Game) {
+    let gold = g.player.c.gold;
+    let d = &mut ev_mut(g).dialog;
+    if gold >= GOLD_COST {
+        d.add_option(0, &[GOLD_COST], gold < GOLD_COST);
+    } else {
+        d.add_option(2, &[GOLD_COST], gold < GOLD_COST);
+    }
+    d.add_option(4, &[], false);
+    d.add_option(5, &[], false);
 }

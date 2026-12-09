@@ -2,7 +2,7 @@
 //! card through a purge grid polled in `update()`, or leave.
 
 use crate::cards::card_group;
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::ids::EventId;
 use crate::screens::grid_select_screen;
@@ -36,11 +36,21 @@ impl EventClass for PurificationShrine {
         })
     }
 
-    /// `PurificationShrine()` (:22-26): two buttons (OPTIONS 0, 1).
+    /// `PurificationShrine()` (:22-26): the first page ([`first_page`]).
     fn construct(g: &mut Game) {
-        let e = ev_mut(g);
-        e.dialog.add_option(0, &[], false);
-        e.dialog.add_option(1, &[], false);
+        first_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
+    /// through the constructor's own builder ([`first_page`]). The COMPLETE page is refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen != CurScreen::Intro {
+            return Err("a page after the first");
+        }
+        first_page(g);
+        Ok(Relabelled::Exact)
     }
 
     // `onEnterRoom()` (:29-31): music.
@@ -77,4 +87,12 @@ impl EventClass for PurificationShrine {
             CurScreen::Complete => events::open_map(g),
         }
     }
+}
+
+/// The constructor's buttons (:24-25): OPTIONS 0 and 1. [`PurificationShrine::construct`]'s and
+/// [`PurificationShrine::relabel`]'s.
+fn first_page(g: &mut Game) {
+    let e = ev_mut(g);
+    e.dialog.add_option(0, &[], false);
+    e.dialog.add_option(1, &[], false);
 }

@@ -5,7 +5,7 @@
 use crate::cards::abstract_card;
 use crate::creature::{self, Creature};
 use crate::dungeons::abstract_dungeon;
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::ids::EventId;
 use crate::helpers::card_library;
@@ -56,9 +56,20 @@ impl EventClass for TheLibrary {
             jround(max_hp * 0.33)
         };
         Self::f_mut(g).heal_amt = heal_amt;
-        let e = ev_mut(g);
-        e.dialog.add_option(0, &[], false);
-        e.dialog.add_option(1, &[heal_amt], false);
+        first_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (the class's
+    /// `screenNum` 0), through the constructor's own builder ([`first_page`]: the field
+    /// `healAmt`, the max HP's at the build). Every later page is refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen_num != 0 {
+            return Err("a page after the first");
+        }
+        first_page(g);
+        Ok(Relabelled::Exact)
     }
 
     /// `update()` (:43-51) after `super.update()`: once the grid closed with its pick, a
@@ -145,4 +156,13 @@ fn read_book(g: &mut Game) -> Option<Vec<crate::cards::CardRef>> {
 fn draw(g: &mut Game) -> Option<crate::generated::ids::CardId> {
     let rarity = abstract_dungeon::roll_rarity(g);
     events::get_card_or_stop(g, rarity, Stream::CardRng)
+}
+
+/// The constructor's buttons (`TheLibrary()`, :38-39), from the field `healAmt`: read (OPTIONS
+/// 0), sleep (1 with the heal). [`TheLibrary::construct`]'s and [`TheLibrary::relabel`]'s.
+fn first_page(g: &mut Game) {
+    let heal_amt = TheLibrary::f(g).heal_amt;
+    let d = &mut ev_mut(g).dialog;
+    d.add_option(0, &[], false);
+    d.add_option(1, &[heal_amt], false);
 }

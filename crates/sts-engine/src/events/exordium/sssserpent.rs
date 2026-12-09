@@ -4,7 +4,7 @@
 
 use crate::cards::CardRef;
 use crate::characters::abstract_player;
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::ids::{CardId, EventId};
 
@@ -41,18 +41,30 @@ impl EventClass for Sssserpent {
         })
     }
 
-    /// `Sssserpent()` (:38-49): the gold by ascension, `curse = new Doubt()`, two buttons
-    /// (OPTIONS 0 with the gold and a preview copy of the curse (`CardLibrary.getCopy`: its ids),
-    /// 2).
+    /// `Sssserpent()` (:38-49): the gold by ascension, `curse = new Doubt()`, a preview copy of
+    /// the curse (`CardLibrary.getCopy`: its ids) for the first button, the buttons
+    /// ([`intro_page`]).
     fn construct(g: &mut Game) {
         let gold = if g.ascension_level >= 15 { 150 } else { 175 };
         Self::f_mut(g).gold_reward = gold;
         let curse = events::new_card(g, CardId::Doubt);
         Self::f_mut(g).curse = Some(curse);
         let _preview = events::new_card(g, CardId::Doubt);
-        let e = ev_mut(g);
-        e.dialog.add_option(0, &[gold], false);
-        e.dialog.add_option(2, &[], false);
+        intro_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
+    /// through the constructor's own builder ([`intro_page`]: the field `goldReward`; the
+    /// preview card is display and is not made again). The AGREE, DISAGREE and COMPLETE pages
+    /// are refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen != CurScreen::Intro {
+            return Err("a page after the first");
+        }
+        intro_page(g);
+        Ok(Relabelled::Exact)
     }
 
     // `onEnterRoom()` (:32-36): a sound.
@@ -90,4 +102,14 @@ impl EventClass for Sssserpent {
             visit(c);
         }
     }
+}
+
+/// The constructor's buttons (`Sssserpent()`, :47-48), from the field `goldReward`: OPTIONS 0
+/// with the gold (agree; the Doubt preview), 2 (disagree). [`Sssserpent::construct`]'s and
+/// [`Sssserpent::relabel`]'s.
+fn intro_page(g: &mut Game) {
+    let gold = Sssserpent::f(g).gold_reward;
+    let d = &mut ev_mut(g).dialog;
+    d.add_option(0, &[gold], false);
+    d.add_option(2, &[], false);
 }

@@ -267,7 +267,7 @@ class Shadow:
                                is_cost_modified_for_turn))
         self._obs = self.env.observation()
 
-    def adopt(self, state_json: str, extras_json: str, unsent: int = 0) -> list[str]:
+    def adopt(self, state_json: str, extras_json: str, unsent: int = 0, hints: bool = True) -> list[str]:
         """The env and the replica become the game ``state_json`` describes (a canonical state, the real game's,
         with ``extras_json`` the values it leaves out), at its decision: the bridge's recovery after it lost
         track. What the env still knew and the state does not hold (the monsters' seen moves, the known
@@ -281,8 +281,10 @@ class Shadow:
         agent's own action whose input never reached the game: the bridge's recovery after it failed there); the
         replica's own dump
         (``replica.state_json()``) is the state adopted when the load is exact, which the caller compares.
-        Returns what could not be carried over or rebuilt (the env's bookkeeping, by name)."""
-        hints = self.env.hints_json(state_json)
+        ``hints`` false: none are carried (a resumed run's attach: its replica stands at the seed's Neow, no witness of
+        the save's history; at floor 0 it would pass for one standing in the state's room). Returns what could not be
+        carried over or rebuilt (the env's bookkeeping, by name)."""
+        hints = self.env.hints_json(state_json) if hints else "null"
         before, inputs_before = self.replica.copy(), list(self.env.inputs())
         applied = self.replica.step
         approximate = set(self.replica.adopt(state_json, extras_json, hints))

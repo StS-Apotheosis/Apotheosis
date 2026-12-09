@@ -7,7 +7,7 @@
 
 use crate::characters::abstract_player;
 use crate::dungeons::abstract_dungeon;
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::enums::RoomPhase;
 use crate::generated::ids::{EncounterId, EventId, RelicId};
@@ -63,7 +63,7 @@ impl EventClass for DeadAdventurer {
 
     /// `DeadAdventurer()` (:49-79): the rewards shuffled with `new Random(miscRng.randomLong())`,
     /// the chance by ascension, `enemy = miscRng.random(0, 2)`, the body (text), two buttons
-    /// (OPTIONS 0 with the chance, 1), `hasDialog`, `hasFocus`.
+    /// ([`intro_page`]), `hasDialog`, `hasFocus`.
     fn construct(g: &mut Game) {
         let mut rewards = vec!["GOLD", "NOTHING", "RELIC"];
         let seed = rng!(g, MiscRng.random_long(), site!("DeadAdventurer#<init>"));
@@ -78,11 +78,25 @@ impl EventClass for DeadAdventurer {
         f.rewards = rewards;
         f.encounter_chance = chance;
         f.enemy = enemy;
+        intro_page(g);
         let e = ev_mut(g);
-        e.dialog.add_option(0, &[chance], false);
-        e.dialog.add_option(1, &[], false);
         e.has_dialog = true;
         e.has_focus = true;
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO with
+    /// no search made), through the constructor's own builder ([`intro_page`]: the field
+    /// `encounterChance`). Every later page is refused: INTRO after a search (`randomReward()`,
+    /// :195-198, `numRewards` > 0), FAIL, SUCCESS and ESCAPE.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        let f = Self::f(g);
+        if f.screen != CurScreen::Intro || f.num_rewards != 0 {
+            return Err("a page after the first");
+        }
+        intro_page(g);
+        Ok(Relabelled::Exact)
     }
 
     /// The determinizer's re-roll (`crate::determinize`): the constructor's shuffle (:50-53) run
@@ -183,6 +197,16 @@ impl EventClass for DeadAdventurer {
             CurScreen::Escape => events::open_map(g),
         }
     }
+}
+
+/// The constructor's buttons (`DeadAdventurer()`, :75-76), from the field `encounterChance`:
+/// OPTIONS 0 with the chance (search), 1 (leave). [`DeadAdventurer::construct`]'s and
+/// [`DeadAdventurer::relabel`]'s.
+fn intro_page(g: &mut Game) {
+    let chance = DeadAdventurer::f(g).encounter_chance;
+    let d = &mut ev_mut(g).dialog;
+    d.add_option(0, &[chance], false);
+    d.add_option(1, &[], false);
 }
 
 /// `getMonster()` (:154-163).

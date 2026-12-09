@@ -417,7 +417,7 @@ def _same_dump(dump: str, loaded: str) -> list[dict]:
     return diff_paths(no_orphans(json.loads(dump)), no_orphans(json.loads(loaded)), limit=8)
 
 
-def take(shadow, canon: dict, fields_digest: str, seq: int | None = None, unsent: int = 0) -> Taken:
+def take(shadow, canon: dict, fields_digest: str, seq: int | None = None, unsent: int = 0, hints: bool = True) -> Taken:
     """Checks one reply of the wire (`reply_state`) and adopts its state (`shadow.Shadow.adopt`), returning what became
     of it (`Taken`). The load is tried first on a copy of the replica, so that a state the reader refuses
     (``ValueError``: ``unsupported ...`` or ``malformed ...``) or whose dump would not be the state loaded changes
@@ -426,7 +426,9 @@ def take(shadow, canon: dict, fields_digest: str, seq: int | None = None, unsent
     anywhere in the load (never the agent's end). Once it succeeded the shadow HAS changed: a replica's dump that then
     differs from the state loaded is ``mismatch``, never ``failed``. After the adoption the env's auto chain at the
     adopted decision, if any, is ``shadow.take_inputs()`` (as after a step: the caller sends it). ``unsent``:
-    `shadow.Shadow.adopt`'s (the agent's own last action, never taken by the game, is not counted)."""
+    `shadow.Shadow.adopt`'s (the agent's own last action, never taken by the game, is not counted); ``hints`` false:
+    the shadow's own hints are not given (`shadow.Shadow.adopt`'s: a resumed run's, whose replica stands at the seed's
+    Neow and knows nothing of the save's history)."""
     from .estimate import recoverable
 
     got = reply_state(canon, fields_digest, seq)
@@ -436,7 +438,7 @@ def take(shadow, canon: dict, fields_digest: str, seq: int | None = None, unsent
     text = dumps(extras)
     try:
         trial = shadow.replica.copy()
-        trial.adopt(state, text, shadow.env.hints_json(state))
+        trial.adopt(state, text, shadow.env.hints_json(state) if hints else "null")
         apart = _same_dump(trial.state_json(), state)
     except ValueError as e:
         why = str(e)
@@ -448,7 +450,7 @@ def take(shadow, canon: dict, fields_digest: str, seq: int | None = None, unsent
     if apart:
         return Taken("failed", f"the replica's dump would not be the state it loaded: {apart}", width=width)
     try:
-        approximate = shadow.adopt(state, text, unsent) if unsent else shadow.adopt(state, text)
+        approximate = shadow.adopt(state, text, unsent, hints=hints) if unsent or not hints else shadow.adopt(state, text)
     except BaseException as e:  # noqa: BLE001 - the env's refusal or its auto chain's failure (atomic), a panic
         if not recoverable(e):
             raise

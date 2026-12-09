@@ -5,7 +5,7 @@
 use crate::cards::damage_info::DamageInfo;
 use crate::characters::abstract_player;
 use crate::dungeons::abstract_dungeon;
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::ids::EventId;
 use crate::rooms::abstract_room;
@@ -41,16 +41,28 @@ impl EventClass for ScrapOoze {
         })
     }
 
-    /// `ScrapOoze()` (:30-38): the damage by ascension; two buttons (OPTIONS 0 with the damage
-    /// and the chance, 3).
+    /// `ScrapOoze()` (:30-38): the damage by ascension; two buttons ([`intro_page`]).
     fn construct(g: &mut Game) {
         if g.ascension_level >= 15 {
             Self::f_mut(g).dmg = 5;
         }
-        let (dmg, chance) = (Self::f(g).dmg, Self::f(g).relic_obtain_chance);
-        let e = ev_mut(g);
-        e.dialog.add_option(0, &[dmg, chance], false);
-        e.dialog.add_option(3, &[], false);
+        intro_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (the class's
+    /// `screenNum` 0 with no reach made), through the constructor's own builder ([`intro_page`]:
+    /// the fields `dmg` and `relicObtainChance`). Every later page is refused: the reach again
+    /// after a failed one (`screenNum` 0 with `totalDamageDealt` > 0, OPTIONS 4, :67-70) and
+    /// `screenNum` 1.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        let f = Self::f(g);
+        if f.screen_num != 0 || f.total_damage_dealt != 0 {
+            return Err("a page after the first");
+        }
+        intro_page(g);
+        Ok(Relabelled::Exact)
     }
 
     // `onEnterRoom()` (:41-45): a sound.
@@ -105,4 +117,18 @@ impl EventClass for ScrapOoze {
             _ => {}
         }
     }
+}
+
+/// The constructor's buttons (`ScrapOoze()`, :36-37), from the fields `dmg` and
+/// `relicObtainChance`: OPTIONS 0 with the damage and the chance (reach in), 3 (leave).
+/// [`ScrapOoze::construct`]'s and [`ScrapOoze::relabel`]'s.
+fn intro_page(g: &mut Game) {
+    let Fields {
+        relic_obtain_chance,
+        dmg,
+        ..
+    } = *ScrapOoze::f(g);
+    let d = &mut ev_mut(g).dialog;
+    d.add_option(0, &[dmg, relic_obtain_chance], false);
+    d.add_option(3, &[], false);
 }

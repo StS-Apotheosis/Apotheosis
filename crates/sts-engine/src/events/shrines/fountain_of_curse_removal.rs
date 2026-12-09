@@ -2,7 +2,7 @@
 //! Cleansing`) — remove every removable, unbottled curse from the master deck, or leave.
 
 use crate::cards::card_group;
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::enums::CardType;
 use crate::generated::ids::{CardId, EventId};
@@ -29,11 +29,22 @@ impl EventClass for FountainOfCurseRemoval {
         EventData::FountainOfCleansing(Fields { screen_num: 0 })
     }
 
-    /// `FountainOfCurseRemoval()` (:25-29): two buttons (OPTIONS 0, 1).
+    /// `FountainOfCurseRemoval()` (:25-29): the first page ([`first_page`]).
     fn construct(g: &mut Game) {
-        let e = ev_mut(g);
-        e.dialog.add_option(0, &[], false);
-        e.dialog.add_option(1, &[], false);
+        first_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (the class's
+    /// `screenNum` 0), through the constructor's own builder ([`first_page`]). Every later page
+    /// is refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen_num != 0 {
+            return Err("a page after the first");
+        }
+        first_page(g);
+        Ok(Relabelled::Exact)
     }
 
     // `onEnterRoom()` (:32-37): music and a sound.
@@ -85,4 +96,12 @@ impl EventClass for FountainOfCurseRemoval {
             _ => events::open_map(g),
         }
     }
+}
+
+/// The constructor's buttons (`FountainOfCurseRemoval()`, :27-28): OPTIONS 0 and 1.
+/// [`FountainOfCurseRemoval::construct`]'s and [`FountainOfCurseRemoval::relabel`]'s.
+fn first_page(g: &mut Game) {
+    let e = ev_mut(g);
+    e.dialog.add_option(0, &[], false);
+    e.dialog.add_option(1, &[], false);
 }

@@ -116,7 +116,7 @@ impl NeowReward {
             hp_bonus,
             cursed: false,
             drawback_def: false,
-            params: [0, if first_mini { 0 } else { hp_bonus }],
+            params: [0, reward_param(ty, hp_bonus)],
         }
     }
 
@@ -170,18 +170,49 @@ fn hp_bonus(g: &Game) -> i32 {
     (g.player.c.max_hp as f32 * 0.1) as i32
 }
 
+/// The number a drawback's label carries (`getRewardDrawbackOptions`, :64-75): `hp_bonus` for
+/// TEN_PERCENT_HP_LOSS, `currentHealth / 10 * 3` (Java int division; `hp` the HP at the roll)
+/// for PERCENT_DAMAGE, none (0) for the others.
+fn drawback_param(d: NeowRewardDrawback, hp_bonus: i32, hp: i32) -> i32 {
+    match d {
+        NeowRewardDrawback::TenPercentHpLoss => hp_bonus,
+        NeowRewardDrawback::PercentDamage => hp.wrapping_div(10).wrapping_mul(3),
+        NeowRewardDrawback::NoGold | NeowRewardDrawback::Curse | NeowRewardDrawback::None => 0,
+    }
+}
+
+/// The number a reward's label carries (`getRewardOptions`, :77-120; the mini blessing's
+/// TEN_PERCENT_HP_BONUS, :39-50): `hp_bonus`, 100, 250, `hp_bonus * 2`, none (0) for the others.
+fn reward_param(ty: NeowRewardType, hp_bonus: i32) -> i32 {
+    match ty {
+        NeowRewardType::TenPercentHpBonus => hp_bonus,
+        NeowRewardType::HundredGold => 100,
+        NeowRewardType::TwoFiftyGold => 250,
+        NeowRewardType::TwentyPercentHpBonus => hp_bonus.wrapping_mul(2),
+        _ => 0,
+    }
+}
+
+/// Not Java (the state reader, `NeowEvent`'s `relabel`): a rolled reward's label numbers
+/// ([`NeowReward::params`]) from its record and `hp`, the HP at its roll: the numbers the roll
+/// wrote ([`NeowReward::new`], [`NeowReward::new_mini`]).
+pub fn label_params(r: &NeowReward, hp: i32) -> [i32; 2] {
+    [
+        drawback_param(r.drawback, r.hp_bonus, hp),
+        reward_param(r.ty, r.hp_bonus),
+    ]
+}
+
 /// `getRewardDrawbackOptions()` (:64-75): the four drawbacks in order, with their label numbers
-/// (`hp_bonus`; `currentHealth / 10 * 3`, Java int division).
+/// ([`drawback_param`]).
 fn drawback_options(g: &Game, hp_bonus: i32) -> [(NeowRewardDrawback, i32); 4] {
     [
-        (NeowRewardDrawback::TenPercentHpLoss, hp_bonus),
-        (NeowRewardDrawback::NoGold, 0),
-        (NeowRewardDrawback::Curse, 0),
-        (
-            NeowRewardDrawback::PercentDamage,
-            g.player.c.hp.wrapping_div(10).wrapping_mul(3),
-        ),
+        NeowRewardDrawback::TenPercentHpLoss,
+        NeowRewardDrawback::NoGold,
+        NeowRewardDrawback::Curse,
+        NeowRewardDrawback::PercentDamage,
     ]
+    .map(|d| (d, drawback_param(d, hp_bonus, g.player.c.hp)))
 }
 
 /// `getRewardOptions(category)` (:77-120): the category's `(type, label number)` list. Category
@@ -191,21 +222,23 @@ fn drawback_options(g: &Game, hp_bonus: i32) -> [(NeowRewardDrawback, i32); 4] {
 /// under Masked content while the colorless cards were unported).
 fn reward_options(g: &mut Game, r: &mut NeowReward, category: i32) -> Vec<(NeowRewardType, i32)> {
     let mut v = Vec::with_capacity(7);
+    let hp_bonus = r.hp_bonus;
+    let mut push = |ty| v.push((ty, reward_param(ty, hp_bonus)));
     match category {
         0 => {
-            v.push((NeowRewardType::ThreeCards, 0));
-            v.push((NeowRewardType::OneRandomRareCard, 0));
-            v.push((NeowRewardType::RemoveCard, 0));
-            v.push((NeowRewardType::UpgradeCard, 0));
-            v.push((NeowRewardType::TransformCard, 0));
-            v.push((NeowRewardType::RandomColorless, 0));
+            push(NeowRewardType::ThreeCards);
+            push(NeowRewardType::OneRandomRareCard);
+            push(NeowRewardType::RemoveCard);
+            push(NeowRewardType::UpgradeCard);
+            push(NeowRewardType::TransformCard);
+            push(NeowRewardType::RandomColorless);
         }
         1 => {
-            v.push((NeowRewardType::ThreeSmallPotions, 0));
-            v.push((NeowRewardType::RandomCommonRelic, 0));
-            v.push((NeowRewardType::TenPercentHpBonus, r.hp_bonus));
-            v.push((NeowRewardType::ThreeEnemyKill, 0));
-            v.push((NeowRewardType::HundredGold, 100));
+            push(NeowRewardType::ThreeSmallPotions);
+            push(NeowRewardType::RandomCommonRelic);
+            push(NeowRewardType::TenPercentHpBonus);
+            push(NeowRewardType::ThreeEnemyKill);
+            push(NeowRewardType::HundredGold);
         }
         2 => {
             let drawbacks = drawback_options(g, r.hp_bonus);
@@ -218,24 +251,21 @@ fn reward_options(g: &mut Game, r: &mut NeowReward, category: i32) -> Vec<(NeowR
             r.drawback = d;
             r.drawback_def = true;
             r.params[0] = dp;
-            v.push((NeowRewardType::RandomColorless2, 0));
+            push(NeowRewardType::RandomColorless2);
             if r.drawback != NeowRewardDrawback::Curse {
-                v.push((NeowRewardType::RemoveTwo, 0));
+                push(NeowRewardType::RemoveTwo);
             }
-            v.push((NeowRewardType::OneRareRelic, 0));
-            v.push((NeowRewardType::ThreeRareCards, 0));
+            push(NeowRewardType::OneRareRelic);
+            push(NeowRewardType::ThreeRareCards);
             if r.drawback != NeowRewardDrawback::NoGold {
-                v.push((NeowRewardType::TwoFiftyGold, 250));
+                push(NeowRewardType::TwoFiftyGold);
             }
-            v.push((NeowRewardType::TransformTwoCards, 0));
+            push(NeowRewardType::TransformTwoCards);
             if r.drawback != NeowRewardDrawback::TenPercentHpLoss {
-                v.push((
-                    NeowRewardType::TwentyPercentHpBonus,
-                    r.hp_bonus.wrapping_mul(2),
-                ));
+                push(NeowRewardType::TwentyPercentHpBonus);
             }
         }
-        3 => v.push((NeowRewardType::BossRelic, 0)),
+        3 => push(NeowRewardType::BossRelic),
         _ => {}
     }
     v

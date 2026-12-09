@@ -118,16 +118,24 @@ the reply took: ``--recover-check-polls N`` gives it more than the five of the d
 **Resuming a run mid-way** (the user, 2026-12-09: a community request; `sts_bridge.saves`; the bridge mod's version
 23): every run keeps a copy of the game's own save each time the game writes it (a room's entry, after a fight, after
 Neow's choice) in its folder's ``saves/`` (``floor03_enter_monster.autosave``, ``floor03_after_fight_monster.autosave``, ...,
-and ``index.json``: each copy's floor, act, kind, room, HP and gold). ``--resume RUN_DIR --floor N [--after-fight]``
+and ``index.json``: each copy's floor, act, kind, room, HP and gold; a resumed run's folder starts with the saves
+before its join, copied from the run it resumed: `inherited_checkpoints`). ``--resume RUN_DIR --floor N [--after-fight]``
 plays on from such a copy, ``--resume-save FILE`` from any save file of the game (an Ironclad's standard run): launch
 puts the save where the game reads it (``saves/IRONCLAD.autosave``, after the folder's wipe), the bridge mod presses the
 main menu's Continue once (``-Dselfsts.continue=on``), and the agent joins the loaded run (the job's ``attach``: the
 shadow adopts the game's state through the recovery's wire, `agent._play`'s docs), then plays or advises as ever. The
 seed, the ascension and the final act are the save's (``--seed``, ``--ascension``, ``--act1``, ``--act3-only``,
-``--rng-fix``, ``--policy replay`` and the prediction are refused with it: `resume_refusal`); an older mod jar is
-refused before the game starts, and so is a save at Neow (floor 0) without ``--advise``. A save that opens in an event
-room, which the engine's reader does not take yet, ends an autoplay run at once with a note; under ``--advise`` the human plays it and the bot takes over at
-the next decision the reader takes.
+``--policy replay`` and the prediction are refused with it: `resume_refusal`); an older mod jar is refused before the
+game starts. A save at Neow (floor 0: the run's start, or after Neow's choice) is joined at Neow's dialog. ``--rng-fix``
+goes with a resume as with a new run (the game loads the mod, whose ``loadSeeds`` patch reseeds the loaded run's
+streams its way, and the shadow adopts them); a bot run recorded with it (its ``job.json``'s ``rng_fix``) resumes with
+it unless ``--no-rng-fix`` (`resolve_rng_fix`), and ``--resume-save`` leaves it to the flag. A save that opens in an
+event room whose dialog the engine's reader does not take yet (it takes the first page of the classes whose labels it
+rebuilds: `sts_engine::events::relabels`) ends an autoplay run at once with a note; under ``--advise`` the human plays
+it and the bot takes over at the next decision the reader takes. **``--resume`` with no RUN_DIR** (``./play --resume``; the user, 2026-12-09) lists the
+runs to resume and then the chosen run's saves in the terminal (`sts_bridge.picker`: the bot's runs, Run Resumer's and
+the player's run in progress in their own game folder); the save chosen is parsed as the command line's own
+``--resume RUN_DIR --floor N [--after-fight]`` or ``--resume-save FILE`` (`picked`), the other options kept.
 
 Outputs go to
 ``runs/bridge/<name>_<unix seconds>/``: ``job.json``, ``result.json``, ``saves/`` (the game's saves, above), the agent's ``agent.log`` (also
@@ -563,7 +571,7 @@ SEARCH_READY = "search full: ready"
 
 def agent_env(game: Path, root: Path, rng_fix: bool, environ: dict | None = None) -> dict:
     """The environment the game runs in, and so the agent it starts: `gamedir.game_env`, the RNG Fix mode's variable
-    (`rngfix.ask`: the flag is the launch's whole word on it) and this checkout's ``python/`` first on ``PYTHONPATH``
+    (`rngfix.ask`: the resolved flag, `resolve_rng_fix`, is the launch's whole word on it) and this checkout's ``python/`` first on ``PYTHONPATH``
     (the agent's code is the checkout's, whichever interpreter runs it). The full search's check runs in it too."""
     env = gamedir.game_env(game, environ)
     rngfix.ask(env, rng_fix)
@@ -705,8 +713,8 @@ def resume_refusal(args: argparse.Namespace) -> str | None:
     """Why the command line cannot resume a run (a text), or None: ``--floor`` and ``--after-fight`` belong to
     ``--resume``, which needs ``--floor``; a resumed run's seed, ascension, place in the run and final act are its save's
     (no ``--seed``, ``--seed-long``, ``--ascension``, ``--act1``, ``--act3-only``); it plays the shadow (no ``--mode log``)
-    from where the save stands (no ``--policy replay``, no simulator's prediction, which plays from Neow); and not
-    with the RNG Fix mod (its seeding of a continued save is not ported: out of scope for now)."""
+    from where the save stands (no ``--policy replay``, no simulator's prediction, which plays from Neow). (The RNG Fix
+    mod goes with a resume: `resolve_rng_fix`.)"""
     resuming = bool(args.resume or args.resume_save)
     if not args.resume and (args.floor is not None or args.after_fight):
         return "--floor and --after-fight go with --resume RUN_DIR"
@@ -723,9 +731,75 @@ def resume_refusal(args: argparse.Namespace) -> str | None:
         return "a resumed run is played by the shadow (--mode shadow) with the network or a random policy, not --policy replay"
     if args.predict or args.predict_auto:
         return "the simulator's prediction plays the seed from Neow: not for a resumed run"
-    if args.rng_fix:
-        return "--rng-fix with a resumed run is not supported yet (the RNG Fix mod's seeding of a continued save is not ported)"
     return None
+
+
+# ``--resume`` with no RUN_DIR (its ``const``): the picker chooses the run and the save (`picked`). No path holds a NUL.
+PICK = "\0pick"
+
+
+def picked(ap: argparse.ArgumentParser, args: argparse.Namespace) -> argparse.Namespace:
+    """``--resume`` with no RUN_DIR: the run and the save chosen in the terminal (`sts_bridge.picker.choose`), parsed
+    into ``args`` as the command line's own ``--resume RUN_DIR --floor N [--after-fight]`` or ``--resume-save FILE``
+    would be (so every rule of theirs holds: `resume_refusal`, `resolve_rng_fix`); Neow's row of a run with no save at
+    floor 0 is a new run of its seed (``--seed SEED --ascension A``, ``--act3-only`` and ``--rng-fix`` as the run
+    played), where ``--rng-fix`` or ``--no-rng-fix`` on the command line still wins, as over a resumed run's record.
+    Exits 0 when the player quits the lists, 2 when there is nothing to resume."""
+    if args.floor is not None or args.after_fight:
+        ap.error("--floor and --after-fight go with --resume RUN_DIR (--resume alone lists the runs to choose from)")
+    # What a resume refuses whatever is chosen, said before the lists show (`resume_refusal` of a stand-in choice).
+    why = resume_refusal(argparse.Namespace(**{**vars(args), "resume": "RUN_DIR", "floor": 0}))
+    if why:
+        ap.error(f"--resume: {why}")
+    from . import picker
+
+    try:
+        chosen = picker.choose()
+    except picker.NothingToResume as e:
+        print(f"[launch] cannot resume: {e}", flush=True)
+        raise SystemExit(2) from None
+    except KeyboardInterrupt:
+        print(flush=True)
+        raise SystemExit(130) from None
+    if chosen is None:
+        print("[launch] no save chosen: nothing launched", flush=True)
+        raise SystemExit(0)
+    print(f"[launch] chosen: {picker.command_line(picker.shown(chosen))}", flush=True)
+    given, args.resume = args.rng_fix, None
+    args = ap.parse_args(chosen, namespace=args)
+    if given is not None:
+        args.rng_fix = given
+    return args
+
+
+# What the launch says beside a resumed run's RNG Fix mod turned on by its record (`resolve_rng_fix`).
+RNG_FIX_OPT_OUT = "--no-rng-fix resumes it without the mod"
+
+
+def recorded_rng_fix(run: str | Path) -> bool:
+    """Whether the bridge run in the folder ``run`` played with the RNG Fix mod: its ``job.json``'s ``rng_fix``. False
+    for a folder without a job that reads (a folder of Run Resumer's saves)."""
+    try:
+        job = json.loads((Path(run) / "job.json").read_text())
+    except (OSError, ValueError):
+        return False
+    return isinstance(job, dict) and job.get("rng_fix") is True
+
+
+def resolve_rng_fix(args: argparse.Namespace) -> bool:
+    """``args.rng_fix`` made a bool: as given (``--rng-fix``, ``--no-rng-fix``); not given, on for ``--resume RUN_DIR``
+    when that run played with the RNG Fix mod (`recorded_rng_fix`: only a game that runs the mod goes on from the save
+    as the recorded run would have), else off (a new run; ``--resume-save FILE`` and a Run Resumer folder, which record
+    no mods). Returns whether it was taken from the recorded run (the launch says so).
+
+    Either way round works: the game's load reseeds every stream from the save's counters by the rules of the mods it
+    runs now (``AbstractDungeon.loadSeeds`` and the RNG Fix mod's postfix of it, then ``nextRoomTransition``'s per-floor
+    reseed), and the shadow adopts the loaded streams; a run resumed the other way than it was recorded plays on as
+    another run of the seed from the save on."""
+    if args.rng_fix is not None:
+        return False
+    args.rng_fix = bool(args.resume) and recorded_rng_fix(args.resume)
+    return args.rng_fix
 
 
 def resume_save(args: argparse.Namespace, cwd: Path | None = None) -> dict:
@@ -752,7 +826,33 @@ def resume_save(args: argparse.Namespace, cwd: Path | None = None) -> dict:
     if why:
         raise ValueError(f"{path}: {why}")
     facts = saves.facts(save, name)
-    return {"path": path, "raw": raw, "run": run, "facts": facts}
+    return {"path": path, "raw": raw, "run": run, "facts": facts, "entry": entry}
+
+
+def inherited_checkpoints(resume: dict | None, dest: Path) -> list[dict]:
+    """A resumed run's folder made whole (the user, 2026-12-09): from a bot run or a Run Resumer folder (``--resume
+    RUN_DIR --floor N [--after-fight]``), the checkpoints before the chosen save copied into the new run's ``saves/``
+    (``dest``), marked inherited and labelled from the source's records (`saves.inherit`, `picker.labeler`), so that a
+    run resumed from a resumed run holds every floor from the first run's start. ``--resume-save FILE`` of a save the
+    game reads (``saves/[N_]IRONCLAD.autosave``, the player's run in progress): Run Resumer's copies of that run's
+    earlier floors beside it, if any (`saves.copies_beside`). Only the chosen save's seed's. The entries seed
+    `saves.Checkpoints`; whatever fails is said (no home folder in it) and the run goes on with its own saves."""
+    if resume is None:
+        return []
+    from . import picker, saves
+
+    source, chosen = resume.get("run"), resume.get("entry")
+    if source is None:
+        source = saves.copies_beside(resume["path"])
+        chosen = {"floor": resume["facts"]["floor"], "kind": resume["facts"]["kind"]}
+    if source is None or chosen is None:
+        return []
+    try:
+        return saves.inherit(source, chosen, dest, label=picker.labeler(source), seed=resume["facts"]["seed"])
+    except Exception as e:  # noqa: BLE001 - the copies are a convenience: never the run's problem
+        print(f"[launch] the earlier floors' saves were not copied into this run's folder: {picker.tidy_text(str(e))}",
+              flush=True)
+        return []
 
 
 def recover_mode(args: argparse.Namespace) -> str | None:
@@ -829,7 +929,8 @@ def _actions(spec: str | None) -> list[int]:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """The command line, with the run's mode resolved: ``stop`` (``none``, the whole run, unless
-    ``--act1``), ``final_act`` (unless ``--act3-only``) and the timeout's default."""
+    ``--act1``), ``final_act`` (unless ``--act3-only``), the timeout's default and ``rng_fix`` (`resolve_rng_fix`;
+    ``rng_fix_recorded`` when the resumed run's own); ``--resume`` with no RUN_DIR asks the picker first (`picked`)."""
     ap = argparse.ArgumentParser(prog="python -m sts_bridge.launch", description=__doc__.split("\n\n")[0])
     ap.add_argument("--mode", default="shadow", choices=["log", "shadow"],
                     help="the agent's job (log: start the run and stop; shadow: play it against the shadow engine)")
@@ -848,8 +949,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     seed.add_argument("--seed-long", type=int, help="the seed as the game's long")
     ap.add_argument("--ascension", type=int, default=None, help="the run's ascension (default 0; a resumed run's is its save's)")
     resume = ap.add_mutually_exclusive_group()
-    resume.add_argument("--resume", default=None, metavar="RUN_DIR",
-                        help="play on from a floor of an earlier bridge run (its folder under runs/bridge/, whose saves/ "
+    resume.add_argument("--resume", default=None, nargs="?", const=PICK, metavar="RUN_DIR",
+                        help="with no RUN_DIR: choose the run and its save in a list in the terminal (the bot's runs, "
+                             "Run Resumer's and your run in progress in your game's folder). With RUN_DIR: "
+                             "play on from a floor of an earlier bridge run (its folder under runs/bridge/, whose saves/ "
                              "holds a copy of the game's save at each floor): --floor N picks the save at that floor's "
                              "room entry, with --after-fight the one after its fight (the reward screen). The seed, the "
                              "ascension and the final act are the save's. RUN_DIR may also be a run's folder of the Run "
@@ -910,9 +1013,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                     help="open Secret Portal's 800 s playtime gate in the game, as the simulator assumes (the bridge "
                          "mod's version 8; no hold on the Act-3 map); --no-open-portal keeps the game's gate and "
                          "the hold")
-    ap.add_argument("--rng-fix", action=argparse.BooleanOptionalAction, default=False,
+    ap.add_argument("--rng-fix", action=argparse.BooleanOptionalAction, default=None,
                     help="play with the RNG Fix mod (game.json's \"rngfix\": its rngFix.jar): the game loads it, and "
-                         "the shadow engine seeds its random streams as the mod does (sts_engine::rng::fix)")
+                         "the shadow engine seeds its random streams as the mod does (sts_engine::rng::fix). Off by "
+                         "default, but --resume RUN_DIR of a run that played with it resumes with it (its job.json); "
+                         "--no-rng-fix resumes that one without")
     ap.add_argument("--take-free-kills", action=argparse.BooleanOptionalAction, default=True,
                     help="with --policy net: play a free kill where the network's action would draw the training's "
                          "free-kill penalty (sts_bridge.take); --no-take-free-kills: the network's own play")
@@ -1007,11 +1112,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                     help="worker processes for the HUD's win estimates (default 4, at low priority; lower it if the "
                          "game stutters; 0: no estimates)")
     args = ap.parse_args(argv)
+    if args.resume == PICK:
+        args = picked(ap, args)
     resume_error = resume_refusal(args)
     if resume_error:
         ap.error(resume_error)
+    args.rng_fix_recorded = resolve_rng_fix(args)
     if not (args.resume or args.resume_save) and args.seed is None and args.seed_long is None:
-        ap.error("one of the arguments --seed --seed-long is required (or --resume RUN_DIR --floor N, or --resume-save FILE)")
+        ap.error("one of the arguments --seed --seed-long is required (or --resume to choose a run and a save, --resume "
+                 "RUN_DIR --floor N, or --resume-save FILE)")
     if args.ascension is None:
         args.ascension = 0  # (a resumed run's is its save's: `main`)
     args.stop = "act_end" if args.act1 else "none"
@@ -1031,11 +1140,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.rng_fix_recorded:
+        print(f"[launch] the RNG Fix mod on: the run resumed played with it (its job.json); {RNG_FIX_OPT_OUT}", flush=True)
     # The RNG Fix mod (sts_bridge.rngfix: play only): no game starts on an engine that cannot follow it. (This
     # interpreter's engine: the agent's own, another environment's under --search full, stops by itself and says so
     # in its result.)
     if args.rng_fix and not rngfix.compiled():
-        print(f"[launch] --rng-fix: {rngfix.NO_MODE}", flush=True)
+        what = "the RNG Fix mod (the resumed run's record)" if args.rng_fix_recorded else "--rng-fix"
+        print(f"[launch] {what}: {rngfix.NO_MODE}"
+              f"{f' ({RNG_FIX_OPT_OUT})' if args.rng_fix_recorded else ''}", flush=True)
         return 2
     from .advisor import MAX_DELAY
 
@@ -1051,12 +1164,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[launch] cannot resume: {e}", flush=True)
             return 2
         facts = resume["facts"]
-        if facts["room"] == "NeowRoom" and not args.advise:
-            # (Neow's dialog is no state the engine's reader takes yet, and a save at floor 0 always opens there. An event
-            # room's save is not refused: a `?` room's roll is redone on load and may come out a fight or a shop.)
-            print(f"[launch] cannot resume {resume['path'].name} under autoplay: it opens at Neow, whose dialog the bot "
-                  "cannot read yet; use --advise and play Neow, the bot takes over after (P hands it the run)", flush=True)
-            return 2
+        # (A save at floor 0 opens at Neow's dialog, which the engine's reader takes at both of its save points. An event
+        # room's save is not refused either: a `?` room's roll is redone on load and may come out a fight or a shop, or an
+        # event whose first page the reader takes; one it does not take ends an autoplay run at the attach, `agent`'s
+        # `UNREADABLE`.)
         args.ascension, args.final_act = facts["ascension"], facts["final_act"]
         seed_str = facts["seed"]
     else:
@@ -1150,7 +1261,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.open_portal:
         job["open_portal"] = True  # the JVM opens Secret Portal's gate (agent.run_shadow logs an older jar)
     if args.rng_fix:
-        job["rng_fix"] = True  # the game runs the RNG Fix mod and the shadow seeds as it does (agent.main)
+        # The game runs the RNG Fix mod and the shadow seeds as it does (agent.main); a resumed run's shadow adopts the
+        # streams the mod's load left, and seeds the later floors' as the mod does.
+        job["rng_fix"] = True
     if args.policy == "net" and args.take_free_kills:
         job["take_free_kills"] = True  # sts_bridge.take; left out under --no-take-free-kills, the network alone
     if search is not None:
@@ -1266,7 +1379,7 @@ def main(argv: list[str] | None = None) -> int:
 
         saves.place(resume["raw"], game)  # (after `prepare` emptied saves/: the name the game reads, slot 0)
 
-    # The flag is this launch's whole word on the RNG Fix mod: the bridge's variable goes into the game's environment
+    # The resolved flag (`resolve_rng_fix`: the flag, else a resumed run's record) is this launch's whole word on the RNG Fix mod: the bridge's variable goes into the game's environment
     # (and so the agent's and its workers') with the flag, and one left in the shell is removed without it. Only the
     # game's: this process makes no game, and the engine itself reads no environment (`agent_env`).
     env = agent_env(game, root, args.rng_fix)
@@ -1286,6 +1399,7 @@ def main(argv: list[str] | None = None) -> int:
           f"{f', the {character}' if character != 'ironclad' else ''}"
           f"{', full run' if args.stop == 'none' else ''}{', heart run (the final act on)' if final_act else ''}"
           f"{', the RNG Fix mod on' if args.rng_fix else ''}"
+          f"{' (as the resumed run played)' if args.rng_fix_recorded else ''}"
           f"{resumed_line(job['resume']) if resume is not None else ''}"
           f"{f', network {Path(model).name}' if args.policy == 'net' else ''}"
           f"{f', HUD on port {hud_port}' if hud_port else ''}"
@@ -1305,9 +1419,10 @@ def main(argv: list[str] | None = None) -> int:
           flush=True)
     # A copy of the game's save each time it writes one (room entries, after fights, after Neow) in the run's saves/,
     # with their index (`saves.Checkpoints`): what --resume RUN_DIR --floor N plays on from.
+    # A resumed run starts with the saves before its join (`inherited_checkpoints`), the index's head.
     from .saves import Checkpoints
 
-    checkpoints = Checkpoints(game / "saves", out / "saves").start()
+    checkpoints = Checkpoints(game / "saves", out / "saves", inherited=inherited_checkpoints(resume, out / "saves")).start()
     with open(out / "game.log", "wb") as log:
         proc = subprocess.Popen(cmd, cwd=game, env=env, stdout=log, stderr=subprocess.STDOUT, **popen_kwargs())
     result_path = out / "result.json"

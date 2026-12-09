@@ -4,7 +4,7 @@
 //! fight here and the room completes after it (track C's end-battle block).
 
 use crate::characters::abstract_player;
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::enums::RoomPhase;
 use crate::generated::ids::{CardId, EncounterId, EventId, RelicId};
@@ -37,17 +37,29 @@ impl EventClass for Mushrooms {
         EventData::Mushrooms(Fields { screen_num: 0 })
     }
 
-    /// `Mushrooms()` (:39-47): two buttons (OPTIONS 0; 1 with `(int)(maxHealth * 0.25F)` and the
-    /// Parasite preview), the room's phase EVENT, `hasDialog`, `hasFocus`.
+    /// `Mushrooms()` (:39-47): two buttons ([`intro_page`]), the room's phase EVENT, `hasDialog`,
+    /// `hasFocus`.
     fn construct(g: &mut Game) {
-        let temp = (g.player.c.max_hp as f32 * 0.25) as i32;
-        let e = ev_mut(g);
-        e.dialog.add_option(0, &[], false);
-        e.dialog.add_option(1, &[temp], false);
+        intro_page(g);
         g.room.phase = RoomPhase::Event;
         let e = ev_mut(g);
         e.has_dialog = true;
         e.has_focus = true;
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (the class's
+    /// `screenNum` 0), through the constructor's own builder ([`intro_page`]). Its heal is read
+    /// inline from the max HP (`temp`, :42, kept in no field), which a Fruit Juice drunk on the
+    /// page moves: rebuilt from the max HP now, a live value ([`Relabelled::LiveValue`]). The
+    /// pages after a button (`screenNum` 1 and 2) are refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen_num != 0 {
+            return Err("a page after the first");
+        }
+        intro_page(g);
+        Ok(Relabelled::LiveValue)
     }
 
     /// The determinizer's re-roll (`crate::determinize`): on the page after the first button
@@ -113,4 +125,14 @@ impl EventClass for Mushrooms {
             _ => {}
         }
     }
+}
+
+/// The constructor's buttons (`Mushrooms()`, :41-43), from the max HP: OPTIONS 0 (fight), 1 with
+/// the heal `(int)(maxHealth * 0.25F)` (javap i2f, fmul, f2i) and the Parasite preview (eat).
+/// [`Mushrooms::construct`]'s and [`Mushrooms::relabel`]'s.
+fn intro_page(g: &mut Game) {
+    let temp = (g.player.c.max_hp as f32 * 0.25) as i32;
+    let d = &mut ev_mut(g).dialog;
+    d.add_option(0, &[], false);
+    d.add_option(1, &[temp], false);
 }

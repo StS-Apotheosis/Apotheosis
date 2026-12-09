@@ -12,7 +12,7 @@
 
 use crate::cards::{Card, CardRef, abstract_card};
 use crate::dungeons::abstract_dungeon;
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::enums::{CardColor, CardRarity};
 use crate::generated::ids::{CardId, EventId};
@@ -103,12 +103,23 @@ impl EventClass for GremlinMatchGame {
         };
         let seed = rng!(g, MiscRng.random_long(), site!("GremlinMatchGame#<init>"));
         java_shuffle(&mut cards, &mut JavaUtilRandom::new(seed));
-        let n = cards.len();
-        let f = Self::f_mut(g);
-        f.cards = cards;
-        f.flipped = vec![false; n];
-        f.revealed = vec![false; n];
-        ev_mut(g).dialog.add_option(0, &[], false);
+        Self::f_mut(g).cards = cards;
+        intro_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
+    /// through the constructor's own builder ([`intro_page`]): the board's port-only flags (every
+    /// card face up, none seen yet: nothing flips one before PLAY) beside the loaded `cards`, and
+    /// the button. `second` and `wait_pending` load at their INTRO values (none, false). The
+    /// RULE_EXPLANATION, PLAY, CLEAN_UP and COMPLETE pages are refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen != CurScreen::Intro {
+            return Err("a page after the first");
+        }
+        intro_page(g);
+        Ok(Relabelled::Exact)
     }
 
     /// `update()` (:92-120) after `super.update()`: `cards.update()` (display), the PLAY logic
@@ -200,6 +211,18 @@ impl EventClass for GremlinMatchGame {
             visit(c);
         }
     }
+}
+
+/// The constructor's page (:44-50) once the board is dealt: each board card's `isFlipped` false
+/// (a new card's) and none revealed ([`Fields::flipped`], [`Fields::revealed`], one per card of
+/// `cards`), one button (OPTIONS 0, :48). [`GremlinMatchGame::construct`]'s and
+/// [`GremlinMatchGame::relabel`]'s.
+fn intro_page(g: &mut Game) {
+    let f = GremlinMatchGame::f_mut(g);
+    let n = f.cards.len();
+    f.flipped = vec![false; n];
+    f.revealed = vec![false; n];
+    ev_mut(g).dialog.add_option(0, &[], false);
 }
 
 /// `initializeCards()` (:52-89): the six base cards (`getCard(rarity).makeCopy()` on `cardRng`,

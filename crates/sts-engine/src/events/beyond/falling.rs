@@ -11,7 +11,7 @@
 
 use crate::canonical::fields::DeckCard;
 use crate::cards::{Card, CardRef, card_group};
-use crate::events::{self, EventClass, EventData, EventType, Named, OptionRow, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Named, OptionRow, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::enums::CardType;
 use crate::generated::ids::EventId;
@@ -66,7 +66,21 @@ impl EventClass for Falling {
     /// `Falling()` (:29-33): `setCards()`, one button (OPTIONS 0).
     fn construct(g: &mut Game) {
         set_cards(g);
-        ev_mut(g).dialog.add_option(0, &[], false);
+        intro_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO, the
+    /// picked cards hidden and named nowhere), through the constructor's own builder
+    /// ([`intro_page`]). The CHOICE page (whose rows name the cards) and the RESULT page are
+    /// refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen != CurScreen::Intro {
+            return Err("a page after the first");
+        }
+        intro_page(g);
+        Ok(Relabelled::Exact)
     }
 
     // `onEnterRoom()` (:36-40): a sound.
@@ -263,4 +277,10 @@ fn remove(g: &mut Game, card: DeckCard) -> DeckCard {
         Some(held) => DeckCard::Held(held),
         None => card,
     }
+}
+
+/// The constructor's button (`Falling()`, :32): one (OPTIONS 0). [`Falling::construct`]'s and
+/// [`Falling::relabel`]'s.
+fn intro_page(g: &mut Game) {
+    ev_mut(g).dialog.add_option(0, &[], false);
 }

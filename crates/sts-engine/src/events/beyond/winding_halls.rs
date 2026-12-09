@@ -5,7 +5,7 @@
 use crate::cards::damage_info::DamageInfo;
 use crate::characters::abstract_player;
 use crate::creature::{self, Creature};
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::ids::{CardId, EventId};
 use crate::num::jround;
@@ -56,7 +56,20 @@ impl EventClass for WindingHalls {
         f.hp_amt = hp_amt;
         f.heal_amt = heal_amt;
         f.max_hp_amt = max_hp_amt;
-        ev_mut(g).dialog.add_option(0, &[], false);
+        first_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (the class's
+    /// `screenNum` 0), through the constructor's own builder ([`first_page`]). Every later page
+    /// (the choice, whose numbers are the fields) is refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen_num != 0 {
+            return Err("a page after the first");
+        }
+        first_page(g);
+        Ok(Relabelled::Exact)
     }
 
     // `onEnterRoom()` (:54-58): a sound.
@@ -116,4 +129,10 @@ fn proceed(g: &mut Game) {
     let e = ev_mut(g);
     e.dialog.update_option(0, 4, &[], false);
     e.dialog.clear_remaining_options();
+}
+
+/// The constructor's button (`WindingHalls()`, :50): one (OPTIONS 0). [`WindingHalls::
+/// construct`]'s and [`WindingHalls::relabel`]'s.
+fn first_page(g: &mut Game) {
+    ev_mut(g).dialog.add_option(0, &[], false);
 }

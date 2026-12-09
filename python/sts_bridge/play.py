@@ -5,7 +5,8 @@ with the three keys, on a random seed.
 
 Every option goes to `sts_bridge.launch` (``--help`` lists them; a later one wins over this module's ``--policy net
 --ascension 20``); ``--seed`` or ``--seed-long`` replaces the random seed; ``--resume RUN_DIR --floor N`` or
-``--resume-save FILE`` plays on from a save (no seed and no ascension added: they are the save's). On Windows the run's table and logs need UTF-8
+``--resume-save FILE`` plays on from a save, ``--resume`` alone from one chosen in a list (`sts_bridge.picker`) (no seed
+and no ascension added: they are the save's). On Windows the run's table and logs need UTF-8
 mode (a console's code page is not UTF-8): ``play.cmd`` starts the interpreter with ``-X utf8``; started without it,
 this module starts the interpreter again in that mode, and leaves Ctrl+C to that process (it closes the game).
 """

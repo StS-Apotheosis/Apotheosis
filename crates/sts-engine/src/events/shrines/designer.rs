@@ -16,7 +16,7 @@ use crate::cards::damage_info::DamageInfo;
 use crate::cards::{abstract_card, card_group};
 use crate::characters::abstract_player;
 use crate::dungeons::abstract_dungeon;
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::enums::DamageType;
 use crate::generated::ids::EventId;
@@ -81,7 +81,7 @@ impl EventClass for Designer {
     /// `Designer()` (:38-55): one button (OPTIONS 0); `option = NONE`; the two forms on
     /// `miscRng`; the prices and the punch's HP (40/60/90 and 3; 50/75/110 and 5 at A15+).
     fn construct(g: &mut Game) {
-        ev_mut(g).dialog.add_option(0, &[], false);
+        intro_page(g);
         Self::f_mut(g).option = Some(OptionChosen::None);
         roll_forms(g);
         let (adjust, clean_up, full, hp) = if g.ascension_level >= 15 {
@@ -94,6 +94,19 @@ impl EventClass for Designer {
         f.clean_up_cost = clean_up;
         f.full_service_cost = full;
         f.hp_loss = hp;
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
+    /// through the constructor's own builder ([`intro_page`]; the forms it hides and the prices
+    /// are the fields'). The MAIN and DONE pages are refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).cur_screen != CurrentScreen::Intro {
+            return Err("a page after the first");
+        }
+        intro_page(g);
+        Ok(Relabelled::Exact)
     }
 
     /// The two forms drawn again on the determinized `miscRng` while the INTRO page hides them
@@ -256,6 +269,12 @@ impl EventClass for Designer {
             CurrentScreen::Done => events::open_map(g),
         }
     }
+}
+
+/// The constructor's button (`Designer()`, :40): OPTIONS 0. [`Designer::construct`]'s and
+/// [`Designer::relabel`]'s.
+fn intro_page(g: &mut Game) {
+    ev_mut(g).dialog.add_option(0, &[], false);
 }
 
 /// The constructor's two forms (:42-43): `adjustmentUpgradesOne`, then `cleanUpRemovesCards`,

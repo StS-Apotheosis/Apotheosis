@@ -6,7 +6,7 @@ use crate::cards::card_group;
 use crate::cards::damage_info::DamageInfo;
 use crate::characters::abstract_player;
 use crate::creature::Creature;
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::enums::CardType;
 use crate::generated::ids::EventId;
@@ -60,20 +60,24 @@ impl EventClass for GoldenWing {
         })
     }
 
-    /// `GoldenWing()` (:38-49): `canAttack`, the pray button (OPTIONS 0 with the damage), the
-    /// destroy button (2 with 50 and 80) or its disabled form (5 with 10), leave (7).
+    /// `GoldenWing()` (:38-49): `canAttack`, then the buttons ([`intro_page`]).
     fn construct(g: &mut Game) {
         let can_attack = has_card_with_x_damage(g);
         Self::f_mut(g).can_attack = can_attack;
-        let damage = Self::f(g).damage;
-        let e = ev_mut(g);
-        e.dialog.add_option(0, &[damage], false);
-        if can_attack {
-            e.dialog.add_option(2, &[50, 80], false);
-        } else {
-            e.dialog.add_option(5, &[10], !can_attack);
+        intro_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
+    /// through the constructor's own builder ([`intro_page`]: the fields `damage` and
+    /// `canAttack`). The PURGE and MAP pages are refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen != CurScreen::Intro {
+            return Err("a page after the first");
         }
-        e.dialog.add_option(7, &[], false);
+        intro_page(g);
+        Ok(Relabelled::Exact)
     }
 
     /// `update()` (:52-58) after `super.update()`: `purgeLogic()` (:113-122); the
@@ -139,4 +143,22 @@ impl EventClass for GoldenWing {
             CurScreen::Map => events::open_map(g),
         }
     }
+}
+
+/// The constructor's buttons (`GoldenWing()`, :41-48), from the fields `damage` and `canAttack`:
+/// pray (OPTIONS 0 with the damage), destroy (2 with 50 and 80) or its disabled form (5 with 10)
+/// without an attack of 10 damage, leave (7). [`GoldenWing::construct`]'s and
+/// [`GoldenWing::relabel`]'s.
+fn intro_page(g: &mut Game) {
+    let Fields {
+        damage, can_attack, ..
+    } = *GoldenWing::f(g);
+    let d = &mut ev_mut(g).dialog;
+    d.add_option(0, &[damage], false);
+    if can_attack {
+        d.add_option(2, &[50, 80], false);
+    } else {
+        d.add_option(5, &[10], !can_attack);
+    }
+    d.add_option(7, &[], false);
 }

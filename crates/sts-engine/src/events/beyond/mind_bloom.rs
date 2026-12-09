@@ -9,7 +9,7 @@
 
 use crate::cards::abstract_card;
 use crate::characters::abstract_player;
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::enums::RelicTier;
 use crate::generated::ids::{CardId, EncounterId, EventId, RelicId};
@@ -51,15 +51,20 @@ impl EventClass for MindBloom {
     /// `MindBloom()` (:36-45): fight (OPTIONS 0), upgrade (3), and with `floorNum % 50 <= 40` the
     /// gold (1, with the Normality preview), else the heal (2, with the Doubt preview).
     fn construct(g: &mut Game) {
-        let early = g.floor_num % 50 <= 40;
-        let e = ev_mut(g);
-        e.dialog.add_option(0, &[], false);
-        e.dialog.add_option(3, &[], false);
-        if early {
-            e.dialog.add_option(1, &[], false);
-        } else {
-            e.dialog.add_option(2, &[], false);
+        intro_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
+    /// through the constructor's own builder ([`intro_page`]: the floor, which no input of the
+    /// page can change). The FIGHT and LEAVE pages are refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen != CurScreen::Intro {
+            return Err("a page after the first");
         }
+        intro_page(g);
+        Ok(Relabelled::Exact)
     }
 
     /// `buttonEffect(buttonPressed)` (:48-134). The body texts, the music, the effects' positions
@@ -126,5 +131,20 @@ impl EventClass for MindBloom {
             }
             CurScreen::Leave | CurScreen::Fight => events::open_map(g),
         }
+    }
+}
+
+/// The constructor's buttons (`MindBloom()`, :38-44), from the floor: fight (OPTIONS 0),
+/// upgrade (3), and with `floorNum % 50 <= 40` the gold (1), else the heal (2).
+/// [`MindBloom::construct`]'s and [`MindBloom::relabel`]'s.
+fn intro_page(g: &mut Game) {
+    let early = g.floor_num % 50 <= 40;
+    let d = &mut ev_mut(g).dialog;
+    d.add_option(0, &[], false);
+    d.add_option(3, &[], false);
+    if early {
+        d.add_option(1, &[], false);
+    } else {
+        d.add_option(2, &[], false);
     }
 }

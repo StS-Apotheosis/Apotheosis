@@ -5,7 +5,7 @@
 use crate::cards::damage_info::DamageInfo;
 use crate::characters::abstract_player;
 use crate::creature::{self, Creature};
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::ids::{CardId, EventId, RelicId};
 use crate::num::jround;
@@ -43,12 +43,6 @@ impl EventClass for ForgottenAltar {
     /// A15+, `* 0.25F` below (javap: i2f, fmul, MathUtils.round); shed blood (2 with 5 and
     /// `hpLoss`); smash (6 with the Decay preview). The previews are display.
     fn construct(g: &mut Game) {
-        let has_idol = abstract_player::has_relic(g, RelicId::GoldenIdol);
-        if has_idol {
-            ev_mut(g).dialog.add_option(0, &[], !has_idol);
-        } else {
-            ev_mut(g).dialog.add_option(1, &[], !has_idol);
-        }
         let max_hp = g.player.c.max_hp as f32;
         let hp_loss = if g.ascension_level >= 15 {
             jround(max_hp * 0.35)
@@ -56,9 +50,21 @@ impl EventClass for ForgottenAltar {
             jround(max_hp * 0.25)
         };
         Self::f_mut(g).hp_loss = hp_loss;
-        let e = ev_mut(g);
-        e.dialog.add_option(2, &[MAX_HP_GAIN, hp_loss], false);
-        e.dialog.add_option(6, &[], false);
+        first_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (the base
+    /// `screenNum` 0), through the constructor's own builder ([`first_page`]: the relics, which no
+    /// input of the page can change, and the field `hpLoss`, the max HP's at the build). The
+    /// proceed page (99) is refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if events::ev(g).screen_num != 0 {
+            return Err("a page after the first");
+        }
+        first_page(g);
+        Ok(Relabelled::Exact)
     }
 
     // `onEnterRoom()` (:55-59): a sound.
@@ -119,4 +125,22 @@ fn gain_chalice(g: &mut Game) {
         let bloody_idol = Relic::make_copy(RelicId::BloodyIdol);
         relics::instant_obtain_at(g, bloody_idol, relic_at_index, false);
     }
+}
+
+/// The constructor's buttons (`ForgottenAltar()`, :38-51), from the relics and the field
+/// `hpLoss` (computed between the first button and the second, from nothing a button reads):
+/// the offer (OPTIONS 0) with the Golden Idol, else its disabled label (1; `isDisabled =
+/// !hasRelic` in both); shed blood (2 with 5 and `hpLoss`); smash (6). [`ForgottenAltar::
+/// construct`]'s and [`ForgottenAltar::relabel`]'s.
+fn first_page(g: &mut Game) {
+    let has_idol = abstract_player::has_relic(g, RelicId::GoldenIdol);
+    let hp_loss = ForgottenAltar::f(g).hp_loss;
+    let d = &mut ev_mut(g).dialog;
+    if has_idol {
+        d.add_option(0, &[], !has_idol);
+    } else {
+        d.add_option(1, &[], !has_idol);
+    }
+    d.add_option(2, &[MAX_HP_GAIN, hp_loss], false);
+    d.add_option(6, &[], false);
 }

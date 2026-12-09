@@ -1,7 +1,7 @@
 //! Java: com/megacrit/cardcrawl/events/shrines/Lab.java — three potions (two at A15+) on
 //! `potionRng` through the COMBAT_REWARD screen (no card reward: `noCardsInRewards`).
 
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::enums::RoomPhase;
 use crate::generated::ids::EventId;
@@ -38,11 +38,22 @@ impl EventClass for Lab {
         })
     }
 
-    /// `Lab()` (:22-26): `noCardsInRewards = true`, one button (OPTIONS 0).
+    /// `Lab()` (:22-26): `noCardsInRewards = true`, then the first page ([`first_page`]).
     fn construct(g: &mut Game) {
-        let e = ev_mut(g);
-        e.no_cards_in_rewards = true;
-        e.dialog.add_option(0, &[], false);
+        ev_mut(g).no_cards_in_rewards = true;
+        first_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
+    /// through the constructor's own builder ([`first_page`]). The COMPLETE page is refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen != CurScreen::Intro {
+            return Err("a page after the first");
+        }
+        first_page(g);
+        Ok(Relabelled::Exact)
     }
 
     // `onEnterRoom()` (:29-33): a sound.
@@ -69,4 +80,9 @@ impl EventClass for Lab {
             CurScreen::Complete => events::open_map(g),
         }
     }
+}
+
+/// The constructor's button (:25): OPTIONS 0. [`Lab::construct`]'s and [`Lab::relabel`]'s.
+fn first_page(g: &mut Game) {
+    ev_mut(g).dialog.add_option(0, &[], false);
 }

@@ -2,7 +2,7 @@
 //! gold (50 at A15+), desecrate for 275 gold and Regret, or leave.
 
 use crate::characters::abstract_player;
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::ids::{CardId, EventId};
 
@@ -40,12 +40,20 @@ impl EventClass for GoldShrine {
     /// `GoldShrine()` (:31-42): the gold by ascension; pray (OPTIONS 0 with the gold), desecrate
     /// (2, the Regret preview), leave (3).
     fn construct(g: &mut Game) {
-        let gold = if g.ascension_level >= 15 { 50 } else { 100 };
-        Self::f_mut(g).gold_amt = gold;
-        let e = ev_mut(g);
-        e.dialog.add_option(0, &[gold], false);
-        e.dialog.add_option(2, &[], false);
-        e.dialog.add_option(3, &[], false);
+        Self::f_mut(g).gold_amt = if g.ascension_level >= 15 { 50 } else { 100 };
+        intro_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
+    /// through the constructor's own builder ([`intro_page`]). The COMPLETE page is refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen != CurScreen::Intro {
+            return Err("a page after the first");
+        }
+        intro_page(g);
+        Ok(Relabelled::Exact)
     }
 
     // `onEnterRoom()` (:45-47): music. `update()` (:50-55): a second (room dialog) buttonEffect
@@ -83,4 +91,15 @@ impl EventClass for GoldShrine {
             CurScreen::Complete => events::open_map(g),
         }
     }
+}
+
+/// The constructor's buttons (`GoldShrine()`, :36-41), from the field `goldAmt`: pray (OPTIONS 0
+/// with the gold), desecrate (2, the Regret preview), leave (3). [`GoldShrine::construct`]'s and
+/// [`GoldShrine::relabel`]'s.
+fn intro_page(g: &mut Game) {
+    let gold = GoldShrine::f(g).gold_amt;
+    let d = &mut ev_mut(g).dialog;
+    d.add_option(0, &[gold], false);
+    d.add_option(2, &[], false);
+    d.add_option(3, &[], false);
 }

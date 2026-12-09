@@ -5,7 +5,7 @@
 use crate::cards::damage_info::DamageInfo;
 use crate::characters::abstract_player;
 use crate::creature::Creature;
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::ids::EventId;
 use crate::{rng, site};
@@ -46,7 +46,7 @@ impl EventClass for GoopPuddle {
     }
 
     /// `GoopPuddle()` (:28-42): the loss on `miscRng` by ascension, capped at the player's gold;
-    /// two buttons (OPTIONS 0 with the gold and damage, 3 with the loss).
+    /// two buttons ([`intro_page`]).
     fn construct(g: &mut Game) {
         let mut gold_loss = if g.ascension_level >= 15 {
             rng!(g, MiscRng.random_range(35, 75), site!("GoopPuddle#<init>"))
@@ -57,10 +57,20 @@ impl EventClass for GoopPuddle {
             gold_loss = g.player.c.gold;
         }
         Self::f_mut(g).gold_loss = gold_loss;
-        let (gold, damage) = (Self::f(g).gold, Self::f(g).damage);
-        let e = ev_mut(g);
-        e.dialog.add_option(0, &[gold, damage], false);
-        e.dialog.add_option(3, &[gold_loss], false);
+        intro_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
+    /// through the constructor's own builder ([`intro_page`]: the fields `gold`, `damage` and
+    /// `goldLoss`, the loss as rolled and capped at the build). The RESULT page is refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen != CurScreen::Intro {
+            return Err("a page after the first");
+        }
+        intro_page(g);
+        Ok(Relabelled::Exact)
     }
 
     // `onEnterRoom()` (:45-49): a sound.
@@ -93,4 +103,19 @@ impl EventClass for GoopPuddle {
             CurScreen::Result => events::open_map(g),
         }
     }
+}
+
+/// The constructor's buttons (`GoopPuddle()`, :40-41), from the fields `gold`, `damage` and
+/// `goldLoss`: OPTIONS 0 with the gold and the damage, 3 with the loss.
+/// [`GoopPuddle::construct`]'s and [`GoopPuddle::relabel`]'s.
+fn intro_page(g: &mut Game) {
+    let Fields {
+        damage,
+        gold,
+        gold_loss,
+        ..
+    } = *GoopPuddle::f(g);
+    let d = &mut ev_mut(g).dialog;
+    d.add_option(0, &[gold, damage], false);
+    d.add_option(3, &[gold_loss], false);
 }

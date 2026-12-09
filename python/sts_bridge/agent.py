@@ -106,10 +106,10 @@ ATTACH_MENU_POLLS = 1200
 # reply that has not come by then never will (a screen the mod writes no state at), and the run ends saying so.
 ATTACH_POLLS = 300
 # The result's ``why`` (class ``attach``) when a resumed save opens where the engine's reader cannot take the game's state
-# (an event's dialog, Neow's) and nobody is there to play it.
+# (an event's dialog of a class or page it does not rebuild yet) and nobody is there to play it.
 # The job's ``resume`` keys the result repeats (``resumed``): no path (launch prints the result).
 RESUMED_KEYS = ("name", "floor", "kind", "room", "sha256")
-UNREADABLE = ("the resumed save opens at a screen the bot cannot read yet ({where}: an event's dialog or Neow's): use "
+UNREADABLE = ("the resumed save opens at a screen the bot cannot read yet ({where}: an event's dialog): use "
               "--advise and play it; the bot takes over at the next decision it can read")
 
 
@@ -1339,7 +1339,8 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
         and `advisor.extra_diffs`)."""
         return differs_safely(sh.replica, m) or extra_diffs(json.loads(sh.replica.state_json()), m)
 
-    def adopt_reply(canon: dict, carrier: dict, newest: dict | None = None, held: bool = False) -> tuple[str, list[str]]:
+    def adopt_reply(canon: dict, carrier: dict, newest: dict | None = None, held: bool = False,
+                    hints: bool = True) -> tuple[str, list[str]]:
         """`recover.take` of the pending request's reply ``canon`` (``carrier``: the game's message that brought it), its
         outcome recorded (``recover.ndjson``) and returned: ``adopted`` (the replica then explains ``carrier``),
         ``repeat`` (adopted, but the very state the last adoption took: the game has not moved since, a failure in a
@@ -1370,7 +1371,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
             link.log(f"recover: request {p['seq']} at decision {p['decision']}: {why}")
             return "failed", []
         unsent = 1 if unsent_own else 0
-        got = recover.take(sh, canon, fields_digest, p["seq"], unsent=unsent)
+        got = recover.take(sh, canon, fields_digest, p["seq"], unsent=unsent, hints=hints)
         times = recover.timings(canon)
         if got.outcome in ("unsupported", "failed"):
             rq.outcome(got.outcome, carrier, uncounted=new_kind, why=got.why, stay=stay,
@@ -1847,7 +1848,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
         the recovery sends one (`recover.Requests`), polled by ``state`` (`poll`), the first reply the reader takes
         adopted. Returns ``(why, moved)`` once adopted (``why``: the agent is still lost there, the game having moved on
         after it wrote its state, as after a recovery), or the run's result when it cannot join: a state the reader
-        refuses (an event's dialog or Neow's, `UNREADABLE`) while nobody holds the run (autoplay since the load: no one
+        refuses (an event's dialog the reader does not rebuild yet, `UNREADABLE`) while nobody holds the run (autoplay since the load: no one
         will play it), no reply under autoplay within `ATTACH_POLLS` polls, `recover.MAX_FAILURES` failures in a row,
         an adoption that does not explain the game, or the game leaving the run. While a human holds the run (the
         advisor's key, ``--advise``) a refused state is waited out: they play it, the request goes again once the game
@@ -1876,7 +1877,8 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
             if got is not None:
                 canon, carrier = got
                 held = adv is not None and not autoplay(msg)
-                outcome, moved = adopt_reply(canon, carrier, msg, held=held)
+                # (No hints: the shadow's replica stands at the seed's Neow, no witness of the save's history.)
+                outcome, moved = adopt_reply(canon, carrier, msg, held=held, hints=False)
                 if outcome in ("adopted", "repeat"):
                     return ("the game moved on after it wrote its state" if moved else None), moved
                 if outcome == "mismatch":

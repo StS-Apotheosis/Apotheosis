@@ -5,7 +5,7 @@ use crate::cards::abstract_card;
 use crate::cards::damage_info::DamageInfo;
 use crate::characters::abstract_player;
 use crate::creature::Creature;
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::ids::EventId;
 use crate::num::jround;
@@ -44,8 +44,7 @@ impl EventClass for ShiningLight {
     }
 
     /// `ShiningLight()` (:35-50): `damage = MathUtils.round(maxHealth * 0.3F)` (0.2F below A15;
-    /// javap i2f, fmul, MathUtils.round); the enter button (OPTIONS 0 with the damage) or its
-    /// disabled form (3) without an upgradable card; leave (2).
+    /// javap i2f, fmul, MathUtils.round); the buttons ([`intro_page`]).
     fn construct(g: &mut Game) {
         let max_hp = g.player.c.max_hp as f32;
         let damage = if g.ascension_level >= 15 {
@@ -54,14 +53,21 @@ impl EventClass for ShiningLight {
             jround(max_hp * 0.2)
         };
         Self::f_mut(g).damage = damage;
-        let has_upgradable = card_group::master_has_upgradable_cards(g);
-        let e = ev_mut(g);
-        if has_upgradable {
-            e.dialog.add_option(0, &[damage], false);
-        } else {
-            e.dialog.add_option(3, &[], true);
+        intro_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
+    /// through the constructor's own builder ([`intro_page`]: the field `damage`, the max HP's at
+    /// the build, and the master deck, which no input of the page can change). The COMPLETE page
+    /// is refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen != CurScreen::Intro {
+            return Err("a page after the first");
         }
-        e.dialog.add_option(2, &[], false);
+        intro_page(g);
+        Ok(Relabelled::Exact)
     }
 
     // `onEnterRoom()` (:53-57): a sound.
@@ -85,6 +91,22 @@ impl EventClass for ShiningLight {
             CurScreen::Complete => events::open_map(g),
         }
     }
+}
+
+/// The constructor's buttons (`ShiningLight()`, :43-49), from the field `damage` and the master
+/// deck: enter (OPTIONS 0 with the damage), or its disabled form (3) without an upgradable card
+/// (`masterDeck.hasUpgradableCards()`); leave (2). [`ShiningLight::construct`]'s and
+/// [`ShiningLight::relabel`]'s.
+fn intro_page(g: &mut Game) {
+    let damage = ShiningLight::f(g).damage;
+    let has_upgradable = card_group::master_has_upgradable_cards(g);
+    let d = &mut ev_mut(g).dialog;
+    if has_upgradable {
+        d.add_option(0, &[damage], false);
+    } else {
+        d.add_option(3, &[], true);
+    }
+    d.add_option(2, &[], false);
 }
 
 /// `upgradeCards()` (:85-126): the upgradable master-deck cards shuffled with

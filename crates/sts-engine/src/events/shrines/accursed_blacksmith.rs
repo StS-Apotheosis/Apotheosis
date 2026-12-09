@@ -2,7 +2,7 @@
 //! through a grid polled in `update()`), rummage (Pain and Warped Tongs), or leave.
 
 use crate::cards::{abstract_card, card_group};
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::ids::{CardId, EventId, RelicId};
 use crate::relics::Relic;
@@ -35,18 +35,22 @@ impl EventClass for AccursedBlacksmith {
         })
     }
 
-    /// `AccursedBlacksmith()` (:30-40): forge (OPTIONS 0; the disabled 4 without an upgradable
-    /// card), rummage (1, with the Pain and Warped Tongs previews), leave (2).
+    /// `AccursedBlacksmith()` (:30-40): the first page ([`first_page`]).
     fn construct(g: &mut Game) {
-        let has_upgradable = card_group::master_has_upgradable_cards(g);
-        let e = ev_mut(g);
-        if has_upgradable {
-            e.dialog.add_option(0, &[], false);
-        } else {
-            e.dialog.add_option(4, &[], true);
+        first_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (the class's
+    /// `screenNum` 0), through the constructor's own builder ([`first_page`]: the master deck,
+    /// which no input of the page can change). Every later page is refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen_num != 0 {
+            return Err("a page after the first");
         }
-        e.dialog.add_option(1, &[], false);
-        e.dialog.add_option(2, &[], false);
+        first_page(g);
+        Ok(Relabelled::Exact)
     }
 
     // `onEnterRoom()` (:43-47): a sound.
@@ -99,4 +103,20 @@ impl EventClass for AccursedBlacksmith {
             _ => events::open_map(g),
         }
     }
+}
+
+/// The constructor's buttons (`AccursedBlacksmith()`, :32-39), from the master deck: forge
+/// (OPTIONS 0; the disabled 4 without an upgradable card), rummage (1, with the Pain and Warped
+/// Tongs previews), leave (2). [`AccursedBlacksmith::construct`]'s and
+/// [`AccursedBlacksmith::relabel`]'s.
+fn first_page(g: &mut Game) {
+    let has_upgradable = card_group::master_has_upgradable_cards(g);
+    let e = ev_mut(g);
+    if has_upgradable {
+        e.dialog.add_option(0, &[], false);
+    } else {
+        e.dialog.add_option(4, &[], true);
+    }
+    e.dialog.add_option(1, &[], false);
+    e.dialog.add_option(2, &[], false);
 }

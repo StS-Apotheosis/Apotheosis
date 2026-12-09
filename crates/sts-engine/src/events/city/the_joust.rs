@@ -3,7 +3,7 @@
 //! rolled when the watch button is pressed and shown at the next one.
 
 use crate::characters::abstract_player;
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::ids::EventId;
 use crate::{rng, site};
@@ -53,7 +53,19 @@ impl EventClass for TheJoust {
 
     /// `TheJoust()` (:34-37): one button (OPTIONS 0).
     fn construct(g: &mut Game) {
-        ev_mut(g).dialog.add_option(0, &[], false);
+        halt_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (HALT),
+    /// through the constructor's own builder ([`halt_page`]). The pages after it are refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen != CurScreen::Halt {
+            return Err("a page after the first");
+        }
+        halt_page(g);
+        Ok(Relabelled::Exact)
     }
 
     // `update()` (:40-61) after `super.update()`: `joustTimer`/`clangCount`, the three clangs'
@@ -124,4 +136,10 @@ impl EventClass for TheJoust {
             Self::f_mut(g).owner_wins = owner_wins;
         }
     }
+}
+
+/// The constructor's button (`TheJoust()`, :36): one (OPTIONS 0). [`TheJoust::construct`]'s and
+/// [`TheJoust::relabel`]'s.
+fn halt_page(g: &mut Game) {
+    ev_mut(g).dialog.add_option(0, &[], false);
 }

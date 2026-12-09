@@ -4,7 +4,7 @@
 
 use crate::creature::{self, Creature};
 use crate::dungeons::abstract_dungeon;
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::ids::{CardId, EventId};
 use crate::rooms::abstract_room;
@@ -41,14 +41,25 @@ impl EventClass for BigFish {
     }
 
     /// `BigFish()` (:30-36): `healAmt = maxHealth / 3` (Java int division), the three options
-    /// (OPTIONS 0 with the heal, 2 with 5, 4 with the Regret preview).
+    /// ([`intro_page`]).
     fn construct(g: &mut Game) {
         let heal_amt = g.player.c.max_hp.wrapping_div(3);
         Self::f_mut(g).heal_amt = heal_amt;
-        let e = ev_mut(g);
-        e.dialog.add_option(0, &[heal_amt], false);
-        e.dialog.add_option(2, &[5], false);
-        e.dialog.add_option(4, &[], false);
+        intro_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
+    /// through the constructor's own builder ([`intro_page`]: the field `healAmt`, the max HP's
+    /// at the build, so a Fruit Juice drunk on the page since does not move it). The RESULT page
+    /// is refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen != CurScreen::Intro {
+            return Err("a page after the first");
+        }
+        intro_page(g);
+        Ok(Relabelled::Exact)
     }
 
     /// `buttonEffect(buttonPressed)` (:39-69).
@@ -81,4 +92,15 @@ impl EventClass for BigFish {
             CurScreen::Result => events::open_map(g),
         }
     }
+}
+
+/// The constructor's buttons (`BigFish()`, :33-35), from the field `healAmt`: OPTIONS 0 with the
+/// heal, 2 with 5 (`MAX_HP_AMT`), 4 with the Regret preview. [`BigFish::construct`]'s and
+/// [`BigFish::relabel`]'s.
+fn intro_page(g: &mut Game) {
+    let heal_amt = BigFish::f(g).heal_amt;
+    let d = &mut ev_mut(g).dialog;
+    d.add_option(0, &[heal_amt], false);
+    d.add_option(2, &[5], false);
+    d.add_option(4, &[], false);
 }

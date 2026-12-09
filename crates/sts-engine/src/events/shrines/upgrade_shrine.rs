@@ -2,7 +2,7 @@
 //! grid polled in `update()`, or leave; either choice completes the room.
 
 use crate::cards::{abstract_card, card_group};
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::enums::RoomPhase;
 use crate::generated::ids::EventId;
@@ -37,17 +37,22 @@ impl EventClass for UpgradeShrine {
         })
     }
 
-    /// `UpgradeShrine()` (:24-33): the upgrade button (OPTIONS 0; the disabled 3 without an
-    /// upgradable card), leave (1).
+    /// `UpgradeShrine()` (:24-33): the first page ([`first_page`]).
     fn construct(g: &mut Game) {
-        let has_upgradable = card_group::master_has_upgradable_cards(g);
-        let e = ev_mut(g);
-        if has_upgradable {
-            e.dialog.add_option(0, &[], false);
-        } else {
-            e.dialog.add_option(3, &[], true);
+        first_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
+    /// through the constructor's own builder ([`first_page`]: the master deck, which no input of
+    /// the page can change). The COMPLETE page is refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen != CurScreen::Intro {
+            return Err("a page after the first");
         }
-        e.dialog.add_option(1, &[], false);
+        first_page(g);
+        Ok(Relabelled::Exact)
     }
 
     // `onEnterRoom()` (:36-38): music.
@@ -88,4 +93,18 @@ impl EventClass for UpgradeShrine {
             CurScreen::Complete => events::open_map(g),
         }
     }
+}
+
+/// The constructor's buttons (:26-32), from the master deck: upgrade (OPTIONS 0; the disabled 3
+/// without an upgradable card), leave (1). [`UpgradeShrine::construct`]'s and
+/// [`UpgradeShrine::relabel`]'s.
+fn first_page(g: &mut Game) {
+    let has_upgradable = card_group::master_has_upgradable_cards(g);
+    let e = ev_mut(g);
+    if has_upgradable {
+        e.dialog.add_option(0, &[], false);
+    } else {
+        e.dialog.add_option(3, &[], true);
+    }
+    e.dialog.add_option(1, &[], false);
 }

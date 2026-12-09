@@ -11,9 +11,9 @@
 
 use crate::characters::abstract_player;
 use crate::dungeons::abstract_dungeon;
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
-use crate::generated::enums::RelicTier;
+use crate::generated::enums::{RelicTier, RoomPhase};
 use crate::generated::ids::{EncounterId, EventId};
 use crate::generated::ui_consts::WIDTH;
 use crate::helpers::monster_helper;
@@ -50,7 +50,28 @@ impl EventClass for Colosseum {
 
     /// `Colosseum()` (:20-23): one button (OPTIONS 0).
     fn construct(g: &mut Game) {
-        ev_mut(g).dialog.add_option(0, &[], false);
+        intro_page(g);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO, before
+    /// the fights), through the constructor's own builder ([`intro_page`]). The FIGHT page, the
+    /// POST_COMBAT page between the fights and the LEAVE page are refused.
+    const RELABEL: bool = true;
+
+    /// Not Java (the state reader): its first fight's hidden potion roll (`crate::know`) is still
+    /// to come at its INTRO and FIGHT pages in phase EVENT (:26-45: the fight button sets
+    /// POST_COMBAT before the fight).
+    fn hidden_roll_to_come(g: &Game) -> bool {
+        g.room.phase == RoomPhase::Event
+            && matches!(Self::f(g).screen, CurScreen::Intro | CurScreen::Fight)
+    }
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen != CurScreen::Intro {
+            return Err("a page after the first");
+        }
+        intro_page(g);
+        Ok(Relabelled::Exact)
     }
 
     /// `buttonEffect(buttonPressed)` (:26-78). The body texts and `logMetric` are display and
@@ -115,4 +136,10 @@ impl EventClass for Colosseum {
         e.dialog.update_option(0, 2, &[], false);
         e.dialog.add_option(3, &[], false);
     }
+}
+
+/// The constructor's button (`Colosseum()`, :22): one (OPTIONS 0). [`Colosseum::construct`]'s
+/// and [`Colosseum::relabel`]'s.
+fn intro_page(g: &mut Game) {
+    ev_mut(g).dialog.add_option(0, &[], false);
 }

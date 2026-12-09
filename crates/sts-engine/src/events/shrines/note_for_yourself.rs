@@ -4,7 +4,7 @@
 
 use crate::canonical::fields::MasterCard;
 use crate::cards::{CardRef, card_group};
-use crate::events::{self, EventClass, EventData, EventType, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::enums::RoomPhase;
 use crate::generated::ids::{CardId, EventId};
@@ -57,7 +57,7 @@ impl EventClass for NoteForYourself {
     /// `NoteForYourself()` (:26-30): one button (OPTIONS 0), `initializeObtainCard()` (:95-106:
     /// `CardLibrary.getCard(NOTE_CARD).makeCopy()`, upgraded NOTE_UPGRADE times).
     fn construct(g: &mut Game) {
-        ev_mut(g).dialog.add_option(0, &[], false);
+        intro_page(g);
         let c = events::new_card(g, NOTE_CARD);
         // The pinned profile's NOTE_UPGRADE is 0: the loop body never runs.
         #[allow(clippy::reversed_empty_ranges)]
@@ -68,6 +68,19 @@ impl EventClass for NoteForYourself {
             );
         }
         Self::f_mut(g).obtain_card = Some(c);
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
+    /// through the constructor's own builder ([`intro_page`]; the card offered next is the field
+    /// `obtainCard`). The CHOOSE and COMPLETE pages are refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        if Self::f(g).screen != CurScreen::Intro {
+            return Err("a page after the first");
+        }
+        intro_page(g);
+        Ok(Relabelled::Exact)
     }
 
     /// `update()` (:84-93) after `super.update()`: the pick leaves the deck and becomes the note.
@@ -135,4 +148,10 @@ impl EventClass for NoteForYourself {
             visit(c);
         }
     }
+}
+
+/// The constructor's button (:28): OPTIONS 0. [`NoteForYourself::construct`]'s and
+/// [`NoteForYourself::relabel`]'s.
+fn intro_page(g: &mut Game) {
+    ev_mut(g).dialog.add_option(0, &[], false);
 }

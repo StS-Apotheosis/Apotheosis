@@ -7,9 +7,9 @@
 //! (999) are out of scope (daily and Endless modes) and stop the episode.
 
 use crate::events::neow::neow_reward::{self, NeowReward};
-use crate::events::{self, EventClass, EventData, EventType, OptionRow, ev, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, OptionRow, Relabelled, ev, ev_mut};
 use crate::game::Game;
-use crate::generated::enums::RoomPhase;
+use crate::generated::enums::{NeowRewardDrawback, RoomPhase};
 use crate::generated::ids::EventId;
 use crate::rng::StsRandom;
 
@@ -141,6 +141,55 @@ impl EventClass for NeowEvent {
             999 => crate::content_missing(g, "NeowEvent.endlessBlight (Endless mode)"),
             _ => events::open_map(g),
         }
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel`]): the buttons of the class's own
+    /// `screenNum`, and on screen 3 each reward's label numbers ([`NeowReward::params`], which
+    /// the `neow_rewards` record leaves out), from the reward and the player:
+    ///
+    /// - screens 0 and 1 (`NeowEvent(false)`, :88-98: NEOW_INTRO unseen, then seen): the one
+    ///   `OPTIONS[1]`;
+    /// - screen 3 (`blessing()` :377-394, `miniBlessing()` :365-375): one `OPTIONS` slot per
+    ///   reward (the label the engine gives a reward button; the rows read the reward). The
+    ///   numbers are `getRewardDrawbackOptions`' and `getRewardOptions`' (J:neow/NeowReward.java:
+    ///   64-120): the drawback's `hp_bonus` (TEN_PERCENT_HP_LOSS) or `currentHealth / 10 * 3`
+    ///   (PERCENT_DAMAGE), the reward's `hp_bonus`, 100, 250 or `hp_bonus * 2`. `hp_bonus` is in
+    ///   the record; the HP is the roll's, since nothing moves it between `blessing()` and a
+    ///   reward's click but a potion, and no potion can be held before a reward is taken (a
+    ///   state that holds one there is refused);
+    /// - screen 99 (`buttonEffect`'s screen 3, :232-236, and `NeowEvent(true)`, :104-108, the
+    ///   save after Neow's choice, whose `rewards` are empty): the one `OPTIONS[3]`. The rewards'
+    ///   numbers stay 0: the rows show them on screen 3 alone, and the HP of the roll is gone
+    ///   (the drawback's or the reward's effect moved it).
+    ///
+    /// Screen 2 (the field's initialiser, which every constructor branch overwrites), 10 (the
+    /// daily blessing) and 999 (Endless) are refused.
+    const RELABEL: bool = true;
+
+    fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
+        let screen = Self::f(g).screen_num;
+        match screen {
+            0 | 1 => ev_mut(g).dialog.add_option(OPT_CONTINUE, &[], false),
+            3 => {
+                let percent_damage = Self::f(g)
+                    .rewards
+                    .iter()
+                    .any(|r| r.drawback == NeowRewardDrawback::PercentDamage);
+                if percent_damage && g.player.potions.iter().any(Option::is_some) {
+                    return Err("a potion held at the blessing: the HP may not be the roll's");
+                }
+                let hp = g.player.c.hp;
+                let n = Self::f(g).rewards.len();
+                for k in 0..n {
+                    let r = &mut Self::f_mut(g).rewards[k];
+                    r.params = neow_reward::label_params(r, hp);
+                    ev_mut(g).dialog.add_option(0, &[], false);
+                }
+            }
+            99 => ev_mut(g).dialog.add_option(OPT_PROCEED, &[], false),
+            _ => return Err("a screen outside the standard run's (the daily's, Endless')"),
+        }
+        Ok(Relabelled::Exact)
     }
 
     /// The NEOW options table: on screen 3 each reward's (type, drawback, slot, the label's two
