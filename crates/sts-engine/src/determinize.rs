@@ -86,6 +86,9 @@
 //! start's inserted head is not put back). A boss chest's three relics are left (public once its
 //! screen opened; the env opens it before any decision).
 
+mod latent_damage;
+pub use latent_damage::note_public_intents;
+
 use crate::Game;
 use crate::characters::abstract_player::has_relic;
 use crate::content::{self, ActMonsterLists};
@@ -175,6 +178,7 @@ pub fn determinize(g: &mut Game, seed: u64) {
         permute_unknown(g, seed);
     }
     determinize_run(g, seed);
+    latent_damage::redraw(g, seed);
 }
 
 /// The run-level determinizer (module docs): `Game::seed` and every stream as `loadSeeds` with
@@ -185,6 +189,7 @@ pub fn determinize_run(g: &mut Game, seed: u64) {
     // Not Java state either (`crate::world`): the regeneration below runs the game's own
     // generators, whose draws and pops are not a line's reads; the marks are put back at the end.
     let marks = g.world;
+    g.rng.card_blizz_randomizer = crate::public_rewards::rarity_offset(g);
     let s = run_seed(seed);
     let floor_seed = s.wrapping_add(g.floor_num as i64);
     let counters: [i32; 13] = Stream::ALL.map(|st| g.rng.get(st).counter);

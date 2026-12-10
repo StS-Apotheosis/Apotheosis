@@ -3739,6 +3739,8 @@ impl EnvGame for StsGame {
         let live = self.phase.live();
         let at_turn = self.phase == Phase::At(DecisionKind::CombatTurn);
         if live {
+            sts_engine::determinize::note_public_intents(&mut self.g);
+            sts_engine::public_rewards::note_reward_screen(&mut self.g);
             self.refresh_legal();
         }
         let extra = EncodeExtra {

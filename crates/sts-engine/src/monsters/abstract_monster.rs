@@ -128,6 +128,12 @@ pub fn create_intent(g: &mut Game, m: MonRef) {
 
 /// `calculateDamage(dmg)` (:1149-1184): the intent number.
 pub fn calculate_damage(g: &mut Game, m: MonRef, dmg: i32) {
+    let d = intent_damage(g, m, dmg);
+    g.mons.get_mut(m).intent_dmg = d;
+}
+
+/// Damage shown on the intent, evaluated from a supplied candidate base damage.
+pub(crate) fn intent_damage(g: &Game, m: MonRef, dmg: i32) -> i32 {
     let me = Creature::Monster(m);
     let mut tmp = dmg as f32;
     // :1152-1155 Endless DeadlyEnemies: not in scope
@@ -151,11 +157,7 @@ pub fn calculate_damage(g: &mut Game, m: MonRef, dmg: i32) {
     for &p in &g.player.c.powers {
         tmp = powers::at_damage_final_receive(g, p, tmp, DamageType::Normal, None);
     }
-    let mut d = jfloor(tmp);
-    if d < 0 {
-        d = 0;
-    }
-    g.mons.get_mut(m).intent_dmg = d;
+    jfloor(tmp).max(0)
 }
 
 /// `applyPowers()` (:1186-1205). Behind the player (Act 4's Surrounded, [`apply_back_attack`])
