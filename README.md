@@ -28,6 +28,7 @@ uv sync
 uv run python setup_game.py  # finds your game and the three mods, and writes where they are to game.json
 ./play                       # a whole Ascension 20 run on a random seed
 ./play --search full         # use search (you'll need to download the PyTorch checkpoints; see below)
+./play --resume              # resume a save at any point!
 ```
 
 ## Keyboard Shortcuts
@@ -41,6 +42,7 @@ uv run python setup_game.py  # finds your game and the three mods, and writes wh
 ./play                       # a random seed
 ./play --seed 1A2B3C         # a seed of your choice (the game's seed string)
 ./play --advise              # you play; the network advises (P hands the run to it and back)
+./play --resume              # choose a save to resume from
 ./play --window 1600x900     # the window's size (16:9; remembered for the next runs)
 ./play --ascension 0         # another ascension (the network was trained at 20)
 ./play --rng-fix             # with the RNG Fix mod (subscribe to it in the Workshop, then run setup_game.py again)
@@ -62,6 +64,14 @@ You need to download the PyTorch checkpoints first; see the **Releases** page. T
     176592addd0844704785ee5c5240b7b5ddd4c0bc223c481c69760b1de214b310  vp_c10.pt
 ```
 Place them in `models/torch`.
+
+## Resuming a run in the middle
+The mod supports loading a save, and resuming from any floor during a run. (You may prefer to use it with `--advise`, e.g. `./play --resume --advise`.)
+Saves supported include:
+
+- own runs of from the mod
+- Slay the Spire's own autosave  (could only resume from the latest floor)
+- RunResumer's saved runs
 
 # Enjoy!
 Please file issues if you encounter bugs or setup problems. I will try to help, but no guarantees.
