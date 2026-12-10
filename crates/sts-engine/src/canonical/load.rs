@@ -2126,6 +2126,7 @@ fn load_run(g: &mut Game, r: &Value) -> Res<()> {
     g.relic_pools.boss = relic_ids(pools, "boss").map_err(|e| e.at("relic_pools"))?;
     g.relics_to_remove_on_start = relic_ids(r, "relics_to_remove_on_start")?;
     g.rng.card_blizz_randomizer = int(r, "card_blizz_randomizer")?;
+    g.know.visible_rarity_offset = Some(g.rng.card_blizz_randomizer);
     g.rng.blizzard_potion_mod = int(r, "blizzard_potion_mod")?;
     g.purge_cost = int(r, "purge_cost")?;
     let ch = key(r, "event_chances")?;
@@ -2272,6 +2273,8 @@ fn reward_items(v: &Value, card: &dyn Fn(&Value) -> Res<CardRef>) -> Res<Vec<Rew
                 },
                 room_slot: None,
                 hidden: None,
+                rarity_observed: true,
+                rarity_colorless: false,
             })
         };
         out.push(one().map_err(|e| e.at(&format!("[{i}]")))?);

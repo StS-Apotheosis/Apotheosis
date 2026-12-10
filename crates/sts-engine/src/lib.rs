@@ -52,6 +52,7 @@ pub mod helpers;
 pub mod inline_vec;
 pub mod input;
 pub mod know;
+pub mod public_rewards;
 pub mod map;
 pub mod monsters;
 pub mod next_rooms;

@@ -284,6 +284,7 @@ impl<G: EnvGame> EnvSlot<G> {
     /// choice is hidden too). Nothing public moves, so the mask stays.
     pub fn determinize(&mut self, seed: u64) -> Result<(), String> {
         self.game.determinize(seed)?;
+        self.seed = seed;
         self.auto_rng = SplitMix(splitmix64(seed ^ AUTO_SALT ^ DET_SALT));
         Ok(())
     }

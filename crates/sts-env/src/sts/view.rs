@@ -1741,7 +1741,7 @@ impl<'a> PublicView<'a> {
     /// AbstractDungeon.java:1529-1596; also on a RARE of `getColorlessRewardCards`, :1503, Act 3's
     /// Sensory Stone, not ported): a function of the reward cards' rarities the player saw.
     pub fn card_blizz_randomizer(&self) -> i32 {
-        self.g.rng.card_blizz_randomizer
+        sts_engine::public_rewards::rarity_offset(self.g)
     }
 
     /// `AbstractRoom.blizzardPotionMod` (`RngBundle::blizzard_potion_mod`, schema 1.11): 0 at an

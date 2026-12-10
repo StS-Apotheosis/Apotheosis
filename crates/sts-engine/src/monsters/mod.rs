@@ -98,6 +98,8 @@ crate::clone_fields!(Monster {
 pub struct MonsterKnow {
     /// The `nextMove` bytes of the last three `takeTurn` calls, most recent first; -1 = none.
     pub last_moves: [i8; 3],
+    /// Construction-time damage rolls consistent with intents displayed at public decisions.
+    pub visible_damage_rolls: u8,
     /// `takeTurn` calls so far.
     pub turns_taken: u32,
     /// The HP (`currentHealth`, shown on screen) the monster had when a `SuicideAction` killed
@@ -114,6 +116,7 @@ pub struct MonsterKnow {
 impl MonsterKnow {
     pub const NEW: MonsterKnow = MonsterKnow {
         last_moves: [-1; 3],
+        visible_damage_rolls: u8::MAX,
         turns_taken: 0,
         suicide_hp: -1,
         hits: [0; 3],

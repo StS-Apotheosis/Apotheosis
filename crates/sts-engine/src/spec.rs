@@ -1224,6 +1224,7 @@ fn setup_steps(g: &mut Game, spec: &CombatSpec, content: Option<&ContentMask>) {
         g.rng.map = StsRandom::new(spec.seed.wrapping_add(spec.act as i64));
     }
     g.rng.card_blizz_randomizer = spec.card_blizz_randomizer;
+    g.know.visible_rarity_offset = Some(spec.card_blizz_randomizer);
     g.rng.blizzard_potion_mod = spec.blizzard_potion_mod;
     // 1. act and floor (the transition increments the floor), and the ascension level, which
     // the monsters of step 6 read (their HP, damage and moves) and nothing before step 6 does.

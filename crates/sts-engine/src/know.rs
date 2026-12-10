@@ -51,6 +51,8 @@ pub struct Know {
     pub draw: DrawKnow,
     /// The act's hidden potion roll, if any (module docs).
     pub potion_roll: Option<HiddenPotionRoll>,
+    /// Rarity pity offset reconstructed from publicly inspectable reward cards.
+    pub visible_rarity_offset: Option<i32>,
 }
 
 /// A potion roll whose result the player never saw (module docs): the ±10 it moved

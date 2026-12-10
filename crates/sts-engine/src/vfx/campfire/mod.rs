@@ -165,6 +165,7 @@ fn sleep_update(g: &mut Game, duration: &mut u32, has_healed: &mut bool, heal_am
                 return true;
             };
             if !reward_cards.is_empty() {
+                crate::public_rewards::note_dream_catcher(g, &reward_cards);
                 card_reward_screen::open(g, &reward_cards, None);
             }
         }
