@@ -69,8 +69,8 @@ Place them in `models/torch`.
 The mod supports loading a save, and resuming from any floor during a run. (You may prefer to use it with `--advise`, e.g. `./play --resume --advise`.)
 Saves supported include:
 
-- own runs of from the mod
-- Slay the Spire's own autosave  (could only resume from the latest floor)
+- own runs from the mod
+- Slay the Spire's own autosave (could only resume from the latest floor)
 - RunResumer's saved runs
 
 # Enjoy!
