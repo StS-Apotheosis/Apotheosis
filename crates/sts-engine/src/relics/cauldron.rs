@@ -1,8 +1,9 @@
 //! Java: com/megacrit/cardcrawl/relics/Cauldron.java
 //!
 //! A shop relic whose `onEquip` puts five random potions (on `potionRng`) into the room's rewards
-//! and opens the labelled reward screen, then drops the card reward its `setupItemReward` added;
-//! SKIP is the overlay cancel button there (DESIGN §4.10 V33).
+//! and opens the labelled reward screen, then drops the card reward its `setupItemReward` added
+//! (unseen: its rarities are a hidden draw of `crate::know`); SKIP is the overlay cancel button
+//! there (DESIGN §4.10 V33).
 
 use crate::canonical::fields::NoFields;
 use crate::game::Game;
@@ -29,14 +30,17 @@ impl RelicClass for Cauldron {
     /// `onEquip()` (:20-39): five `addPotionToRewards(PotionHelper.getRandomPotion())` (each one
     /// `potionRng` draw), `combatRewardScreen.open(DESCRIPTIONS[1])`, `rewardPopOutTimer = 0`
     /// (readiness), then the first CARD item of the screen's list removed (the card reward
-    /// `setupItemReward` drew).
+    /// `setupItemReward` drew). Not Java: that reward's rarities moved `cardBlizzRandomizer`
+    /// unseen, recorded as hidden (`crate::know`, `g.know.card_roll`).
     fn on_equip(g: &mut Game, _i: usize) {
         for _ in 0..5 {
             let p = potion_helper::get_random_potion(g);
             abstract_room::add_potion_object_to_rewards(g, p);
         }
+        let hidden = crate::know::begin_hidden_card_draw(g);
         combat_reward_screen::open_labelled(g);
         if g.error.is_some() {
+            crate::know::end_hidden_card_draw(g, hidden, 0);
             return;
         }
         // getCurrRoom().rewardPopOutTimer = 0.0F: readiness only
@@ -45,9 +49,11 @@ impl RelicClass for Cauldron {
                 .rewards
                 .iter()
                 .position(|r| r.ty == RewardType::Card);
+        let mut unseen = 0;
         if let Some(k) = remove {
-            g.ui.combat_reward.rewards.remove(k);
+            unseen = g.ui.combat_reward.rewards.remove(k).cards.len();
         }
+        crate::know::end_hidden_card_draw(g, hidden, unseen);
     }
 
     // Overrides with no logic to port:

@@ -13,8 +13,10 @@
 //! screen showed it; the colorless pool's order; the private pre-rolled state of the events whose
 //! class has a hook ([`crate::events::EventClass::HIDDEN_PREROLL`]: fields, and the monsters some
 //! build before their fight); a combat event's pre-drawn reward relics and gold; Colosseum's
-//! hidden potion roll (`know.potion_roll`, its part of `blizzardPotionMod`); in combat the order
-//! of the draw pile's unknown positions. Everything else is the same in every world.
+//! hidden potion roll (`know.potion_roll`, its part of `blizzardPotionMod`); the hidden card
+//! rarities' part of `cardBlizzRandomizer` (the counter itself while `know.card_roll` holds a
+//! record); in combat the order of the draw pile's unknown positions. Everything else is the
+//! same in every world.
 //!
 //! **The signature** has two halves, either of which changing says "this line may depend on the
 //! world":
@@ -75,6 +77,9 @@ pub enum WorldRead {
     Event,
     /// `blizzardPotionMod` read while it carries a hidden roll's part (`know.potion_roll`).
     PotionRoll,
+    /// `cardBlizzRandomizer` read while it carries hidden card rarities' part
+    /// (`know.card_roll`): a rarity roll, a hidden draw's start.
+    CardRoll,
     /// The colorless pool's order read (`returnColorlessCard`).
     Colorless,
     /// A combat event's pre-drawn rewards shown (the reward screen's setup clears
@@ -90,7 +95,7 @@ pub enum WorldRead {
 }
 
 /// The kinds of read ([`WorldRead`]'s variants).
-pub const WORLD_READS: usize = 13;
+pub const WORLD_READS: usize = 14;
 
 impl WorldRead {
     pub const ALL: [WorldRead; WORLD_READS] = [
@@ -103,6 +108,7 @@ impl WorldRead {
         WorldRead::ShopStock,
         WorldRead::Event,
         WorldRead::PotionRoll,
+        WorldRead::CardRoll,
         WorldRead::Colorless,
         WorldRead::HiddenReward,
         WorldRead::Combat,
@@ -121,6 +127,7 @@ impl WorldRead {
             WorldRead::ShopStock => "mark_shop_stock",
             WorldRead::Event => "mark_event",
             WorldRead::PotionRoll => "mark_potion_roll",
+            WorldRead::CardRoll => "mark_card_roll",
             WorldRead::Colorless => "mark_colorless",
             WorldRead::HiddenReward => "mark_hidden_reward",
             WorldRead::Combat => "mark_combat",
@@ -165,7 +172,7 @@ pub fn mark(g: &mut Game, r: WorldRead) {
 
 /// The digest columns of [`world_detail`]: the seed, the 13 streams (in [`Stream::ALL`]'s
 /// order), R-COURIER's stream, `NeowEvent.rng`, then the structures.
-pub const WORLD_DIGESTS: usize = 25;
+pub const WORLD_DIGESTS: usize = 26;
 /// The columns of [`world_detail`]: the digests, then one count per [`WorldRead`].
 pub const WORLD_DETAIL: usize = WORLD_DIGESTS + WORLD_READS;
 
@@ -180,8 +187,9 @@ const D_CHEST: usize = 19;
 const D_SHOP: usize = 20;
 const D_COLORLESS: usize = 21;
 const D_POTION: usize = 22;
-const D_REWARDS: usize = 23;
-const D_DRAW: usize = 24;
+const D_CARD: usize = 23;
+const D_REWARDS: usize = 24;
+const D_DRAW: usize = 25;
 
 /// The names of [`world_detail`]'s columns.
 pub const WORLD_DETAIL_NAMES: [&str; WORLD_DETAIL] = [
@@ -208,6 +216,7 @@ pub const WORLD_DETAIL_NAMES: [&str; WORLD_DETAIL] = [
     "shop_stock",
     "colorless_order",
     "potion_roll",
+    "card_roll",
     "hidden_rewards",
     "draw_pile",
     "mark_draw",
@@ -219,6 +228,7 @@ pub const WORLD_DETAIL_NAMES: [&str; WORLD_DETAIL] = [
     "mark_shop_stock",
     "mark_event",
     "mark_potion_roll",
+    "mark_card_roll",
     "mark_colorless",
     "mark_hidden_reward",
     "mark_combat",
@@ -333,6 +343,21 @@ pub fn world_detail(g: &Game) -> [u64; WORLD_DETAIL] {
     }
     if let Some(r) = g.know.potion_roll {
         d[D_POTION] = fold(fold(9, r.delta as u32 as u64), r.chance as u32 as u64);
+    }
+    // While hidden card rarities are recorded, the counter (what each world rolls again) and
+    // the record.
+    if let Some(r) = g.know.card_roll {
+        let mut h = fold(
+            fold(14, g.rng.card_blizz_randomizer as u32 as u64),
+            r.start as u32 as u64,
+        );
+        for c in r.draws() {
+            h = fold(h, c.n as u64);
+            h = fold(h, c.rare as u32 as u64);
+            h = fold(h, c.uncommon as u32 as u64);
+            h = fold(h, c.shown as u64);
+        }
+        d[D_CARD] = h;
     }
     // A combat event's pre-drawn rewards no screen has shown.
     let mut h = 0u64;

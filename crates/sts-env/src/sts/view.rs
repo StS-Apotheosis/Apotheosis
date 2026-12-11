@@ -1739,9 +1739,20 @@ impl<'a> PublicView<'a> {
     /// `AbstractDungeon.cardBlizzRandomizer` (`RngBundle::card_blizz_randomizer`, schema 1.11):
     /// 5 at a run's start, −1 per COMMON reward card down to −40, back to 5 on a RARE (J:dungeons/
     /// AbstractDungeon.java:1529-1596; also on a RARE of `getColorlessRewardCards`, :1503, Act 3's
-    /// Sensory Stone, not ported): a function of the reward cards' rarities the player saw.
+    /// Sensory Stone): a function of the reward cards' rarities the player saw. Except the card
+    /// rewards three openers of the reward screen draw and take off it unseen, Neow's
+    /// THREE_SMALL_POTIONS, Cauldron's purchase and Calling Bell (J:neow/NeowReward.java:278-297,
+    /// J:relics/Cauldron.java:20-39, J:relics/CallingBell.java:38-56): their rarities moved the
+    /// counter too, so while
+    /// `g.know.card_roll` records them the value shown is the public one, the counter before them
+    /// moved by every COMMON shown since (`know::HiddenCardRoll::public`), the last value the
+    /// player could know (the potion roll's convention, extended 2026-12-10), until a RARE makes
+    /// the counter public again.
     pub fn card_blizz_randomizer(&self) -> i32 {
-        self.g.rng.card_blizz_randomizer
+        match self.g.know.card_roll {
+            Some(r) => r.public(),
+            None => self.g.rng.card_blizz_randomizer,
+        }
     }
 
     /// `AbstractRoom.blizzardPotionMod` (`RngBundle::blizzard_potion_mod`, schema 1.11): 0 at an

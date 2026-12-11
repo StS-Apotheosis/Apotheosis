@@ -1082,6 +1082,14 @@ fn path_behind(replica: &Game, state: &Value) -> Option<bool> {
 ///   `draw_forgotten` says the replica knew some and they are dropped;
 /// - `potion_roll` (else null): while its path through the act is the state's or a part of
 ///   it, the hidden potion roll's `[delta, chance]`;
+/// - `card_roll` (else null): likewise, while the state's `cardBlizzRandomizer` is a value the
+///   record's hidden draws can leave (`know::HiddenCardRoll::can_leave`: public facts alone, the
+///   replica's own counters not compared), the hidden card rarities' record as `[start, n, rare,
+///   uncommon, shown, ...]`, one quadruple per hidden draw. (A replica that stopped following
+///   before a shown COMMON or RARE whose counter the record can still leave carries its record
+///   as it was: the counter then shown is an older public value, never a hidden one.)
+///   `card_roll_dropped` says the replica held one it could not carry over, or the state holds a
+///   Cauldron or Calling Bell the replica does not (a hidden draw it never saw);
 /// - `rejected` (else null): likewise (any act before the state's counts as a part), the
 ///   relic keys a pool draw dropped unseen; `rejected_stale` says the replica stopped following
 ///   before the state's room (later drops are missing);
@@ -1147,7 +1155,53 @@ pub fn hints(replica: &Game, state: &Value) -> Value {
             .and_then(|r| r.get("floor"))
             .and_then(Value::as_i64)
             == Some(replica.floor_num as i64);
+    // The hidden card rarities, on public facts alone: on the state's path in the same act, the
+    // state's counter one the record's hidden draws can leave.
+    let blizz = state
+        .get("run")
+        .and_then(|r| r.get("card_blizz_randomizer"))
+        .and_then(Value::as_i64)
+        .and_then(|c| i32::try_from(c).ok());
+    let card_roll = replica
+        .know
+        .card_roll
+        .filter(|r| behind.is_some() && blizz.is_some_and(|c| r.can_leave(c)));
+    // A Cauldron or a Calling Bell the state holds and the replica does not: a hidden draw the
+    // replica never saw (bought or taken since it stopped following).
+    let state_holds = |id: RelicId| {
+        state
+            .get("player")
+            .and_then(|p| p.get("relics"))
+            .and_then(Value::as_array)
+            .is_some_and(|l| {
+                l.iter()
+                    .any(|r| r.get("id").and_then(Value::as_str) == Some(id.java_id()))
+            })
+    };
+    let unseen_draw = [RelicId::Cauldron, RelicId::CallingBell]
+        .into_iter()
+        .any(|id| state_holds(id) && !crate::characters::abstract_player::has_relic(replica, id));
     Value::obj([
+        (
+            "card_roll",
+            match card_roll {
+                Some(r) => {
+                    let mut v = vec![Value::Int(r.start as i64)];
+                    for d in r.draws() {
+                        v.push(Value::Int(d.n as i64));
+                        v.push(Value::Int(d.rare as i64));
+                        v.push(Value::Int(d.uncommon as i64));
+                        v.push(Value::Int(d.shown as i64));
+                    }
+                    Value::Arr(v)
+                }
+                None => Value::Null,
+            },
+        ),
+        (
+            "card_roll_dropped",
+            Value::Bool(card_roll.is_none() && (replica.know.card_roll.is_some() || unseen_draw)),
+        ),
         ("draw_forgotten", Value::Bool(knows && !carried)),
         (
             "draw_known",
@@ -1443,6 +1497,21 @@ pub fn load_with(run: &Game, state: &Value, extra: &Value, hints: &Value) -> Res
     }
     apply_hints(&mut g, hints, &mut approximate).map_err(|e| e.at("(hints)"))?;
     rewards_hidden(&mut g, scope, hints, &mut approximate).map_err(|e| e.at("(hints)"))?;
+    // The card rarities Neow's THREE_SMALL_POTIONS, Cauldron's purchase or Calling Bell rolled
+    // unseen (`crate::know`, `know.card_roll`) come only from a replica's hints: a state loaded
+    // without them shows the true `cardBlizzRandomizer` (the hidden draws in it) until the next
+    // RARE makes it public. Named where the state shows a hidden draw happened: a held Cauldron
+    // or Calling Bell (whether a RARE has shown since is not in the state: named anyway). Neow's
+    // option is not in the state: not named. With a replica's hints, `card_roll_dropped` says.
+    let replica_said = hints.get("card_roll_dropped").is_some();
+    if !replica_said
+        && g.know.card_roll.is_none()
+        && [RelicId::Cauldron, RelicId::CallingBell]
+            .into_iter()
+            .any(|id| crate::characters::abstract_player::has_relic(&g, id))
+    {
+        approximate.push("know.card_roll");
+    }
     // Colosseum's first fight rolls a potion the player never sees (`crate::know`): entered in
     // this act with no record of the roll, the env would show the pity counter with the roll
     // in it. The roll's result is not in the state; the gap is named. Not on Colosseum's own
@@ -1494,8 +1563,8 @@ pub fn load_with(run: &Game, state: &Value, extra: &Value, hints: &Value) -> Res
 }
 
 /// Not Java: the hints' values outside a fight's monsters ([`hints`]): the relic keys dropped
-/// unseen, the act's hidden potion roll, the known draw-pile cards; and the names of what the
-/// hints say is short.
+/// unseen, the act's hidden potion roll, the hidden card rarities, the known draw-pile cards; and
+/// the names of what the hints say is short.
 fn apply_hints(g: &mut Game, hints: &Value, approximate: &mut Vec<&'static str>) -> Res<()> {
     if hints.is_null() {
         return Ok(());
@@ -1522,6 +1591,41 @@ fn apply_hints(g: &mut Game, hints: &Value, approximate: &mut Vec<&'static str>)
             delta: as_i32(delta).map_err(|e| e.at("potion_roll"))?,
             chance: as_i32(chance).map_err(|e| e.at("potion_roll"))?,
         });
+    }
+    if let Some(Value::Arr(r)) = hints.get("card_roll") {
+        let bad = || LoadError::bad("not [start, n, rare, uncommon, shown, ...]").at("card_roll");
+        let Some((start, draws)) = r.split_first() else {
+            return Err(bad());
+        };
+        if draws.is_empty()
+            || !draws.len().is_multiple_of(4)
+            || draws.len() / 4 > crate::know::HIDDEN_CARD_DRAWS
+        {
+            return Err(bad());
+        }
+        let mut k = crate::know::HiddenCardRoll {
+            start: as_i32(start).map_err(|e| e.at("card_roll"))?,
+            draws: Default::default(),
+            len: 0,
+        };
+        for d in draws.chunks(4) {
+            let int = |v: &Value| as_i32(v).map_err(|e| e.at("card_roll"));
+            let (n, shown) = (int(&d[0])?, int(&d[3])?);
+            if !(1..=u8::MAX as i32).contains(&n) || shown < 0 {
+                return Err(bad());
+            }
+            k.draws[k.len as usize] = crate::know::HiddenCardDraw {
+                n: n as u8,
+                rare: int(&d[1])?,
+                uncommon: int(&d[2])?,
+                shown: shown as u32,
+            };
+            k.len += 1;
+        }
+        g.know.card_roll = Some(k);
+    }
+    if hints.get("card_roll_dropped").and_then(Value::as_bool) == Some(true) {
+        approximate.push("know.card_roll");
     }
     if hints.get("draw_forgotten").and_then(Value::as_bool) == Some(true) {
         approximate.push("know.draw");

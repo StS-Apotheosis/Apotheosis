@@ -471,6 +471,9 @@ pub fn activate(g: &mut Game, k: usize) {
                 let p = potion_helper::get_random_potion(g);
                 abstract_room::add_potion_object_to_rewards(g, p);
             }
+            // Not Java: the card reward the setup draws is removed below unseen, its rarities
+            // recorded as hidden (`crate::know`, `g.know.card_roll`).
+            let hidden = crate::know::begin_hidden_card_draw(g);
             combat_reward_screen::open(g);
             // rewardPopOutTimer = 0.0F: readiness
             let remove =
@@ -478,9 +481,11 @@ pub fn activate(g: &mut Game, k: usize) {
                     .rewards
                     .iter()
                     .position(|it| it.ty == RewardType::Card);
+            let mut unseen = 0;
             if let Some(j) = remove {
-                g.ui.combat_reward.rewards.remove(j);
+                unseen = g.ui.combat_reward.rewards.remove(j).cards.len();
             }
+            crate::know::end_hidden_card_draw(g, hidden, unseen);
         }
         NeowRewardType::TwentyPercentHpBonus => {
             creature::increase_max_hp(g, Creature::Player, hp_bonus.wrapping_mul(2), true);

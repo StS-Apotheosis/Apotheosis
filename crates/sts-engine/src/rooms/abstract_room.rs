@@ -172,6 +172,40 @@ pub fn get_card_rarity_base(g: &mut Game, roll: i32, use_alternation: bool) -> C
     }
 }
 
+/// Not Java (`crate::know`'s hidden card rarities): the bands [`get_card_rarity`] reads a roll
+/// against in the current room, `(rare, uncommon)`: a roll below `rare` is RARE, at or past
+/// `rare + uncommon` COMMON, else UNCOMMON ([`rarity_in_bands`]); a boss room's every roll RARE
+/// (`(i32::MAX, 0)`). The same dispatch and the same relic hooks, in the same order (pure: they
+/// only scale the chances), as [`get_card_rarity`]; the elite room's own 10/40 base chances are
+/// the room's fields as there.
+pub fn card_rarity_bands(g: &mut Game) -> (i32, i32) {
+    let (rare, uncommon) = (
+        g.room.base_rare_card_chance,
+        g.room.base_uncommon_card_chance,
+    );
+    match g.room.class {
+        RoomClass::MonsterRoomBoss => (i32::MAX, 0),
+        RoomClass::ShopRoom | RoomClass::RestRoom => (rare, uncommon),
+        _ => {
+            let (mut rare, mut uncommon) = (rare, uncommon);
+            alter_card_rarity_probabilities(g, &mut rare, &mut uncommon);
+            (rare, uncommon)
+        }
+    }
+}
+
+/// Not Java: the rarity of `roll` (the counter added) in the bands of [`card_rarity_bands`], as
+/// [`get_card_rarity_base`] decides it.
+pub fn rarity_in_bands(roll: i32, rare: i32, uncommon: i32) -> CardRarity {
+    if roll < rare {
+        CardRarity::Rare
+    } else if roll >= rare.wrapping_add(uncommon) {
+        CardRarity::Common
+    } else {
+        CardRarity::Uncommon
+    }
+}
+
 /// `alterCardRarityProbabilities()` (:162-170): every relic's `changeRareCardRewardChance`, then
 /// every relic's `changeUncommonCardRewardChance`, each fed the running value.
 fn alter_card_rarity_probabilities(g: &mut Game, rare: &mut i32, uncommon: &mut i32) {

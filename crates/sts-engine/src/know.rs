@@ -39,6 +39,29 @@
 //! roll's delta, the last value the player could know (the user's convention, 2026-10-06), and the
 //! determinizer re-samples the roll from its recorded chance. The record ends where
 //! `dungeonTransitionSetup` zeroes the mod.
+//!
+//! **Hidden card rarities** ([`HiddenCardRoll`], `g.know.card_roll`): three openers of the
+//! reward screen take the card reward its `setupItemReward` just drew off the screen before the
+//! player can see it: Neow's THREE_SMALL_POTIONS (J:neow/NeowReward.java:278-297), Cauldron's
+//! `onEquip` (J:relics/Cauldron.java:20-39, bought in a shop) and Calling Bell's `update`
+//! (J:relics/CallingBell.java:38-56: `open()` then `rewards.clear()`, at the boss chest, whose
+//! `TreasureRoomBoss` is no `TreasureRoom`, or in Neow's room after a boss swap). The draw's
+//! `getRewardCards` still rolled a rarity per card and moved `cardBlizzRandomizer` (−1 per
+//! COMMON down to −40, back to 5 on a RARE; J:dungeons/AbstractDungeon.java:1529-1596). (Every
+//! other opener keeps its card reward on the screen or draws none: `noCardsInRewards`, a
+//! chest's or a rest site's room.) The
+//! same convention as the potion roll (the user, 2026-12-10; reported by GitHub user Yu-feng-Li,
+//! StS-Apotheosis/Apotheosis issue #11): the env's history scalar shows the **public** counter,
+//! the value the player could know (the counter before the first hidden draw, moved since by
+//! every shown COMMON), and the determinizer rolls the hidden rarities again in each world from
+//! the record (the counter before them, the cards rolled, the room's rarity bands at the draw)
+//! and replays the shown COMMONs after them. The record holds public facts alone (the hidden
+//! part is the true counter itself). It ends when the counter is public again: any RARE reset
+//! (`getRewardCards`' and `getColorlessRewardCards`'); an act's start does not reset the counter
+//! and keeps it. At most [`HIDDEN_CARD_DRAWS`] hidden draws stack: each source comes once a run,
+//! Neow's potions and a Neow swap to Calling Bell exclude each other, and a boss chest's Bell
+//! follows the boss's card reward, whose RAREs end any record; so at most one of Neow's or the
+//! Bell's, then Cauldron's.
 
 use crate::cards::CardRef;
 
@@ -51,6 +74,8 @@ pub struct Know {
     pub draw: DrawKnow,
     /// The act's hidden potion roll, if any (module docs).
     pub potion_roll: Option<HiddenPotionRoll>,
+    /// The card rarities rolled unseen since the counter was last public, if any (module docs).
+    pub card_roll: Option<HiddenCardRoll>,
 }
 
 /// A potion roll whose result the player never saw (module docs): the ±10 it moved
@@ -60,6 +85,195 @@ pub struct Know {
 pub struct HiddenPotionRoll {
     pub delta: i32,
     pub chance: i32,
+}
+
+/// Most hidden card draws one [`HiddenCardRoll`] holds: Neow's or Calling Bell's, then
+/// Cauldron's (module docs).
+pub const HIDDEN_CARD_DRAWS: usize = 2;
+
+/// The card rarities rolled where the player never saw them (module docs), since
+/// `cardBlizzRandomizer` was last public: all of it public facts, so that the determinizer can
+/// roll them again and the env can show the public counter. `cardBlizzRandomizer` itself (the
+/// true value) is the hidden part.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HiddenCardRoll {
+    /// `cardBlizzRandomizer` before the first hidden draw (public then).
+    pub start: i32,
+    /// The hidden draws, oldest first: `draws[..len]`.
+    pub draws: [HiddenCardDraw; HIDDEN_CARD_DRAWS],
+    pub len: u8,
+}
+
+/// One hidden card draw of a [`HiddenCardRoll`]: `n` rarities `rollRarity` rolled
+/// (`cardRng.random(99)` plus the counter) against the room's bands at the draw
+/// (`abstract_room::card_rarity_bands`: below `rare` a RARE, at or past `rare + uncommon` a
+/// COMMON, else UNCOMMON), and the COMMONs the player was shown after it (before the next one).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HiddenCardDraw {
+    pub n: u8,
+    pub rare: i32,
+    pub uncommon: i32,
+    pub shown: u32,
+}
+
+/// `cardBlizzRandomizer` after `k` COMMONs from `c` (J:dungeons/AbstractDungeon.java:1545-1551:
+/// `-= cardBlizzGrowth`, then `<= cardBlizzMaxOffset` sets it to the floor), `k` times.
+pub fn after_commons(c: i32, k: u32) -> i32 {
+    use crate::dungeons::abstract_dungeon::{CARD_BLIZZ_GROWTH, CARD_BLIZZ_MAX_OFFSET};
+    if k == 0 {
+        return c;
+    }
+    let c = c.saturating_sub((k as i32).saturating_mul(CARD_BLIZZ_GROWTH));
+    c.max(CARD_BLIZZ_MAX_OFFSET)
+}
+
+impl HiddenCardRoll {
+    /// The draws, oldest first.
+    pub fn draws(&self) -> &[HiddenCardDraw] {
+        &self.draws[..self.len as usize]
+    }
+
+    /// The counter the player can know: [`HiddenCardRoll::start`] moved by every shown COMMON
+    /// since (the hidden draws left out).
+    pub fn public(&self) -> i32 {
+        let shown = self
+            .draws()
+            .iter()
+            .fold(0u32, |a, d| a.saturating_add(d.shown));
+        after_commons(self.start, shown)
+    }
+
+    /// The counter after every hidden draw rolled as `rarities` says (one call per rarity, the
+    /// draw and the counter before the roll given; it returns the rarity) and every shown COMMON
+    /// replayed: the determinizer's re-roll ([`crate::determinize`]) and the tests'.
+    pub fn replay(
+        &self,
+        mut rarity: impl FnMut(&HiddenCardDraw, i32) -> crate::generated::enums::CardRarity,
+    ) -> i32 {
+        use crate::dungeons::abstract_dungeon::CARD_BLIZZ_START_OFFSET;
+        use crate::generated::enums::CardRarity;
+        let mut c = self.start;
+        for d in self.draws() {
+            for _ in 0..d.n {
+                match rarity(d, c) {
+                    CardRarity::Common => c = after_commons(c, 1),
+                    CardRarity::Rare => c = CARD_BLIZZ_START_OFFSET,
+                    _ => {}
+                }
+            }
+            c = after_commons(c, d.shown);
+        }
+        c
+    }
+
+    /// Whether some outcome of the hidden draws leaves the counter at `c`: every rarity a roll
+    /// (`cardRng.random(99)`, 0 to 99, plus the counter) can reach in its draw's bands, the shown
+    /// COMMONs replayed. Public facts alone: the state reader's test of a replica's record
+    /// against a state's counter (`canonical::load::hints`).
+    pub fn can_leave(&self, c: i32) -> bool {
+        use crate::dungeons::abstract_dungeon::CARD_BLIZZ_START_OFFSET;
+        let mut now = vec![self.start];
+        for d in self.draws() {
+            for _ in 0..d.n {
+                let mut next = Vec::with_capacity(now.len() * 3);
+                for &x in &now {
+                    let (lo, hi) = (x as i64, x as i64 + 99);
+                    let (rare, common) = (d.rare as i64, d.rare as i64 + d.uncommon as i64);
+                    if lo < rare {
+                        next.push(CARD_BLIZZ_START_OFFSET);
+                    }
+                    if hi >= common {
+                        next.push(after_commons(x, 1));
+                    }
+                    if lo.max(rare) < (hi + 1).min(common) {
+                        next.push(x);
+                    }
+                }
+                next.sort_unstable();
+                next.dedup();
+                now = next;
+            }
+            for x in &mut now {
+                *x = after_commons(*x, d.shown);
+            }
+        }
+        now.contains(&c)
+    }
+}
+
+/// What [`begin_hidden_card_draw`] saw before a reward screen's setup that draws a card reward
+/// the caller then takes off the screen unseen.
+#[derive(Clone, Copy, Debug)]
+pub struct HiddenCardStart {
+    prior: Option<HiddenCardRoll>,
+    before: i32,
+    rare: i32,
+    uncommon: i32,
+}
+
+/// Not Java (module docs): called before the reward screen's setup whose card reward the caller
+/// removes unseen (Neow's THREE_SMALL_POTIONS, Cauldron's `onEquip`, Calling Bell's `update`).
+/// Takes the record out while the hidden draw runs (its COMMONs are not shown and its RARE does
+/// not make the counter public) and notes the counter and the room's rarity bands;
+/// [`end_hidden_card_draw`] puts it back with the draw added. A record already there (Neow's or
+/// the Bell's, at Cauldron's purchase) means the counter the draw reads carries a hidden part: a
+/// read of the world (`crate::world`). The setup draws one card reward in these rooms (Prayer
+/// Wheel's second is a monster room's alone, where no opener runs in a game: Cauldron is bought
+/// in a shop, the Bell is had at the boss chest or Neow; the Bell clears every card item, whose
+/// cards its caller sums).
+pub fn begin_hidden_card_draw(g: &mut crate::Game) -> HiddenCardStart {
+    let prior = g.know.card_roll.take();
+    if prior.is_some() {
+        crate::world::mark(g, crate::world::WorldRead::CardRoll); // not Java: crate::world
+    }
+    let (rare, uncommon) = crate::rooms::abstract_room::card_rarity_bands(g);
+    HiddenCardStart {
+        prior,
+        before: g.rng.card_blizz_randomizer,
+        rare,
+        uncommon,
+    }
+}
+
+/// Not Java (module docs): the card reward of `n` cards the setup drew is off the screen unseen
+/// (`n` 0: there was none, nothing was rolled): the record of [`begin_hidden_card_draw`] back,
+/// with this draw added.
+pub fn end_hidden_card_draw(g: &mut crate::Game, s: HiddenCardStart, n: usize) {
+    if n == 0 {
+        g.know.card_roll = s.prior;
+        return;
+    }
+    let mut r = s.prior.unwrap_or(HiddenCardRoll {
+        start: s.before,
+        draws: [HiddenCardDraw::default(); HIDDEN_CARD_DRAWS],
+        len: 0,
+    });
+    let d = HiddenCardDraw {
+        n: n.min(u8::MAX as usize) as u8,
+        rare: s.rare,
+        uncommon: s.uncommon,
+        shown: 0,
+    };
+    // Neow's or the Bell's, then Cauldron's (module docs): a third cannot come.
+    debug_assert!(
+        (r.len as usize) < HIDDEN_CARD_DRAWS,
+        "a third hidden card draw"
+    );
+    if (r.len as usize) < HIDDEN_CARD_DRAWS {
+        r.draws[r.len as usize] = d;
+        r.len += 1;
+    }
+    g.know.card_roll = Some(r);
+}
+
+/// Not Java (module docs): a COMMON the player is shown moved `cardBlizzRandomizer`
+/// (`getRewardCards`): the public counter moves with it.
+pub fn shown_common(g: &mut crate::Game) {
+    if let Some(r) = g.know.card_roll.as_mut()
+        && let Some(d) = r.draws[..r.len as usize].last_mut()
+    {
+        d.shown = d.shown.saturating_add(1);
+    }
 }
 
 /// The draw-pile cards whose position is public, by offset from the top (0 = the next card
