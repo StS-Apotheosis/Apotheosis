@@ -3,7 +3,8 @@
 //! A boss relic whose `onEquip` shows Curse of the Bell on a confirmation grid (its confirm
 //! obtains the curse); its `update()` poll then opens COMBAT_REWARD with three screenless relics
 //! (common, uncommon, rare on `relicRng`) as soon as no screen is up, in whatever room it is
-//! (DESIGN §4.9).
+//! (DESIGN §4.9). The card reward that screen's setup draws is cleared unseen: its rarities are a
+//! hidden draw of `crate::know`.
 
 use crate::cards::abstract_card;
 use crate::dungeons::abstract_dungeon;
@@ -60,14 +61,28 @@ impl RelicClass for CallingBell {
     /// TreasureRoom or RestRoom, which the next line drops), `rewards.clear()`, a RELIC item of
     /// `returnRandomScreenlessRelic` for COMMON, UNCOMMON and RARE in that order (`relicRng`),
     /// `positionRewards()`, the Proceed label (text), `cardsReceived = true`, `rewardPopOutTimer`
-    /// (readiness). The click on the relic's own hitbox (a sound and a flash) is display.
+    /// (readiness). The click on the relic's own hitbox (a sound and a flash) is display. Not
+    /// Java: the dropped card reward's rarities moved `cardBlizzRandomizer` unseen (the boss
+    /// chest's room, `TreasureRoomBoss`, is no `TreasureRoom`; Neow's room after a boss swap),
+    /// recorded as hidden (`crate::know`, `g.know.card_roll`).
     fn update(g: &mut Game, i: usize) {
         if !Self::f(g, i).cards_received && !g.ui.is_screen_up {
+            let hidden = crate::know::begin_hidden_card_draw(g);
             combat_reward_screen::open(g);
             if g.error.is_some() {
+                crate::know::end_hidden_card_draw(g, hidden, 0);
                 return;
             }
+            // Every card item goes (their rarities rolled one after the other, in one room).
+            let unseen =
+                g.ui.combat_reward
+                    .rewards
+                    .iter()
+                    .filter(|it| it.ty == crate::rewards::reward_item::RewardType::Card)
+                    .map(|it| it.cards.len())
+                    .sum();
             g.ui.combat_reward.rewards.clear();
+            crate::know::end_hidden_card_draw(g, hidden, unseen);
             for tier in [RelicTier::Common, RelicTier::Uncommon, RelicTier::Rare] {
                 let r = abstract_dungeon::return_random_screenless_relic(g, tier);
                 g.ui.combat_reward.rewards.push(RewardItem::relic(r));

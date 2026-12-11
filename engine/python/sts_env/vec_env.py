@@ -389,7 +389,9 @@ combat episodes alike: ``scalars`` 43-45 ``event_chance_monster``, ``event_chanc
 ``event_chance_treasure`` (the ``?`` room's running chances as integer per mille of the float,
 rounded: 100, 30 and 20 at an act's start, each +100, +30, +20 per ``?`` roll with another
 outcome and back to its start value on its own), 46 ``card_blizz_randomizer`` (5 at a run's start
-and after a rare reward card, -1 per common down to -40) and 47 ``blizzard_potion_mod`` (0 at an
+and after a rare reward card, -1 per common down to -40; the card rewards Neow's three small potions,
+Cauldron's purchase and Calling Bell draw and hide are left out: the column is the public value, the counter
+before them moved by the commons shown since, until a rare) and 47 ``blizzard_potion_mod`` (0 at an
 act's start, -10 per potion drop, +10 per fight without one; one exception: Colosseum's first
 fight rolls a potion whose result is never shown, so the column keeps the last public value, the
 mod less that roll, until the next act). A combat scenario shows its row's counters and an act's

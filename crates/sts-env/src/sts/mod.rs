@@ -2580,6 +2580,9 @@ impl StsGame {
             Ok(mut g) => {
                 // (The episode's marks go on in the game that takes its place: `sts_engine::world`.)
                 g.world.add(&self.g.world);
+                // The spec carries the true `cardBlizzRandomizer`; the record of its hidden part
+                // (`sts_engine::know`, the env's public value) goes on with it.
+                g.know.card_roll = self.g.know.card_roll;
                 self.g = g;
             }
             Err(_) => {

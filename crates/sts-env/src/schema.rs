@@ -178,7 +178,12 @@ use serde_json::{Value, json};
 /// counters and an act's start chances). One exception (M5, the user's convention of
 /// 2026-10-06): Colosseum's first fight rolls a potion whose result is never shown
 /// (`rewardAllowed` false), so `blizzard_potion_mod` shows the last public value, the mod less
-/// that roll's ±10 (`g.know.potion_roll`), until the next act's start zeroes it.
+/// that roll's ±10 (`g.know.potion_roll`), until the next act's start zeroes it. The same
+/// convention since 2026-12-10 (GitHub issue StS-Apotheosis/Apotheosis #11, Yu-feng-Li's
+/// report): Neow's THREE_SMALL_POTIONS, Cauldron's purchase and Calling Bell draw a card reward
+/// the player never sees, so `card_blizz_randomizer` shows the counter before it moved by the COMMONs
+/// shown since (`g.know.card_roll`), until a RARE resets it (no schema bump: the column's
+/// meaning, the public counter, is unchanged).
 /// Nothing frozen moves (the meta part is unfrozen); every other column equals 1.10's, so a
 /// declared determinism change: the vecenv suites' hashes move through `schema_version` and the
 /// five columns.

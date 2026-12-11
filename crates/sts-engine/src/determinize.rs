@@ -12,8 +12,10 @@
 //! before its screen showed it, the events' pre-rolled private fields (Dead Adventurer's search
 //! order, the Wheel's result at the spin button, Match and Keep's unrevealed board, The Joust's
 //! `ownerWins` on its JOUST screen, and each later event's own,
-//! [`crate::events::EventClass::determinize`]), and Colosseum's hidden potion roll (the ±10 its
-//! first fight moved `blizzardPotionMod` by, `g.know.potion_roll`). **What is kept** because the
+//! [`crate::events::EventClass::determinize`]), Colosseum's hidden potion roll (the ±10 its
+//! first fight moved `blizzardPotionMod` by, `g.know.potion_roll`), and the card rarities rolled
+//! unseen by Neow's THREE_SMALL_POTIONS, Cauldron's purchase and Calling Bell
+//! (`cardBlizzRandomizer` while `g.know.card_roll` holds them). **What is kept** because the
 //! player's history determines it, though the observation forgets it (D2): the pools' contents,
 //! the event lists, the `?` chances, the two pity counters (less a hidden roll's part), the purge
 //! cost, the map, the boss, every open screen's items, the current fight (a list's head while
@@ -57,7 +59,13 @@
 //! pools' contents, the rejects and an unseen shop stock removed; a closed chest's
 //! `randomizeReward`; an unseen shop stock by `new Merchant()`; the events' fields by their
 //! classes' generators ([`crate::events::EventClass::determinize`]); the hidden potion roll by
-//! `addPotionToRewards`' own draw, `potionRng.random(0, 99)` against its recorded chance.
+//! `addPotionToRewards`' own draw, `potionRng.random(0, 99)` against its recorded chance; the
+//! hidden card rarities by `rollRarity`'s own draw, `cardRng.random(99)` plus the counter against
+//! the bands recorded at the hidden draw (the room's then, not the current one), from the
+//! counter recorded before it, the shown COMMONs after it replayed (before an unseen shop's
+//! stock, whose rarity rolls read the counter). Both hidden rolls are drawn from their prior,
+//! not conditioned on what the player has seen since (later reward rarities, later potion
+//! drops, which the true values bias).
 //!
 //! **Determinization is a function of the seed and the public history alone.** The unknown
 //! draw cards are first put in a canonical order (by handle, which creation order makes public),
@@ -217,6 +225,8 @@ pub fn determinize_run(g: &mut Game, seed: u64) {
     regenerate_relic_pools(g);
     redraw_hidden_reward_relics(g);
     chests::redetermine(g);
+    // (Before an unseen stock's regeneration: its rarity rolls read the counter.)
+    redetermine_hidden_card_roll(g);
     if g.room.class == RoomClass::ShopRoom
         && g.room
             .shop
@@ -290,6 +300,25 @@ fn redetermine_hidden_potion_roll(g: &mut Game) {
         delta,
         chance: r.chance,
     });
+}
+
+/// The hidden card rarities (`crate::know`, `g.know.card_roll`): the record kept (public facts
+/// alone), the counter rebuilt from it: from the counter before the first hidden draw, each
+/// hidden rarity rolled again as `rollRarity` rolls it (J:dungeons/AbstractDungeon.java:1707-1711:
+/// `cardRng.random(99)` plus the counter) on the determinized `cardRng`, against the bands of the
+/// room the draw was in (`getCardRarity`'s, recorded), moving the counter as `getRewardCards`
+/// does (:1545-1557: a COMMON −1 to the floor, a RARE back to 5), then the shown COMMONs after
+/// the draw. Only the rarity rolls: the hidden cards themselves and their upgrade rolls move no
+/// counter.
+fn redetermine_hidden_card_roll(g: &mut Game) {
+    let Some(r) = g.know.card_roll else {
+        return;
+    };
+    let c = r.replay(|d, c| {
+        let roll = rng!(g, CardRng.random(99), site!("AbstractDungeon#rollRarity"));
+        crate::rooms::abstract_room::rarity_in_bands(roll.wrapping_add(c), d.rare, d.uncommon)
+    });
+    g.rng.card_blizz_randomizer = c;
 }
 
 /// The unknown cards in canonical order, permuted, and written back over the unknown positions.

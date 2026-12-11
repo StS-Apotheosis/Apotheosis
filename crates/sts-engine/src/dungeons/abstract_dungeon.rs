@@ -611,7 +611,8 @@ pub fn dungeon_transition_setup(g: &mut Game) {
     g.det.elite = crate::game::ListRecord::default();
     g.det.boss = crate::game::BossRecord::default();
     g.rng.blizzard_potion_mod = 0;
-    // Not Java: a hidden potion roll's record ends with the mod it moved (`crate::know`).
+    // Not Java: a hidden potion roll's record ends with the mod it moved (`crate::know`). The
+    // hidden card rarities' (`know.card_roll`) stays, as `cardBlizzRandomizer` does.
     g.know.potion_roll = None;
     if g.ascension_level >= 5 {
         // MathUtils.round((maxHealth - currentHealth) * 0.75F): isub, i2f, fmul, round(F)
@@ -1879,8 +1880,13 @@ pub fn get_card_on(
 /// `rollRarity()` (:1722-1724) → `rollRarity(cardRng)` (:1707-1711): `cardRng.random(99)` plus
 /// `cardBlizzRandomizer`, then the room's `getCardRarity(roll)`. The `currMapNode == null`
 /// fallback (:1712-1720: 3% rare, 40% rare-or-uncommon) is for a dungeon without a node, which
-/// the engine never has (a scenario enters its room at step 6; a run has Neow's node).
+/// the engine never has (a scenario enters its room at step 6; a run has Neow's node). Not Java:
+/// the counter read carries a hidden draw's part while `g.know.card_roll` holds one
+/// (`crate::know`): a mark of the world signature.
 pub fn roll_rarity(g: &mut Game) -> CardRarity {
+    if g.know.card_roll.is_some() {
+        crate::world::mark(g, crate::world::WorldRead::CardRoll); // not Java: crate::world
+    }
     let mut roll = rng!(g, CardRng.random(99), site!("AbstractDungeon#rollRarity"));
     roll = roll.wrapping_add(g.rng.card_blizz_randomizer);
     abstract_room::get_card_rarity(g, roll)
@@ -2074,9 +2080,16 @@ pub fn get_reward_cards(g: &mut Game) -> Option<Vec<CardRef>> {
                 if g.rng.card_blizz_randomizer <= CARD_BLIZZ_MAX_OFFSET {
                     g.rng.card_blizz_randomizer = CARD_BLIZZ_MAX_OFFSET;
                 }
+                // Not Java: a shown COMMON moves the public counter too (`crate::know`; a hidden
+                // draw runs with the record taken out).
+                crate::know::shown_common(g);
             }
             CardRarity::Uncommon => {}
-            CardRarity::Rare => g.rng.card_blizz_randomizer = CARD_BLIZZ_START_OFFSET,
+            CardRarity::Rare => {
+                g.rng.card_blizz_randomizer = CARD_BLIZZ_START_OFFSET;
+                // Not Java: the counter is public again (`crate::know`).
+                g.know.card_roll = None;
+            }
             // logger.info("WTF?"): getCardRarity never returns another rarity.
             CardRarity::Basic | CardRarity::Special | CardRarity::Curse => {}
         }
@@ -2178,6 +2191,8 @@ pub fn get_colorless_reward_cards(g: &mut Game) -> Option<Vec<CardRef>> {
             CardRarity::Rare => {
                 let c = get_colorless_card_from_pool(g, rarity);
                 g.rng.card_blizz_randomizer = CARD_BLIZZ_START_OFFSET;
+                // Not Java: the counter is public again (`crate::know`).
+                g.know.card_roll = None;
                 c
             }
             // logger.info("WTF?"): rollRareOrUncommon returns no other rarity.
