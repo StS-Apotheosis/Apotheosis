@@ -670,7 +670,10 @@ macro_rules! cov {
     ($g:expr, $key:expr) => {{
         #[cfg(feature = "coverage")]
         {
-            $g.coverage.hit($key);
+            // A script run hypothetically reaches nothing (`crate::move_dist`).
+            if !$g.probe.on {
+                $g.coverage.hit($key);
+            }
         }
         #[cfg(not(feature = "coverage"))]
         {
@@ -712,7 +715,10 @@ macro_rules! cov_leaf {
                 leaf < $crate::monsters::ai_leaves(monster).len(),
                 "cov_leaf!: {monster:?} declares no AI_LEAVES entry {leaf}"
             );
-            $g.coverage.hit_leaf(monster, leaf);
+            // A script run hypothetically reaches nothing (`crate::move_dist`).
+            if !$g.probe.on {
+                $g.coverage.hit_leaf(monster, leaf);
+            }
         }
         #[cfg(not(feature = "coverage"))]
         {

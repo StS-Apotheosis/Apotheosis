@@ -247,6 +247,18 @@ pub struct MonsterGroup {
     /// The lists of the monsters this group can still spawn ([`MonsterGroup::reserve_spawns`]);
     /// [`MonsterGroup::push_new`] takes one for each monster object it builds. Not Java state.
     pub spare: Vec<MonsterBufs>,
+    /// Not Java: under Runic Dome, what the player knows of each monster's current move
+    /// ([`crate::move_dist::Belief`]). Empty in a game without Dome; game logic never reads it,
+    /// and it is never dumped (the canonical state and its hash do not see it). It does take
+    /// part in this struct's derived equality, like `spare`, and so does `hidden`: nothing
+    /// compares two groups (a `Game` has no equality).
+    pub beliefs: Vec<crate::move_dist::Belief>,
+    /// Not Java: the group records beliefs: the player held Runic Dome when it was built
+    /// (`crate::move_dist::reserve`, on the reset path; a state reader sets it for the state it
+    /// read, `crate::move_dist::after_load`). The one thing the hooks of `set_move`, `roll_move`
+    /// and `take_turn` test in a game without Dome; game logic never reads it otherwise, and it
+    /// is never dumped.
+    pub hidden: bool,
     /// The next spawn ordinal (kept when a new group replaces this one).
     pub next_ref: u16,
     /// Bumped whenever a monster group is built ([`MonsterGroup::begin_group`]): the canonical
@@ -258,6 +270,8 @@ crate::clone_fields!(MonsterGroup {
     list,
     pending,
     spare,
+    beliefs,
+    hidden,
     next_ref,
     combat_epoch,
 });
@@ -282,6 +296,8 @@ impl MonsterGroup {
         self.list.reserve(cap);
         self.pending.clear();
         self.pending.reserve(2);
+        self.beliefs.clear();
+        self.hidden = false;
         self.combat_epoch = self.combat_epoch.wrapping_add(1);
     }
 
@@ -337,6 +353,7 @@ impl MonsterGroup {
             });
         }
         self.pending.clear();
+        self.beliefs.clear();
     }
 
     /// Reserves, on the reset path (`getEncounter`, once the group is built), the lists of every
@@ -534,6 +551,24 @@ pub trait MonsterClass: Registered {
     fn respawns_without_bound() -> bool {
         false
     }
+
+    /// **Not Java** ([`crate::move_dist`], "Auditing a class"): whether someone has read this
+    /// class's `get_move`, every other place that sets its move and its `take_turn`, written the
+    /// [`MonsterClass::script_after`] it needs, and its distribution tests pass. Until then the
+    /// class's distributions are the defaults' (a roll after every turn), right or not.
+    const MOVE_DIST_AUDITED: bool = false;
+
+    /// **Not Java** ([`crate::move_dist`]): the class's move-setting code that follows the
+    /// execution of move `a`, for a hypothetical run under a probe on the monster as it stands
+    /// with `a` set: the changes `takeTurn(a)` makes to the AI fields the script reads, then
+    /// what sets the next move. The default is the common turn, no change and a
+    /// `RollMoveAction` ([`crate::move_dist::then_roll`]); a `takeTurn` that sets the next move
+    /// itself sets it here the same way (with the same `aiRng` draw, if it draws), and a move
+    /// with no successor (an escape, a split) sets nothing. It writes only its own monster and
+    /// queues nothing.
+    fn script_after(g: &mut Game, m: MonRef, _a: &EnemyMoveInfo) {
+        crate::move_dist::then_roll(g, m);
+    }
 }
 
 /// `AbstractMonster` itself: the base bodies, for a monster whose class is not in the list.
@@ -690,6 +725,16 @@ macro_rules! monster_classes {
             }
         }
 
+        /// Whether a class's move distributions are audited
+        /// ([`MonsterClass::MOVE_DIST_AUDITED`]).
+        pub fn move_dist_audited(id: MonsterId) -> bool {
+            match id {
+                $( MonsterId::$id => <$t as MonsterClass>::MOVE_DIST_AUDITED, )*
+                #[allow(unreachable_patterns)]
+                _ => false,
+            }
+        }
+
         /// Whether `ai` is the variant of class `id`.
         pub fn ai_matches(id: MonsterId, ai: &MonsterAi) -> bool {
             match ai {
@@ -798,7 +843,17 @@ pub fn take_turn(g: &mut Game, m: MonRef) {
     let (id, mv) = (mo.id, mo.next_move);
     mo.know.record(mv);
     cov_move!(g, id, mv);
+    // Not Java (`crate::move_dist`): in a group built under Runic Dome the executed move is
+    // public from here, and a turn that sets the next move itself fixes its belief.
+    if g.mons.hidden {
+        crate::move_dist::before_turn(g, m);
+    }
     monster_dispatch!(id => take_turn(g, m))
+}
+
+/// [`MonsterClass::script_after`] of the class of `m` (not Java; `crate::move_dist`).
+pub fn script_after(g: &mut Game, m: MonRef, a: &EnemyMoveInfo) {
+    monster_dispatch!(g.mons.get(m).id => script_after(g, m, a))
 }
 
 /// `getMove(num)`.

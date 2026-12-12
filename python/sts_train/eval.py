@@ -2273,9 +2273,11 @@ def without_key_forfeit(config: dict | None) -> dict | None:
     none): the one way every evaluation-side config is derived from a training one (``ppo.py``'s in-run evaluation without
     ``--eval-env-config``, `load_checkpoint` for eval.py, critic_rows and distill_dump, export_numpy's parity and the bridge's
     shadow env). The key forfeit (schema 1.25; ``ppo.py``'s module docs "The key forfeit") is a training rule: an evaluation
-    never forfeits."""
+    never forfeits. A stored config that shows Runic Dome's intents is refused here (`check_no_dome_intents_shown`); one
+    without the key, or with it false, is returned as before."""
     from .rewards import key_forfeit_on
 
+    check_no_dome_intents_shown(config, "the stored env config")
     if not key_forfeit_on(config):
         return config
     return {**config, "sts": {k: v for k, v in config["sts"].items() if k != "key_forfeit"}}
@@ -2292,6 +2294,21 @@ def check_no_key_forfeit(config: dict, flag: str) -> None:
     if key_forfeit_on(config):
         raise SystemExit(f"{flag} sets \"key_forfeit\": the key forfeit is a training rule (it ends runs that can no longer hold "
                          "the three keys): evaluate without it")
+
+
+def check_no_dome_intents_shown(config: dict | None, where: str) -> None:
+    """The env's ``"sts": {"dome_intents_shown": true}`` (`StsConfig::dome_intents_shown`; stage 0 of the Runic Dome chapter,
+    docs/research/2026-12-11-runic-dome-intent-tokens-handoff.md) is a research-only switch that shows what the game hides
+    under Runic Dome (the monsters' intents): never on in training, and set only explicitly by an analysis harness on its own
+    config (the stage 0 harness merges it with ``--env-extra`` after deriving its config). A stored config with it (a
+    checkpoint's, a dump's, a fit's ``refit_env_config``) is refused by `without_key_forfeit`, the derivation of every
+    evaluation-side config from a stored one, so the key never travels into an evaluation, an export's ``agent.json`` or the
+    bridge's shadow (which would then read the real game's hidden intents). Absent or false: nothing to refuse. Raises
+    SystemExit naming ``where``."""
+    if config and config.get("game", "sts") == "sts" and (config.get("sts") or {}).get("dome_intents_shown"):
+        raise SystemExit(f"{where} sets \"dome_intents_shown\": a research-only env switch that shows what the game hides under "
+                         "Runic Dome (the monsters' intents), set only explicitly by an analysis harness on its own config, never "
+                         "stored with a checkpoint or a data set (docs/research/2026-12-11-runic-dome-intent-tokens-handoff.md)")
 
 
 def episode_of_config(config: dict) -> str:

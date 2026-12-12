@@ -277,6 +277,38 @@ impl MonsterClass for TheGuardian {
     /// it).
     const AI_LEAVES: &'static [&'static str] = &["open_CHARGE_UP", "closed_ROLL_ATTACK"];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` runs once (the spawn's roll, no
+    /// draw); every later move is set by `takeTurn` itself, a fixed cycle
+    /// ([`TheGuardian::script_after`]), or by the mode shift (`changeState("Defensive Mode")`:
+    /// CLOSE_UP with its intent at once, a trigger the player sees).
+    const MOVE_DIST_AUDITED: bool = true;
+
+    /// Not Java (`crate::move_dist`): the sets of `takeTurn()`'s seven `use*` methods
+    /// (:155-212), with their arguments. Nothing here reads `isOpen`: a mode shift before the
+    /// move executes replaces it (CLOSE_UP), which the distributions read when it has happened.
+    fn script_after(g: &mut Game, m: MonRef, a: &crate::monsters::EnemyMoveInfo) {
+        match a.next_move {
+            CLOSE_UP => {
+                let base = g.mons.get(m).damage[1].base;
+                abstract_monster::set_move_dmg(g, m, ROLL_ATTACK, Intent::Attack, base);
+            }
+            FIERCE_BASH => {
+                abstract_monster::set_move_named(g, m, VENT_STEAM, Intent::StrongDebuff);
+            }
+            ROLL_ATTACK => {
+                let dmg = Self::f(g, m).twin_slam_damage;
+                abstract_monster::set_move(g, m, TWIN_SLAM, Intent::AttackBuff, dmg, 2, true);
+            }
+            TWIN_SLAM | VENT_STEAM => set_whirlwind(g, m),
+            WHIRLWIND => set_charge_up(g, m),
+            CHARGE_UP => {
+                let base = g.mons.get(m).damage[0].base;
+                abstract_monster::set_move_dmg(g, m, FIERCE_BASH, Intent::Attack, base);
+            }
+            _ => {}
+        }
+    }
+
     /// `usePreBattleAction()` (:114-124): Mode Shift at `dmgThreshold` (the three-argument
     /// ApplyPowerAction), then "Reset Threshold". The music and the boss-seen flag are audio and
     /// profile.

@@ -871,7 +871,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     from .recent import Recent
     from .compare import card_costs, compare
     from .recover import decision_index, input_index
-    from .translate import Translator, Unsupported
+    from .translate import Translator, Unsupported, offered
 
     # A resumed run (the job's ``attach``: `attach_run`, then the attach below): the bridge mod presses Continue on the
     # save and the shadow adopts the loaded game's state; else the job's seeded run from Neow (`start_run`).
@@ -967,9 +967,12 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     # How many polls a check or a scheduled adoption gives the reply (``launch --recover-check-polls``: a real-game run
     # that waits longer tells "the mod answers a little later" from "a blocker that never clears").
     probe_polls = max(1, int(job.get("recover_check_polls") or PROBE_POLLS))
+    # The refusal's resync under autoplay (`refusal`): its own switch, apart from ``recover`` (launch's
+    # ``--refusal-resync``, `recover.REFUSAL_RESYNC` its default; a job without the key: off).
+    refusal_on = bool(job.get("refusal_resync"))
     rq = None
     fields_digest = None
-    if recovery != "off" or check_every or adopt_every or attach:
+    if recovery != "off" or check_every or adopt_every or attach or refusal_on:
         ask = getattr(link, "canon_request", None)  # (the fake game's end of the wire: tests/fake_game.py)
         if ask is None and job.get("canon_port"):
             from .hud import Sender
@@ -992,7 +995,8 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
             else:
                 rq = recover.Requests(ask, link, out, link.log)
                 link.log(f"recover: {recovery}" + (f", the game's state checked every {check_every} decisions" if check_every else "")
-                         + (f", adopted every {adopt_every} decisions" if adopt_every else ""))
+                         + (f", adopted every {adopt_every} decisions" if adopt_every else "")
+                         + (", a refused command resynced (refusal_resync)" if refusal_on else ""))
                 if mod.get("version", 1) < recover.WIDE_MOD_VERSION:
                     # (Said once: an older mod simply recovers at fewer moments.)
                     link.log(f"recover: the bridge mod is version {mod.get('version', 1)}: it writes the game's state only at a "
@@ -1554,6 +1558,92 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
         human)."""
         return lost_run(why) if adv is not None and not autoplay(msg) else rep
 
+    refused_at = [None]  # the decision whose refused command the game's state was last asked for (`refusal`)
+
+    def refusal(x: str, cmd: str, kind: str, error: str | None = None) -> dict:
+        """Under autoplay the game will not take the bridge's command ``cmd`` (engine input ``x`` at the replica's decision
+        ``kind``, the replica not yet past it): its verb is not among the ``available_commands`` of the message the
+        decision was made on (`translate.offered`; nothing is sent), or the game answered it with ``error`` (``msg`` is
+        then the game's state asked for after it). Mostly the game hid or showed a button otherwise than the shadow,
+        which CommunicationMod's message does not show but its commands do: a frame-timing race in the real game (issue
+        #13: a boss relic whose ``onEquip`` opens a screen, Tiny House's reward screen, where on a fast frame the boss
+        relic screen hid the overlay cancel button after Tiny House showed it, AbstractRelic.java:347-358,
+        BossRelicSelectScreen.java:92-99; the engine models the order of a normal frame rate and stays as it is).
+
+        **The resync** (its own switch, the job's ``refusal_resync``: launch's ``--refusal-resync``, on by default (the
+        user's decision, 2026-12-11), `recover.REFUSAL_RESYNC`; the one exception under autoplay to the user's rule that a resync is
+        automatic when a human plays and off by default under autoplay, whatever ``recover`` says): the game's state is
+        asked for and adopted (`adopt_reply`) with its side values (the overlay's ``ui.cancel_hidden`` and
+        ``ui.proceed_hidden``, which the engine's reader loads), and the decision is made again on it (`_Adopted`; the
+        agent's own action that never reached the game is not counted, `Shadow.adopt`'s ``unsent``). Taken when the
+        adopted replica no longer allows ``x`` (the game's state explains the refusal), or when it does but the game's
+        newest message now offers the command (the message the decision was made on was older: one more round), at most
+        once a decision (``refused_at``: a second refusal at the same decision stops, never a loop); recorded in
+        ``resyncs`` (class ``refused``: the command, what the game offered, the side values that differed, ``retry``)
+        and in ``recover.ndjson`` (a request ``refused``). Otherwise (the switch off, no wire, the asking stopped, no
+        reply, an adoption that does not explain the game, a state that still allows ``x`` while the game still does not
+        take it) the run stops with a report (class ``refused``, `refused_why`). Returns that report, or raises
+        `_Adopted`."""
+        d = decision_index(sh)
+        floor = sh.replica_state()["run"]["floor"]
+        offers = list(msg.get("available_commands") or [])
+        said = refused_said(cmd, x, kind, floor, offers, error)
+
+        def stop(reason: str) -> dict:
+            why = refused_why(said, reason, cmd, floor, error, advisor=adv is not None)
+            link.log(f"refused: {why}")
+            rep = report(why, input=x, command=cmd, offers=offers, **({"error": error} if error is not None else {}),
+                         **{"class": "refused"})
+            return give_up(why, rep)
+
+        if not refusal_on:
+            return stop("the refusal's resync is off (--no-refusal-resync)")
+        if rq is None:
+            return stop("the shadow cannot take the game's state (no state from the bridge mod: agent.log says why)")
+        if rq.stopped:
+            return stop(f"the asking for the game's state has stopped this run ({recover.MAX_FAILURES} failures in a "
+                        "row: recover.ndjson)")
+        if refused_at[0] == d:
+            return stop("the game's state, taken at this decision already, left a move the game refuses")
+        refused_at[0] = d
+        link.log(f"refused: {said}: asking the game for its state")
+        before = json.loads(sh.replica.extras_json())
+        if rq.pending is not None:
+            rq.drop("superseded")
+        while not rq.stopped and (not wide or rq.wants(msg)):
+            rq.ask("refused", d, msg, lost=said, command=cmd)
+            got = await_reply(RECOVER_POLLS)
+            if got is None:
+                rq.drop("no_reply")
+                break
+            outcome, moved = adopt_reply(*got, msg)
+            if outcome == "mismatch":
+                return stop("the game's state, adopted, does not explain the game's message")
+            if outcome in ("adopted", "repeat"):
+                if moved:
+                    resume(msg, moved)  # (the game moved on after it wrote its state: a loss, as after any adoption)
+                retry = x in sh.replica.legal
+                if retry and not offered(cmd, msg.get("available_commands")):
+                    return stop("the game's state, adopted, still allows that move and the game still does not take it: "
+                                "no difference explains the refusal")
+                changed = recover.diff_paths(before, json.loads(sh.replica.extras_json()), limit=12)
+                sh.resyncs.append({
+                    "class": "refused", "stream": None, "floor": floor, "input": input_index(sh), "decision": d,
+                    "kind": kind, "engine_input": x, "command": cmd, "offers": offers, "retry": retry,
+                    **({"error": error} if error is not None else {}),
+                    "side_values": [{"path": c["path"], "shadow": c.get("a"), "game": c.get("b")} for c in changed],
+                })
+                link.log(f"resync refused: the shadow took the game's state at decision {decision_index(sh)} "
+                         f"({sh.replica.kind}, floor {floor}; side values apart: "
+                         f"{', '.join(c['path'] for c in changed) or 'none'}): the decision is made again, "
+                         + (f"{x!r} still legal and {cmd!r} offered now (once more)" if retry else f"{x!r} no longer legal"))
+                resume(msg, moved)
+            if outcome != "failed":
+                break
+        return stop("the game's state did not come or could not be taken (recover.ndjson)"
+                    + ("" if recover.may_report(msg) else ": the bridge mod writes none at this screen (version "
+                       f"{recover.mod_version(msg)}; {recover.WIDE_MOD_VERSION} does: java/bridge-mod/build.sh)"))
+
     def probe(d: int, check: bool, adopt: bool) -> dict | None:
         """``--recover-check`` (``check``) and ``--recover-adopt-every`` (``adopt``) at decision ``d`` under autoplay, the
         shadow and the game in step: one request, its reply given ``probe_polls`` polls (`PROBE_POLLS`, or the job's
@@ -2002,6 +2092,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                 eng = sh.replica_state()
                 h = tracker.check(kind, eng, x)
                 hazard_at = {"floor": eng["run"]["floor"], "input": input_index(sh)}
+                n_hazards = len(hazards)  # (a command the game refuses before it is sent leaves no hazard: `refusal`)
                 if h and h not in AFTER_HAZARDS:
                     hazards.append({"hazard": h, **hazard_at})
                 if full and not by_human and enters_beyond_event(kind, eng, x, msg) and not portal_open(msg):
@@ -2038,6 +2129,12 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                     if not by_human:
                         return fail(f"translator exception at {x!r}", input=x, trace=traceback.format_exc())
                     cmd = "(click)"
+                if not by_human and not in_hand and not offered(cmd, msg.get("available_commands")):
+                    # The game does not offer the command's verb where it stands (`refusal`: a button it shows otherwise
+                    # than the shadow): nothing is sent; the game's state is taken and the decision made again, or the run
+                    # stops saying so. (Under the human's hand a refusal is the pause loop's, as ever.)
+                    del hazards[n_hazards:]
+                    return refusal(x, cmd, kind)
                 if job.get("pause") and not by_human and (kind in ("CARD_CHOICE", "CARD_REWARD") or x.startswith("potion")):
                     # For a watcher: hold card choice screens (and potions) on screen a moment.
                     link.log(f"pausing {job['pause']} s before {cmd!r} at {kind}")
@@ -2075,6 +2172,16 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                     msg = state_message()
                     if msg is None:
                         return report("the game closed stdin", input=x, command=cmd)
+                elif not by_human and "error" in msg:
+                    # Under autoplay the game refused a command it offered (CommunicationMod checks its verb, and a choice's
+                    # index or a card's target, as the command arrives): the replica stays before it, and `refusal` takes
+                    # the game's state and decides again, or stops saying so.
+                    error = msg["error"]
+                    del hazards[n_hazards:]
+                    msg = state_message()
+                    if msg is None:
+                        return report("the game closed stdin", input=x, command=cmd, error=error)
+                    return refusal(x, cmd, kind, error)
                 sh.replica.act(x)
                 if "error" not in msg and refused is None:
                     unsent_own = False  # (the game took the input: the agent's own action, if it was, reached the game)
@@ -2150,6 +2257,8 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                         link.log("log panel off: " + traceback.format_exc())
                         recent = None
                 if "error" in msg:
+                    # (The input's own command refused is `refusal`'s, before the replica took it; an error here answered
+                    # a later command of the bridge's: Calling Bell's tip click, a settle's ``wait``.)
                     return fail(f"the game refused {cmd!r}: {msg['error']}", input=x, command=cmd, diffs=diffs)
                 if diffs and in_hand and last:
                     diffs = []  # (`advise` reads the message against the replica itself)
@@ -2304,6 +2413,34 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                      + (f", the env's auto chain to send: {pending}" if pending else "")
                      + (f"; still lost: {relost}" if relost else ""))
             continue
+
+
+def refused_said(cmd: str, x: str, kind: str, floor, offers: list[str], error: str | None = None) -> str:
+    """What the game did with the bridge's command ``cmd`` (`_play`'s ``refusal``): refused it as it arrived (``error``,
+    CommunicationMod's answer) or does not offer it (nothing sent), with the shadow's input ``x``, its decision ``kind``,
+    the floor and what the game offers."""
+    what = f"the game refused {cmd!r} ({error})" if error is not None else f"the game does not offer {cmd!r}"
+    return f"{what} (the shadow's {x!r} at {kind}, floor {floor}; the game offers {', '.join(offers) if offers else 'nothing'})"
+
+
+def refused_why(said: str, reason: str, cmd: str, floor, error: str | None = None, advisor: bool = False) -> str:
+    """The run's reason when it stops at a command the game will not take (`_play`'s ``refusal``): `refused_said`'s
+    ``said``, why there is no resync (``reason``), what it means and the workaround. The button race is named only where
+    the game refused the verb itself (not offered: ``error`` None; or CommunicationMod's ``Invalid command: VERB.``,
+    CommandExecutor.java:39-41); any other answer (a choice's index, a card's target, the command's form) is quoted as
+    the game gave it. The workaround is the human's move in the game window: with the ``advisor`` its key, P, before the
+    screen, else ``--advise``; either from the run's save (``--resume ... --floor``)."""
+    verb = (cmd.split() or [cmd])[0]
+    race = error is None or error.startswith(f"Invalid command: {verb}.")
+    meaning = ("The game shows its buttons otherwise than the shadow (a frame-timing race in the game)" if race else
+               f"The game's own check of the command answered: {error}")
+    move = "make this move in the game window (the button the game shows, e.g. Proceed)" if race else \
+        "make this decision in the game window"
+    how = (f"press P before this screen (--resume this run's folder with --floor {floor} plays it again from its save), "
+           f"{move}, then give the run back with P") if advisor else \
+        (f"play with --advise (--resume this run's folder with --floor {floor} --advise plays it again from its save), "
+         f"{move}, then give the run back with P")
+    return f"{said}: {reason}. {meaning}. Workaround: {how}"
 
 
 def _keys_held(st: dict) -> list[str]:

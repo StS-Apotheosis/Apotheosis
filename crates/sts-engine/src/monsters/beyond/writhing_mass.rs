@@ -153,6 +153,22 @@ impl MonsterClass for WrithingMass {
         "attack_block_reroll",
     ];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a
+    /// move; it draws, rerolls (the helpers) and reads `firstMove`, `usedMegaDebuff` and
+    /// `lastMove`. `takeTurn` always queues the roll, and its MEGA_DEBUFF sets `usedMegaDebuff`:
+    /// [`WrithingMass::script_after`]. Reactive rolls again when it is hit (a roll like any
+    /// other: under Runic Dome the belief becomes the mixture over the move it replaces).
+    const MOVE_DIST_AUDITED: bool = true;
+
+    /// Not Java (`crate::move_dist`): MEGA_DEBUFF sets `usedMegaDebuff` (:115); every move is
+    /// followed by the roll.
+    fn script_after(g: &mut Game, m: MonRef, a: &crate::monsters::EnemyMoveInfo) {
+        if a.next_move == MEGA_DEBUFF {
+            Self::f_mut(g, m).used_mega_debuff = true;
+        }
+        crate::move_dist::then_roll(g, m);
+    }
+
     /// `usePreBattleAction()` (:71-74): Reactive, then Malleable (3), each through the
     /// three-argument ApplyPowerAction.
     fn use_pre_battle_action(g: &mut Game, m: MonRef) {
@@ -272,8 +288,7 @@ impl MonsterClass for WrithingMass {
                 set_single(g, m, BIG_HIT, Intent::Attack);
             } else {
                 cov_leaf!(g, ID, LEAF_BIG_HIT_REROLL);
-                let n = rng!(g, AiRng.random_range(10, 99), site);
-                Self::get_move(g, m, n);
+                abstract_monster::get_move_random_range(g, m, 10, 99, site);
             }
         } else if num < 20 {
             if !Self::f(g, m).used_mega_debuff && !abstract_monster::last_move(g, m, MEGA_DEBUFF) {
@@ -284,8 +299,7 @@ impl MonsterClass for WrithingMass {
                 set_single(g, m, BIG_HIT, Intent::Attack);
             } else {
                 cov_leaf!(g, ID, LEAF_MEGA_REROLL);
-                let n = rng!(g, AiRng.random_range(20, 99), site);
-                Self::get_move(g, m, n);
+                abstract_monster::get_move_random_range(g, m, 20, 99, site);
             }
         } else if num < 40 {
             if !abstract_monster::last_move(g, m, ATTACK_DEBUFF) {
@@ -293,12 +307,10 @@ impl MonsterClass for WrithingMass {
                 set_single(g, m, ATTACK_DEBUFF, Intent::AttackDebuff);
             } else if rng!(g, AiRng.random_boolean_chance(0.4), site) {
                 cov_leaf!(g, ID, LEAF_ATTACK_DEBUFF_REROLL_LOW);
-                let n = rng!(g, AiRng.random(19), site);
-                Self::get_move(g, m, n);
+                abstract_monster::get_move_random(g, m, 19, site);
             } else {
                 cov_leaf!(g, ID, LEAF_ATTACK_DEBUFF_REROLL_HIGH);
-                let n = rng!(g, AiRng.random_range(40, 99), site);
-                Self::get_move(g, m, n);
+                abstract_monster::get_move_random_range(g, m, 40, 99, site);
             }
         } else if num < 70 {
             if !abstract_monster::last_move(g, m, MULTI_HIT) {
@@ -309,16 +321,14 @@ impl MonsterClass for WrithingMass {
                 set_single(g, m, ATTACK_BLOCK, Intent::AttackDefend);
             } else {
                 cov_leaf!(g, ID, LEAF_MULTI_HIT_REROLL);
-                let n = rng!(g, AiRng.random(39), site);
-                Self::get_move(g, m, n);
+                abstract_monster::get_move_random(g, m, 39, site);
             }
         } else if !abstract_monster::last_move(g, m, ATTACK_BLOCK) {
             cov_leaf!(g, ID, LEAF_ATTACK_BLOCK);
             set_single(g, m, ATTACK_BLOCK, Intent::AttackDefend);
         } else {
             cov_leaf!(g, ID, LEAF_ATTACK_BLOCK_REROLL);
-            let n = rng!(g, AiRng.random(69), site);
-            Self::get_move(g, m, n);
+            abstract_monster::get_move_random(g, m, 69, site);
         }
         abstract_monster::create_intent(g, m);
     }

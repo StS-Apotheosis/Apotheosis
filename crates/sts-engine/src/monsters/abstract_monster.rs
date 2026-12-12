@@ -44,7 +44,45 @@ pub fn init(g: &mut Game, m: MonRef) {
 
 /// `rollMove()` (:483-485): one `aiRng.random(99)` per call, wasted or not.
 pub fn roll_move(g: &mut Game, m: MonRef) {
+    // Not Java (`crate::move_dist`): in a group built under Runic Dome the player's belief
+    // about the move this roll sets is fixed first, from the monster as it stands; the roll
+    // itself is the game's.
+    let hidden = g.mons.hidden;
+    if hidden {
+        crate::move_dist::before_roll(g, m);
+    }
     let num = rng!(g, AiRng.random(99), site!("AbstractMonster#rollMove"));
+    crate::monsters::get_move(g, m, num);
+    if hidden {
+        g.probe.rolling = false;
+    }
+}
+
+/// `this.getMove(AbstractDungeon.aiRng.random(range))`: a script's reroll, the statement as one
+/// call (Writhing Mass, J:monsters/beyond/WrithingMass.java:172). Under a probe
+/// (`crate::move_dist`, not Java) it is one operation, "the roll again, uniform on
+/// `0..=range`", which is how the scripts' reroll cycles are solved instead of walked.
+pub fn get_move_random(g: &mut Game, m: MonRef, range: i32, site: crate::draw::Site) {
+    if g.probe.on {
+        return crate::move_dist::probe_reroll(g, m, 0, range);
+    }
+    let num = rng!(g, AiRng.random(range), site);
+    crate::monsters::get_move(g, m, num);
+}
+
+/// `this.getMove(AbstractDungeon.aiRng.random(start, end))`: [`get_move_random`] with the
+/// two-argument draw (J:monsters/city/GremlinLeader.java:155).
+pub fn get_move_random_range(
+    g: &mut Game,
+    m: MonRef,
+    start: i32,
+    end: i32,
+    site: crate::draw::Site,
+) {
+    if g.probe.on {
+        return crate::move_dist::probe_reroll(g, m, start, end);
+    }
+    let num = rng!(g, AiRng.random_range(start, end), site);
     crate::monsters::get_move(g, m, num);
 }
 
@@ -70,6 +108,13 @@ pub fn set_move(
         multiplier,
         is_multi_damage,
     });
+    // Not Java (`crate::move_dist`): a hypothetical run counts its sets; in a group built
+    // under Runic Dome a set outside a roll moves the player's belief about the move.
+    if g.probe.on {
+        g.probe.note_set();
+    } else if g.mons.hidden && !g.probe.rolling {
+        crate::move_dist::note_set(g, m);
+    }
 }
 
 /// `setMove(nextMove, intent, baseDamage)` (:448-450).
@@ -128,6 +173,15 @@ pub fn create_intent(g: &mut Game, m: MonRef) {
 
 /// `calculateDamage(dmg)` (:1149-1184): the intent number.
 pub fn calculate_damage(g: &mut Game, m: MonRef, dmg: i32) {
+    let d = displayed_damage(g, m, dmg);
+    g.mons.get_mut(m).intent_dmg = d;
+}
+
+/// The number `calculateDamage(dmg)` (:1149-1184) writes to `intentDmg`, without the write: what
+/// a move of base damage `dmg` would display for this monster now (`crate::move_dist`'s outcomes
+/// carry base damages). [`calculate_damage`] is this body and the write, so the two cannot
+/// drift apart.
+pub fn displayed_damage(g: &Game, m: MonRef, dmg: i32) -> i32 {
     let me = Creature::Monster(m);
     let mut tmp = dmg as f32;
     // :1152-1155 Endless DeadlyEnemies: not in scope
@@ -155,7 +209,7 @@ pub fn calculate_damage(g: &mut Game, m: MonRef, dmg: i32) {
     if d < 0 {
         d = 0;
     }
-    g.mons.get_mut(m).intent_dmg = d;
+    d
 }
 
 /// `applyPowers()` (:1186-1205). Behind the player (Act 4's Surrounded, [`apply_back_attack`])

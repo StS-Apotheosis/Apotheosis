@@ -272,8 +272,7 @@ impl MonsterClass for Darkling {
                 abstract_monster::set_move(g, m, CHOMP, Intent::Attack, base, CHOMP_AMT, true);
             } else {
                 cov_leaf!(g, ID, LEAF_CHOMP_REROLL);
-                let n = rng!(g, AiRng.random_range(40, 99), site!("Darkling#getMove"));
-                Self::get_move(g, m, n);
+                abstract_monster::get_move_random_range(g, m, 40, 99, site!("Darkling#getMove"));
             }
         } else if num < 70 {
             if !abstract_monster::last_move(g, m, HARDEN) {
@@ -290,8 +289,7 @@ impl MonsterClass for Darkling {
             set_nip(g, m);
         } else {
             cov_leaf!(g, ID, LEAF_NIP_REROLL);
-            let n = rng!(g, AiRng.random_range(0, 99), site!("Darkling#getMove"));
-            Self::get_move(g, m, n);
+            abstract_monster::get_move_random_range(g, m, 0, 99, site!("Darkling#getMove"));
         }
     }
 

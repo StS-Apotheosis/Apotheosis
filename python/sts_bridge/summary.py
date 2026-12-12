@@ -829,13 +829,15 @@ def _adopted(result: dict) -> list[Span]:
     """The footer's word on a run whose shadow adopted the game's state (`sts_bridge.recover`): after losing track (a
     recovered run, never to be read as a clean one), and as scheduled by ``--recover-adopt-every`` (the verification
     option: the run was in step), counted apart; a resumed run's joining adoption (``launch --resume``) is said as the
-    run's start, not as a recovery."""
+    run's start, not as a recovery; one after the game refused a command (`agent._play`'s ``refusal``: a button it showed
+    otherwise than the shadow) is said as such."""
     adoptions = result.get("adoptions") or []
     n = result.get("adopted") or len(adoptions)
     scheduled = sum(1 for a in adoptions if isinstance(a, dict) and a.get("why") == "adopt_every")
     # (A resumed run's first adoption joins the loaded game, launch --resume: no recovery.)
     joined = sum(1 for a in adoptions if isinstance(a, dict) and a.get("why") == "attach")
-    lost = n - scheduled - joined
+    refused = sum(1 for a in adoptions if isinstance(a, dict) and a.get("why") == "refused")
+    lost = n - scheduled - joined - refused
     out: list[Span] = []
     if result.get("resumed"):
         r = result["resumed"]
@@ -843,6 +845,9 @@ def _adopted(result: dict) -> list[Span]:
     if lost:
         out.append((f". Recovered: the shadow adopted the game's state {lost} time{'s' if lost != 1 else ''} after losing "
                     "track (recover.ndjson)", "yellow"))
+    if refused:
+        out.append((f". Resynced: the shadow took the game's state {refused} time{'s' if refused != 1 else ''} after the game "
+                    "refused a command (a button it showed otherwise: resyncs, class refused)", "yellow"))
     if scheduled:
         out.append((f". The shadow adopted the game's state {scheduled} time{'s' if scheduled != 1 else ''} as scheduled "
                     "(--recover-adopt-every, the run in step)", "cyan"))

@@ -437,7 +437,8 @@ pub fn encode(
         // Schema 2.0: the class the episode plays, at every decision of every episode kind.
         x[sc::CHARACTER] = player_class_code(v.player_class());
         x[sc::FROZEN_EYE] = v.has_relic(RelicId::FrozenEye) as i32;
-        x[sc::RUNIC_DOME] = v.has_relic(RelicId::RunicDome) as i32;
+        // Dome held and hiding the intents (0 under the research-only `sts.dome_intents_shown`).
+        x[sc::RUNIC_DOME] = v.dome_hides_intents() as i32;
         x[sc::GOLD] = p.gold;
         x[sc::DECK_SIZE] = v.deck_size();
         x[sc::POTION_SLOTS] = p.potion_slots;

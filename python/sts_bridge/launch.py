@@ -106,7 +106,12 @@ and the shadow adopts it, then follows on: with a mod of version 21 at the decis
 reward screen, a rest site, a chest, the boss relics, a card grid: the user, 2026-12-06), with version 20 at the next
 fight's turn or map between rooms. On by default with the advisor (it acts only while a human holds the run);
 ``--recover`` also at a divergence under autoplay (which is otherwise reported, ``divergence.json``, and ends the run);
-``--no-recover`` off everywhere. Launch writes the engine's field list (`sts_env._native.canonical_fields_json`) to
+``--no-recover`` off everywhere. **The rule** (the user, 2026-12-05): a resync is automatic when a human plays and off
+by default under autoplay. **The one exception, its own switch** (issue #13, 2026-12-11; ``--refusal-resync``, on by
+default (the user's decision, 2026-12-11): `recover.REFUSAL_RESYNC`; ``--no-refusal-resync`` off): under autoplay a command the
+game will not take (a button it shows otherwise than the shadow, a frame-timing race: CommunicationMod's ``Invalid
+command``) is answered by adopting the game's state and deciding again (`agent._play`'s ``refusal``), whatever
+``--recover`` says; off, the run stops there with its reason (class ``refused``). Launch writes the engine's field list (`sts_env._native.canonical_fields_json`) to
 ``canonical_fields.json`` in the run's folder and names it to the game's JVM (``-Dselfsts.canon.fields``), and opens
 the overlay's port whenever recovery is on. **For verifying the mod's state writer** (off by default; under autoplay,
 the game and the shadow in step): ``--recover-check N`` compares the mod's state with the shadow's at every Nth
@@ -855,6 +860,22 @@ def inherited_checkpoints(resume: dict | None, dest: Path) -> list[dict]:
         return []
 
 
+def refusal_default() -> bool:
+    """The refusal's resync when launch is given neither ``--refusal-resync`` nor ``--no-refusal-resync``
+    (`recover.REFUSAL_RESYNC`: the one line that changes it)."""
+    from .recover import REFUSAL_RESYNC
+
+    return REFUSAL_RESYNC
+
+
+def refusal_mode(args: argparse.Namespace) -> bool:
+    """The job's ``refusal_resync`` (`agent._play`'s ``refusal``): the flag as given, else `refusal_default`; never
+    outside the shadow's mode."""
+    if args.mode != "shadow":
+        return False
+    return refusal_default() if args.refusal_resync is None else bool(args.refusal_resync)
+
+
 def recover_mode(args: argparse.Namespace) -> str | None:
     """The job's ``recover`` (`agent._play`'s docs): ``always`` with ``--recover``, None (off) with ``--no-recover``,
     else ``human`` when the advisor is on (a human can take the run: the user's default) and None without it."""
@@ -1094,7 +1115,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                     help="the recovery after losing track (sts_bridge.recover; the bridge mod's version 20): the agent asks "
                          "the game for its state and follows on from it. Default: on while you play (with the advisor), "
                          "off under autoplay, where a divergence ends the run with its report; --recover: under autoplay "
-                         "too; --no-recover: off everywhere")
+                         "too; --no-recover: off everywhere (the one exception under autoplay, a command the game refuses, "
+                         "has its own switch: --refusal-resync)")
+    ap.add_argument("--refusal-resync", action=argparse.BooleanOptionalAction, default=None,
+                    help="under autoplay, a command the game will not take (a button it shows otherwise than the shadow: "
+                         "a frame-timing race) is answered by taking the game's state and deciding again, whatever "
+                         f"--recover says (default {'on' if refusal_default() else 'off'}; --no-refusal-resync: the run "
+                         "stops there and says why)")
     ap.add_argument("--recover-check", type=int, default=0, metavar="EVERY",
                     help="for verifying the bridge mod's state writer: under autoplay, at every EVERY-th decision, ask the "
                          "game for its state and compare it with the shadow's without adopting it (recover_check.ndjson; "
@@ -1288,8 +1315,9 @@ def main(argv: list[str] | None = None) -> int:
     advisor = args.advisor and args.mode == "shadow"
     # The recovery and the state checks (`sts_bridge.recover`): their requests go to the overlay's port too.
     recovery = recover_mode(args)
+    refusal = refusal_mode(args)  # (the refusal's resync under autoplay: its own switch, `refusal_mode`)
     # (A resumed run joins the game through the same wire: `agent._play`'s attach.)
-    canon = args.mode == "shadow" and bool(recovery or args.recover_check or args.recover_adopt_every or resume)
+    canon = args.mode == "shadow" and bool(recovery or args.recover_check or args.recover_adopt_every or resume or refusal)
     # The overlay's one port (the JVM's -Dselfsts.hud.port): the HUD's packets, the W display's, the advisor's and the
     # recovery's requests go there.
     port = free_udp_port() if (args.hud or w_model or advisor or canon) and args.mode == "shadow" else None
@@ -1306,6 +1334,8 @@ def main(argv: list[str] | None = None) -> int:
         job["w_port"] = port
         if v_model:
             job["v_model"] = v_model  # its points inside a fight (--v-model, or the default display's)
+    if args.mode == "shadow":
+        job["refusal_resync"] = refusal  # agent._play's `refusal` (a job without the key: off, the agent of before)
     if canon:
         if recovery:
             job["recover"] = recovery  # agent._play's recovery; left out under --no-recover (and without the advisor)

@@ -193,6 +193,28 @@ impl MonsterClass for GremlinLeader {
         "many_ge66_encourage_after_stab",
     ];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a
+    /// move; it reads the other monsters (`numAliveGremlins`) and rerolls (the helper). `takeTurn`
+    /// always queues the roll and changes no field the script reads, but its Rally adds gremlins
+    /// before that roll: [`GremlinLeader::script_after`].
+    const MOVE_DIST_AUDITED: bool = true;
+
+    /// Not Java (`crate::move_dist`): RALLY's two `SummonGremlinAction`s (:99-100) each fill the
+    /// first slot that is empty or holds a dying gremlin, and the new gremlins are in the list
+    /// before the turn's `RollMoveAction` runs: `getMove` then counts them, here through the
+    /// probe's hint. Every move is followed by the roll.
+    fn script_after(g: &mut Game, m: MonRef, a: &crate::monsters::EnemyMoveInfo) {
+        if a.next_move == RALLY {
+            let free = Self::f(g, m)
+                .gremlins
+                .iter()
+                .filter(|s| s.is_none_or(|r| g.mons.get(r).c.is_dying))
+                .count();
+            crate::move_dist::set_hint(g, free.min(2) as i32);
+        }
+        crate::move_dist::then_roll(g, m);
+    }
+
     /// `usePreBattleAction()` (:84-92): the slots become the list's first two monsters and null;
     /// then, for each slot (an enhanced-for over the array, the null one included),
     /// `ApplyPowerAction(m, m, new MinionPower(this))`: the power's owner is the leader, and the
@@ -279,7 +301,9 @@ impl MonsterClass for GremlinLeader {
     /// `getMove(num)` (:137-181). The rerolls (`getMove(aiRng.random(50, 99))` after a Rally,
     /// `getMove(aiRng.random(0, 80))` after a Stab, with one gremlin alive) recurse.
     fn get_move(g: &mut Game, m: MonRef, num: i32) {
-        let alive = num_alive_gremlins(g, m);
+        // Not Java: `+ hint`, the gremlins a hypothetical Rally adds (`crate::move_dist`; 0 in
+        // every real call).
+        let alive = num_alive_gremlins(g, m) + crate::move_dist::hint(g);
         if alive == 0 {
             if num < 75 {
                 if !abstract_monster::last_move(g, m, RALLY) {
@@ -303,12 +327,13 @@ impl MonsterClass for GremlinLeader {
                     set_rally(g, m);
                 } else {
                     cov_leaf!(g, ID, LEAF_ONE_LT50_REROLL_AFTER_RALLY);
-                    let n = rng!(
+                    abstract_monster::get_move_random_range(
                         g,
-                        AiRng.random_range(50, 99),
-                        site!("GremlinLeader#getMove")
+                        m,
+                        50,
+                        99,
+                        site!("GremlinLeader#getMove"),
                     );
-                    Self::get_move(g, m, n);
                 }
             } else if num < 80 {
                 if !abstract_monster::last_move(g, m, ENCOURAGE) {
@@ -323,8 +348,13 @@ impl MonsterClass for GremlinLeader {
                 set_stab(g, m);
             } else {
                 cov_leaf!(g, ID, LEAF_ONE_GE80_REROLL_AFTER_STAB);
-                let n = rng!(g, AiRng.random_range(0, 80), site!("GremlinLeader#getMove"));
-                Self::get_move(g, m, n);
+                abstract_monster::get_move_random_range(
+                    g,
+                    m,
+                    0,
+                    80,
+                    site!("GremlinLeader#getMove"),
+                );
             }
         } else if alive > 1 {
             if num < 66 {

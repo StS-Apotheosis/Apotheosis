@@ -56,6 +56,14 @@ ENGINE_WIDTH = 1280
 # Failures in a row (a hash or digest that does not match, ``malformed``, an ``error`` reply, an adoption that does not
 # explain the game's message) after which the agent stops asking for the rest of the run.
 MAX_FAILURES = 3
+# The refusal's resync under autoplay (`agent._play`'s ``refusal``; issue #13): a command the game does not take (a button
+# it shows otherwise than the shadow) is answered by adopting the game's state and deciding again. Its own switch (the
+# job's ``refusal_resync``, ``launch --refusal-resync/--no-refusal-resync``), apart from the recovery's ``recover``: the
+# one exception to the user's rule of 2026-12-05 (a resync is automatic when a human plays, off by default under
+# autoplay), on by default (the user's decision, 2026-12-11): this line is the launch flag's default (a
+# job without the key is off, the agent of before). Off: the run stops at such a refusal with its reason (class
+# ``refused``).
+REFUSAL_RESYNC = True
 
 
 def fnv1a64(data: bytes) -> str:
@@ -907,8 +915,9 @@ class Requests:
         self.fight = floor
 
     def ask(self, why: str, decision: int, msg: dict | None = None, **rec) -> int:
-        """Sends a new request (``why``: ``lost``, ``autoplay``, ``check``, ``adopt_every``; ``decision``: the shadow's
-        global decision index; ``msg``: the game's message at hand), dropping the replies to older ones; its seq."""
+        """Sends a new request (``why``: ``lost``, ``autoplay``, ``check``, ``adopt_every``, ``attach``, ``refused`` (a
+        command the game would not take: `agent._play`'s ``refusal``); ``decision``: the shadow's global decision index;
+        ``msg``: the game's message at hand), dropping the replies to older ones; its seq."""
         self.seq += 1
         canons = getattr(self.link, "canons", None)
         if canons is not None:

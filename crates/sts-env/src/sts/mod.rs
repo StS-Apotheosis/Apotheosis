@@ -101,6 +101,10 @@
 //!   in a final-act run episode, the step after which Act 3 can no longer give every missing key
 //!   ends the episode FORFEIT (a loss; `ep_stats.forfeit_keys`), checked in [`StsGame`]'s `apply`
 //!   after the step settles, so the slot's auto chain stops there.
+//! - **Runic Dome's intents shown** ([`StsConfig::dome_intents_shown`], research only, off by
+//!   default, never on in training; no schema change): the observation draws the monsters'
+//!   intents as without Dome and `scalars.runic_dome` reads 0 (Dome as a plain energy relic);
+//!   the engine, the masks and every other column are untouched.
 //! - **Reward potions auto-claimed** ([`StsConfig::auto_claim_potions`], the user's decision of
 //!   2026-10-20; **on by default** since 2026-11-01, `false` leaves the potion items to the agent
 //!   as before; no schema change): at every reward screen (COMBAT_REWARD), after
@@ -486,6 +490,27 @@ pub struct StsConfig {
     /// claim (the export replays it, the oracle driver and the bridge send it). Inert in combat
     /// episodes (no event).
     pub secret_portal_decline: bool,
+    /// Runic Dome's intents shown (**research only**: stage 0 (b) of the Runic Dome chapter,
+    /// 2026-12-11, the most Dome can be worth to a policy; docs/research/
+    /// 2026-12-11-runic-dome-intent-tokens-handoff.md; **never on in training**; default
+    /// `false`): the observation treats Runic Dome as a plain energy relic. The monsters'
+    /// `intent`, `intent_dmg` and `intent_hits` are drawn as without Dome
+    /// ([`PublicView::dome_hides_intents`]) and `scalars.runic_dome` reads 0; the relic stays in
+    /// the `relics` table, and the engine's game is the same game (Dome's one game-logic effect
+    /// is its energy; hiding the intents is rendering), so the trajectory, the masks and every
+    /// other column are unchanged. The featurizer's `incoming` hints read those columns and
+    /// follow. The determinizer's refusal under Dome does not ([`StsGame`]'s `determinize` reads
+    /// the engine's relic): a search, and the labellers' root filters that skip Dome roots by
+    /// `scalars.runic_dome`, meet that refusal under the option, which serves greedy play alone.
+    /// So do the preview's S tokens: `Preview.compute` builds them from the search pool's first
+    /// ply, which refuses a Dome root (python/sts_train/preview.py pads its rows), so a network
+    /// that reads S tokens plays a Dome fight without them under the option and the measurement
+    /// understates what it measures (a network without S tokens, as bc14, is unaffected). The
+    /// relic itself stays in the observation, so the option shows "Dome with its intents
+    /// shown", a lower bound on a plain energy relic. Off, every observation, hash, episode
+    /// and export line is the env's of before, bit for bit, and the config's `Debug`
+    /// (`config_repr`, a crash repro's `game_config`) leaves the field out.
+    pub dome_intents_shown: bool,
     /// Cards added to every episode's deck after the starter's cards (the Ironclad's ten; the
     /// class's, [`starter_deck_len`]), in this order
     /// (every sampler; default none). A curriculum and test knob: [`StsConfig::with_selects`]
@@ -576,6 +601,7 @@ impl Default for StsConfig {
             discard_only_for_waiting_potion: true,
             run_ends_at_kill: true,
             secret_portal_decline: true,
+            dome_intents_shown: false,
             deck_extra: Vec::new(),
             relics_extra: Vec::new(),
             potions: Vec::new(),
@@ -590,10 +616,10 @@ impl Default for StsConfig {
 }
 
 /// The derived `Debug`'s text, field by field in declaration order, with `character` written
-/// (first) only for another class than the Ironclad: `config_repr` and a crash repro's
-/// `game_config` of every config that does not name the character keep their bytes. The
-/// destructuring names every field without `..`, so a field added to the struct and not here
-/// fails to compile.
+/// (first) only for another class than the Ironclad and `dome_intents_shown` (in its place) only
+/// when on: `config_repr` and a crash repro's `game_config` of every config that sets neither
+/// keep their bytes. The destructuring names every field without `..`, so a field added to the
+/// struct and not here fails to compile.
 impl fmt::Debug for StsConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let StsConfig {
@@ -616,6 +642,7 @@ impl fmt::Debug for StsConfig {
             discard_only_for_waiting_potion,
             run_ends_at_kill,
             secret_portal_decline,
+            dome_intents_shown,
             deck_extra,
             relics_extra,
             potions,
@@ -650,8 +677,11 @@ impl fmt::Debug for StsConfig {
                 discard_only_for_waiting_potion,
             )
             .field("run_ends_at_kill", run_ends_at_kill)
-            .field("secret_portal_decline", secret_portal_decline)
-            .field("deck_extra", deck_extra)
+            .field("secret_portal_decline", secret_portal_decline);
+        if *dome_intents_shown {
+            d.field("dome_intents_shown", dome_intents_shown);
+        }
+        d.field("deck_extra", deck_extra)
             .field("relics_extra", relics_extra)
             .field("potions", potions)
             .field("potions_random", potions_random)
@@ -3648,7 +3678,8 @@ impl EnvGame for StsGame {
     /// Runic Dome: the monsters' rolled moves are hidden there and
     /// the determinizer does not re-roll them yet, so a search from such a state would play
     /// against the true moves; out of combat no move is rolled, and the next fight's are rolled
-    /// on the determinized streams.
+    /// on the determinized streams. Refused whatever [`StsConfig::dome_intents_shown`] says (the
+    /// option changes the observation alone).
     fn determinize(&mut self, seed: u64) -> Result<(), String> {
         if !sts_engine::determinize::supports(&self.g) {
             return Err(format!(
@@ -3781,7 +3812,8 @@ impl EnvGame for StsGame {
         // hand's and the piles' state writers'; none elsewhere (the cached fields).
         self.refresh_cards(live);
         encode::encode(
-            &PublicView::with_refreshed(&self.g, &self.fresh),
+            &PublicView::with_refreshed(&self.g, &self.fresh)
+                .with_dome_intents_shown(self.cfg.dome_intents_shown),
             &extra,
             &mut self.enc,
             obs,

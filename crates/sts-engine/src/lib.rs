@@ -18,6 +18,8 @@
 //! the master deck, the relics and the max HP (the RL env's `act_deck` table; not Java state).
 //! `world` is the world-dependence signature a search over determinized copies reads (marks at
 //! the reads of what `determinize` resamples, and a digest of it; not Java state).
+//! `move_dist` is the distribution of a monster's move as the player can know it (the scripts'
+//! own code enumerated under a probe; the beliefs under Runic Dome; not Java state).
 
 #![forbid(unsafe_code)]
 
@@ -54,6 +56,7 @@ pub mod input;
 pub mod know;
 pub mod map;
 pub mod monsters;
+pub mod move_dist;
 pub mod next_rooms;
 pub mod orbs;
 pub mod potions;

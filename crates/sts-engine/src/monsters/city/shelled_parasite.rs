@@ -265,12 +265,13 @@ impl MonsterClass for ShelledParasite {
                 set_fell(g, m);
             } else {
                 cov_leaf!(g, ID, LEAF_LT20_REROLL_AFTER_FELL);
-                let n = rng!(
+                abstract_monster::get_move_random_range(
                     g,
-                    AiRng.random_range(20, 99),
-                    site!("ShelledParasite#getMove")
+                    m,
+                    20,
+                    99,
+                    site!("ShelledParasite#getMove"),
                 );
-                Self::get_move(g, m, n);
             }
         } else if num < 60 {
             if !abstract_monster::last_two_moves(g, m, DOUBLE_STRIKE) {

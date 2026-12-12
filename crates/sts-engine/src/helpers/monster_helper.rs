@@ -485,6 +485,8 @@ pub fn get_encounter(g: &mut Game, key: EncounterId) {
     }
     // Not Java: the lists of the monsters the group can spawn, on the reset path (DESIGN §11).
     g.mons.reserve_spawns();
+    // Not Java: under Runic Dome, room for the beliefs about their moves (`crate::move_dist`).
+    crate::move_dist::reserve(g);
 }
 
 /// The y of every Byrd of `3 Byrds` and `Chosen and Byrds` (:371-378, 400-401):

@@ -90,6 +90,10 @@ impl MonsterClass for JawWorm {
     /// Ported in full (M0).
     const PORTED: bool = true;
     type Fields = Fields;
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a move
+    /// (inner `randomBoolean(chance)` draws, `lastMove`/`lastTwoMoves`), and `takeTurn` changes no
+    /// field it reads and always queues the roll: the default `script_after`.
+    const MOVE_DIST_AUDITED: bool = true;
 
     /// `usePreBattleAction()` (:88-94).
     fn use_pre_battle_action(g: &mut Game, m: MonRef) {

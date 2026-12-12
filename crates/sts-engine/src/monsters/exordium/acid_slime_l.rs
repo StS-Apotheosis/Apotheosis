@@ -127,6 +127,20 @@ impl MonsterClass for AcidSlimeL {
         "ge70_after2LICK_notp40_NORMAL",
     ];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` reads the history and draws
+    /// booleans; `takeTurn` changes no field it reads and queues the roll after every move but
+    /// SPLIT, after which the slime is gone ([`AcidSlimeL::script_after`]). The split's trigger
+    /// (`damage`, at half HP: SPLIT with its intent at once, then a `SetMoveAction`) is public.
+    const MOVE_DIST_AUDITED: bool = true;
+
+    /// Not Java (`crate::move_dist`): SPLIT has no successor (:110-126: the slime dies); every
+    /// other move is followed by the roll.
+    fn script_after(g: &mut Game, m: MonRef, a: &crate::monsters::EnemyMoveInfo) {
+        if a.next_move != SPLIT {
+            crate::move_dist::then_roll(g, m);
+        }
+    }
+
     /// `takeTurn()` (:94-133). SLIME_TACKLE: the attack, `SFXAction`, `damage[0]`, two Slimed in
     /// the discard pile, `RollMoveAction`. NORMAL_TACKLE: `damage[1]`, `RollMoveAction`.
     /// WEAK_LICK: Weak 2 on the player, `RollMoveAction`. SPLIT: [`split`]; no `RollMoveAction`.

@@ -67,7 +67,7 @@ from pathlib import Path
 
 from sts_bridge import recover
 from sts_bridge.compare import EVENT_ID, PLAYER_CLASS, compare, grid_cards, last_card_type
-from sts_bridge.translate import Translator, Unsupported, _match_position
+from sts_bridge.translate import Translator, Unsupported, _match_position, offered
 
 RECORDED = Path(__file__).resolve().parent / "data" / "recorded_runs.json"
 
@@ -129,6 +129,46 @@ def screen_type(eng: dict, kind: str, outcome: str | None) -> str:
     return _SCREEN[kind]
 
 
+# CommunicationMod's two buttons by screen type (ChoiceScreenUtils.java:202-345): where it always offers one
+# (isConfirmButtonAvailable, isCancelButtonAvailable), and the name it lists each under (getConfirmButtonText,
+# getCancelButtonText; the confirm button's ``proceed`` and the cancel button's ``cancel`` elsewhere).
+_CONFIRM_ALWAYS = frozenset({"CHEST", "SHOP_ROOM", "COMBAT_REWARD", "GAME_OVER", "COMPLETE"})
+_CANCEL_ALWAYS = frozenset({"BOSS_REWARD", "SHOP_SCREEN"})
+_CONFIRM_NAME = {"GRID": "confirm", "HAND_SELECT": "confirm"}
+_CANCEL_NAME = {"CARD_REWARD": "skip", "COMBAT_REWARD": "skip", "BOSS_REWARD": "skip", "MAP": "return",
+                "SHOP_SCREEN": "leave", "GRID": "cancel"}
+
+
+def available_commands(st: str, kind: str, legal: list[str], choices: list[str], potions: bool,
+                       ui: dict | None = None) -> list[str]:
+    """CommunicationMod's ``available_commands`` (CommandExecutor.getAvailableCommands, CommandExecutor.java:88-118) at
+    the engine's decision ``kind`` (``legal`` its inputs), shown as screen type ``st`` with the choice list
+    ``choices`` and a potion held or not, in its order: ``play`` (a fight's turn with a card to play), ``choose`` (a
+    choice, and no ``play``), ``end`` (a fight's turn), ``potion``, the confirm button and the cancel button under
+    their screen's names, ``key``, ``click``, ``wait``, ``state``. A button is offered where CommunicationMod always
+    offers it (`_CONFIRM_ALWAYS`, `_CANCEL_ALWAYS`) or where the engine's own input for it is legal (``confirm``,
+    ``skip``), except the reward screen's cancel button, offered as it shows (``ui``: the side values' overlay buttons,
+    ``cancel_hidden``; ChoiceScreenUtils.isCombatRewardCloseAvailable): there the engine's ``skip`` is the top panel's
+    deck button when neither button shows, which CommunicationMod has no command for. So every command the bridge
+    translates from a legal input of the game's own engine is offered, as the real game offers the commands its
+    state allows."""
+    fight_turn = kind == "COMBAT_TURN"
+    play = fight_turn and any(x.startswith("play ") for x in legal)
+    out = ["play"] if play else []
+    if not play and (choices or any(x.startswith(("opt ", "pick ")) for x in legal)):
+        out.append("choose")
+    if fight_turn or "end" in legal:
+        out.append("end")
+    if potions:
+        out.append("potion")
+    if st in _CONFIRM_ALWAYS or "confirm" in legal:
+        out.append(_CONFIRM_NAME.get(st, "proceed"))
+    cancel = (not ui.get("cancel_hidden", False)) if st == "COMBAT_REWARD" and ui is not None else "skip" in legal
+    if st in _CANCEL_ALWAYS or cancel:
+        out.append(_CANCEL_NAME.get(st, "cancel"))
+    return out + ["key", "click", "wait", "state"]
+
+
 def _card(eng: dict, o: int, handles: dict[int, int] | None = None) -> dict:
     """A card as CommunicationMod writes it; its uuid the card's arena handle when ``handles`` (ordinal
     to handle: `FakeGame`'s combat piles) has it, stable as the real game's, else its ordinal."""
@@ -167,7 +207,8 @@ def _id(x) -> str:
 
 def message(eng: dict, kind: str, outcome: str | None, legal: list[str], seed: int, board: list[int] | None = None,
             *, playtime: float | None = None, mod: dict | None = None, beyond_events: bool = False,
-            exhaust: list[int] | None = None, handles: dict[int, int] | None = None, character: str = "ironclad") -> dict:
+            exhaust: list[int] | None = None, handles: dict[int, int] | None = None, character: str = "ironclad",
+            buttons: dict | None = None) -> dict:
     """The CommunicationMod message of the engine's state ``eng`` at decision ``kind`` (``legal``
     its inputs; ``board``: a Match and Keep board's construction indices, `Translator.board`).
     ``playtime`` and ``mod`` (``{"version"}``) are the bridge mod's fields (version 2 on), left
@@ -179,7 +220,9 @@ def message(eng: dict, kind: str, outcome: str | None, legal: list[str], seed: i
     every Act-3 map choice is a `?` room (the engine's state has no map symbols; by default none
     is); ``exhaust``: the game's exhaust pile order (ordinals; the engine's by default), which a
     grid of its cards (Exhume's) follows too; ``handles``: the combat cards' arena handles by ordinal
-    (`FakeGame`'s: stable uuids, as the real game's; the ordinals by default)."""
+    (`FakeGame`'s: stable uuids, as the real game's; the ordinals by default); ``buttons``: the side values' overlay
+    buttons (their ``ui``: ``cancel_hidden``, `available_commands`; by default the reward screen's cancel button is
+    offered where the engine's ``skip`` is legal)."""
     p, run, room, ui = eng["player"], eng["run"], eng["room"], eng["ui"]
     exhaust = list(p["exhaust"]) if exhaust is None else exhaust
     st = screen_type(eng, kind, outcome)
@@ -343,8 +386,8 @@ def message(eng: dict, kind: str, outcome: str | None, legal: list[str], seed: i
         choices = ["boss"] if ss["boss_available"] else [f"x={i}" for i in range(len(opts))]
     gs["screen_state"] = ss
     gs["choice_list"] = choices
-    return {"in_game": True, "ready_for_command": True, "available_commands": ["choose", "proceed", "wait", "state"],
-            "game_state": gs}
+    commands = available_commands(st, kind, list(legal), choices, any(q for q in p["potions"]), buttons)
+    return {"in_game": True, "ready_for_command": True, "available_commands": commands, "game_state": gs}
 
 
 def dry_run(sh, choose, max_decisions: int = 6000, max_seconds: float = 120.0) -> dict:
@@ -435,7 +478,9 @@ class FakeGame:
     ``content`` and ``stop``, as that class: `START_CLASS`, CommunicationMod's names; ``start_as``, when given, is the
     class the game starts whatever the command names: a planted class difference). Each command is matched to the one legal engine input whose
     translation (a `Translator` kept in step, as the bridge's) it is, and that input is applied;
-    a command no input translates to is refused as CommunicationMod refuses one (``error``).
+    a command no input translates to is refused as CommunicationMod refuses one (``error``), and so is one whose verb its
+    message does not offer (`available_commands`; `translate.offered`), with CommunicationMod's own text
+    (``Invalid command: VERB. Possible commands: [...]``).
     ``wait N`` and ``state`` answer the same state, ``wait N`` adding N/60 s to the playtime; every
     other command adds ``seconds_per_command``.
 
@@ -561,6 +606,12 @@ class FakeGame:
       received with a request pending at a screen the mod writes no state at (`recover.may_report`: a poll that
       cannot bring a reply): the agent must send none of either. `pace` is the agent's own clock between two
       ``state`` polls (`agent.Link.pace`): the playtime moves on, nothing sleeps (``paced``: the seconds so far).
+    - ``ui_race``: the real game's overlay buttons left otherwise than the engine leaves them (issue #13: on a fast frame
+      the boss relic screen hides the cancel button after Tiny House's reward screen showed it, so CommunicationMod
+      offers no ``skip`` there; `agent._play`'s ``refusal``): a function of the game, asked after every input its
+      engine applies, that returns the side values' ``ui`` keys to set (``{"cancel_hidden": True}``) or None; the
+      engine then adopts its own state with those side values (its input count starts again from 0 there), and
+      ``ui_races`` lists each (the commands sent before it, the values set).
     - **A resumed run** (``launch --resume``; the bridge mod's version 23 presses the main menu's Continue): ``loaded``,
       ``(episode, seed, class)``, the game a save would load (an `EngineEpisode` at a decision, copied when the run
       loads; the seed its long, the class the env's name). The fake starts at the main menu as ever and answers the
@@ -581,7 +632,7 @@ class FakeGame:
                  autoplay: bool = True, start_as: str | None = None, canon_delay: int = 0, canon_width: int = 1280,
                  canon_corrupt: bool = False, canon_error: str | None = None, canon_edit=None, canon_drop: int = 0,
                  canon_skew: bool = False, canon_form: str | None = None, delay: float | None = None,
-                 loaded: tuple | None = None, continue_after: int = 2):
+                 loaded: tuple | None = None, continue_after: int = 2, ui_race=None):
         self.content, self.stop, self.tip, self.beyond_events = content, stop, tip, beyond_events
         self.final_act, self.facing_patch, self.portal_open = final_act, facing_patch, portal_open
         self.shuffle_exhaust = shuffle_exhaust
@@ -650,6 +701,8 @@ class FakeGame:
         self.tip_screens: tuple[dict, dict] | None = None  # the reward screen and the next act's
         self.tips = 0
         self.loaded, self.continue_after = loaded, continue_after  # a resumed run's game (class docs)
+        self.ui_race = ui_race
+        self.ui_races: list[dict] = []  # each `ui_race` applied: the commands sent before it, the side values set
         self.menu_polls = 0  # the agent's `state` polls answered at the main menu while a resumed run loads
 
     # ---- agent.Link -----------------------------------------------------------------------------
@@ -914,7 +967,8 @@ class FakeGame:
         handles = {o: h for pile in refs for o, h in zip(eng["player"].get(pile) or [], refs[pile])}
         return message(eng, self.ep.kind, self.ep.outcome, self.ep.legal, self.seed, self.tr.board,
                        playtime=self.playtime if self.mod >= 2 else None, mod=mod, beyond_events=self.beyond_events,
-                       exhaust=self._exhaust(eng), handles=handles, character=self.character)
+                       exhaust=self._exhaust(eng), handles=handles, character=self.character,
+                       buttons=json.loads(self.ep.extras_json()).get("ui"))
 
     def _exhaust(self, eng: dict) -> list[int]:
         """The game's exhaust pile order: the engine's, except that the cards of each shuffled set
@@ -959,6 +1013,12 @@ class FakeGame:
 
         eng, kind, legal = self.state(), self.ep.kind, self.ep.legal
         before = self.current()
+        avail = before.get("available_commands")
+        if not offered(command, avail):
+            # CommunicationMod's own refusal (CommunicationMod.java:94-104, CommandExecutor.java:39-41): no state with it.
+            self.next = {"error": f"Invalid command: {command.split()[0]}. Possible commands: [{', '.join(avail)}]",
+                         "ready_for_command": True}
+            return
         found = []
         for x in legal:
             tr = copy.deepcopy(self.tr)
@@ -1008,6 +1068,13 @@ class FakeGame:
                 self.soul_due = (pile, i, self.times[-1][1] + delay[0])
             else:
                 self._soul(pile, i)
+        if self.ui_race is not None:
+            want = self.ui_race(self)
+            extras = json.loads(self.ep.extras_json())
+            if want and any(extras["ui"].get(k) != v for k, v in want.items()):
+                extras["ui"].update(want)
+                self.ep.adopt(self.ep.state_json(), recover.dumps(extras), "null")
+                self.ui_races.append({"sent": len(self.sent), "ui": dict(want)})
         after = self.state()
         self.tr.after(kind, after, self.ep.kind)
         in_before, in_after = eng["room"]["phase"] == "COMBAT", after["room"]["phase"] == "COMBAT"

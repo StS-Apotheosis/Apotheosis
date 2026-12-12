@@ -15,9 +15,41 @@ too, with these differences (its ``ChoiceScreenUtils``/``CommandExecutor``):
 - ``confirm`` is ``proceed``/``confirm``, ``skip`` is ``return``/``skip``/``cancel``.
 
 Inputs CommunicationMod has no command for raise ``Unsupported`` (the bridge stops with a repro).
+
+**What the game takes** (`offered`): CommunicationMod refuses a command whose verb is not available where it stands
+(``Invalid command: return. Possible commands: [...]``), and every message lists the available ones
+(``available_commands``). The agent checks each command against the message its decision was made on before sending
+it (`agent._play`'s ``refusal``: a button the game hid or showed otherwise than the shadow, issue #13's Tiny House race).
 """
 
 from __future__ import annotations
+
+# CommunicationMod's availability of a verb (CommandExecutor.isCommandAvailable, CommandExecutor.java:120-128): the
+# confirm button's two verbs are one availability, the cancel button's four another (a message lists each button under
+# its screen's own name: ChoiceScreenUtils.getConfirmButtonText, getCancelButtonText, ChoiceScreenUtils.java:239-256,
+# 324-345: ``proceed`` at a chest, a shop room, a rest site, the reward screen, a done room and the game's end,
+# ``confirm`` at a grid and a hand select; ``skip`` at a card reward, the reward screen and the boss relics, ``return``
+# on the map, ``leave`` at the shop screen, ``cancel`` at a grid); every other verb by its own name
+# (``getAvailableCommands().contains``).
+CONFIRM_VERBS = frozenset({"confirm", "proceed"})
+CANCEL_VERBS = frozenset({"skip", "cancel", "return", "leave"})
+
+
+def offered(command: str, available) -> bool:
+    """Whether CommunicationMod takes ``command``'s verb where a message of the game listed ``available`` (its
+    ``available_commands``): `CONFIRM_VERBS` and `CANCEL_VERBS` each as one availability, any other verb by name. A
+    message that lists none (``available`` None: an error's reply, a hand-made test message) refuses nothing known.
+    Only the verb: ``choose``'s index and ``play``'s card are CommunicationMod's to check (its ``error`` reply)."""
+    if available is None:
+        return True
+    tok = command.split()
+    verb = tok[0] if tok else command
+    have = set(available)
+    if verb in CONFIRM_VERBS:
+        return bool(have & CONFIRM_VERBS)
+    if verb in CANCEL_VERBS:
+        return bool(have & CANCEL_VERBS)
+    return verb in have
 
 
 class Unsupported(Exception):

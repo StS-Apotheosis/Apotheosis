@@ -281,8 +281,7 @@ impl MonsterClass for TimeEater {
                 set_reverberate(g, m);
             } else {
                 cov_leaf!(g, ID, LEAF_LT45_REROLL_AFTER_REVERBERATES);
-                let n = rng!(g, AiRng.random_range(50, 99), site!("TimeEater#getMove"));
-                Self::get_move(g, m, n);
+                abstract_monster::get_move_random_range(g, m, 50, 99, site!("TimeEater#getMove"));
             }
         } else if num < 80 {
             if !abstract_monster::last_move(g, m, HEAD_SLAM) {
@@ -304,8 +303,7 @@ impl MonsterClass for TimeEater {
             set_ripple(g, m);
         } else {
             cov_leaf!(g, ID, LEAF_GE80_REROLL_AFTER_RIPPLE);
-            let n = rng!(g, AiRng.random(74), site!("TimeEater#getMove"));
-            Self::get_move(g, m, n);
+            abstract_monster::get_move_random(g, m, 74, site!("TimeEater#getMove"));
         }
     }
 

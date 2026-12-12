@@ -303,8 +303,7 @@ impl MonsterClass for Reptomancer {
                 set_snake_strike(g, m);
             } else {
                 cov_leaf!(g, ID, LEAF_LT33_REROLL_AFTER_STRIKE);
-                let n = rng!(g, AiRng.random_range(33, 99), site!("Reptomancer#getMove"));
-                Self::get_move(g, m, n);
+                abstract_monster::get_move_random_range(g, m, 33, 99, site!("Reptomancer#getMove"));
             }
         } else if num < 66 {
             if !abstract_monster::last_two_moves(g, m, SPAWN_DAGGER) {
@@ -324,8 +323,7 @@ impl MonsterClass for Reptomancer {
             set_big_bite(g, m);
         } else {
             cov_leaf!(g, ID, LEAF_GE66_REROLL_AFTER_BITE);
-            let n = rng!(g, AiRng.random(65), site!("Reptomancer#getMove"));
-            Self::get_move(g, m, n);
+            abstract_monster::get_move_random(g, m, 65, site!("Reptomancer#getMove"));
         }
     }
 

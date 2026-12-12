@@ -1618,12 +1618,19 @@ pub struct PublicView<'a> {
     /// The refreshed card values the hand and the piles show ([`super::refresh`]); `None`, or an
     /// empty list: the cached fields.
     fresh: Option<&'a Refreshed>,
+    /// Runic Dome's intents shown (the research-only [`super::StsConfig::dome_intents_shown`]):
+    /// Dome hides no intent ([`Self::dome_hides_intents`]). `false` in every constructor.
+    dome_intents_shown: bool,
 }
 
 impl<'a> PublicView<'a> {
     /// The view with every card's cached fields (the callers that read no card values).
     pub fn new(g: &'a Game) -> PublicView<'a> {
-        PublicView { g, fresh: None }
+        PublicView {
+            g,
+            fresh: None,
+            dome_intents_shown: false,
+        }
     }
 
     /// The view the encoder writes the observation from: the hand and the piles show `fresh`'s
@@ -1632,7 +1639,25 @@ impl<'a> PublicView<'a> {
         PublicView {
             g,
             fresh: Some(fresh),
+            dome_intents_shown: false,
         }
+    }
+
+    /// This view with Runic Dome's intents shown or not (the research-only
+    /// [`super::StsConfig::dome_intents_shown`]; `false` is every constructor's view).
+    pub fn with_dome_intents_shown(self, on: bool) -> PublicView<'a> {
+        PublicView {
+            dome_intents_shown: on,
+            ..self
+        }
+    }
+
+    /// Whether Runic Dome hides the monsters' intents: the relic held, unless the view shows
+    /// them anyway ([`Self::with_dome_intents_shown`]). `scalars.runic_dome` writes this, so a
+    /// view under the option reads as one without Dome there and in the intent columns
+    /// ([`Self::monster`]).
+    pub fn dome_hides_intents(&self) -> bool {
+        !self.dome_intents_shown && self.has_relic(RelicId::RunicDome)
     }
 
     pub fn act(&self) -> i32 {
@@ -2475,7 +2500,7 @@ impl<'a> PublicView<'a> {
             && !m.c.is_escaping
             && self.in_combat()
             && !self.g.player.c.is_dead
-            && !self.has_relic(RelicId::RunicDome);
+            && !self.dome_hides_intents();
         if !drawn {
             return IntentPublic {
                 intent: None,

@@ -316,7 +316,10 @@ impl MonsterClass for Champ {
             && threshold_reached
         {
             cov_leaf!(g, ID, LEAF_EXECUTE);
-            add_to_top(g, Action::cosmetic(CosmeticClass::Talk));
+            // Not Java: `if`, a hypothetical run queues nothing (`crate::move_dist`).
+            if !g.probe.on {
+                add_to_top(g, Action::cosmetic(CosmeticClass::Talk));
+            }
             let base = g.mons.get(m).damage[1].base;
             abstract_monster::set_move(g, m, EXECUTE, Intent::Attack, base, 2, true);
         } else if num_turns == 4 && !threshold_reached {

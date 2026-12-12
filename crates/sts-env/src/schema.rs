@@ -1425,7 +1425,8 @@ columns! {
     /// 824-846): `intent` is the displayed intent (Java ordinal + 1); `intent_dmg` the number on
     /// an attack intent (per hit) and `intent_hits` its multiplier (1 for a single hit), both 0
     /// for any other intent. Where the UI draws no intent (a dying, dead or escaping monster, the
-    /// player dead, or Runic Dome) the three are masked as (`HIDDEN`, 0, 0): a dying monster's
+    /// player dead, or Runic Dome, unless the research-only `sts.dome_intents_shown` draws them
+    /// as without it) the three are masked as (`HIDDEN`, 0, 0): a dying monster's
     /// `intentDmg` depends on death timing (DESIGN §7.4). `UNKNOWN` is a drawn intent of its own
     /// (the "?", e.g. of a slime about to split, Hexaghost's Activate or Gremlin Wizard's charge). `last_move_*` are the moves the monster
     /// executed (move id + 1, most recent first; 0 = none), `turns_taken` its turns so far.

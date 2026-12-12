@@ -142,6 +142,46 @@ impl MonsterClass for Lagavulin {
         "asleep_idle",
     ];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` draws nothing and reads `isOut`,
+    /// `debuffTurnCount` and `lastTwoMoves`; `takeTurn` moves the counters, and its IDLE sets a
+    /// move itself (IDLE and a roll, or STRONG_ATK by a `SetMoveAction` on the third):
+    /// [`Lagavulin::script_after`]. The triggers are public: the first hit that costs HP
+    /// (`damage`: OPEN with its intent at once) and the awake variant's pre-battle DEBUFF.
+    const MOVE_DIST_AUDITED: bool = true;
+
+    /// Not Java (`crate::move_dist`): what `takeTurn()` (:114-170) changes for the script, and
+    /// its own sets. DEBUFF: `debuffTurnCount = 0`. STRONG_ATK: `debuffTurnCount++`. OPEN: no
+    /// change (`isOut` is set by the `ChangeStateAction` the waking hit queued, which has run by
+    /// any decision). IDLE: `idleCount++`; the third wakes it (`isOutTriggered`, `isOut` by its
+    /// `ChangeStateAction`) and sets STRONG_ATK without a roll; the first two set IDLE and roll.
+    /// OPEN_NATURAL (set by nothing in the jar): as written.
+    fn script_after(g: &mut Game, m: MonRef, a: &crate::monsters::EnemyMoveInfo) {
+        match a.next_move {
+            DEBUFF => Self::f_mut(g, m).debuff_turn_count = 0,
+            STRONG_ATK => Self::f_mut(g, m).debuff_turn_count += 1,
+            OPEN => {}
+            IDLE => {
+                let f = Self::f_mut(g, m);
+                f.idle_count += 1;
+                if f.idle_count >= 3 {
+                    f.is_out_triggered = true;
+                    f.is_out = true;
+                    set_strong_attack(g, m);
+                    return;
+                }
+                abstract_monster::set_move_named(g, m, IDLE, Intent::Sleep);
+            }
+            OPEN_NATURAL => {
+                let f = Self::f_mut(g, m);
+                f.is_out = true;
+                f.is_out_triggered = true;
+                set_strong_attack(g, m);
+            }
+            _ => {}
+        }
+        crate::move_dist::then_roll(g, m);
+    }
+
     /// `usePreBattleAction()` (:100-111): asleep, 8 block and 8 Metallicize; awake (the
     /// "Lagavulin Event" encounter), DEBUFF replaces the move `init()` rolled. The music calls
     /// are audio.

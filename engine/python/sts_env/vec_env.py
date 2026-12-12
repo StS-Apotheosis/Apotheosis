@@ -243,6 +243,13 @@ page after the decline (one button, which opens the map) is an EVENT decision as
 or a row of one counted action under ``afterstate_nodes``). A rule of play (the bridge plays by the checkpoint's: the
 decline is an input the env applied, which the bridge sends to the real game; `eval.warn_auto_claim_potions` warns on a
 mismatch).
+``dome_intents_shown`` (false; **research only, never on in training**: stage 0 (b) of the Runic Dome chapter, 2026-12-11,
+the most Dome can be worth to a policy, docs/research/2026-12-11-runic-dome-intent-tokens-handoff.md; no schema change):
+the observation treats Runic Dome as a plain energy relic: the monsters' ``intent``, ``intent_dmg`` and ``intent_hits`` are
+drawn as without Dome and ``scalars.runic_dome`` reads 0; the relic stays in the ``relics`` table and the game is the same
+game (Dome's one game-logic effect is its energy), so the trajectory, the masks and every other column are unchanged. The
+determinizer still refuses a combat root under Dome (the labellers' root filters, which read ``scalars.runic_dome``, then
+meet that refusal): the option serves greedy play. Off, every observation and ``config_repr`` is the env's of before.
 ``exam`` (act only; schema 1.12; notes/design.md "The Act-2 exam"): ``{"encounters": [keys],
 "heal": "ascension"}``. ``ACT_END`` is then not terminal: the run goes through the next act's
 ``dungeonTransitionSetup`` (the heal: 75% of the missing HP from A5, all of it below; the

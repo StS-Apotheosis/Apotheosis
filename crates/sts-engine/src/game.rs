@@ -758,6 +758,11 @@ pub struct Game {
     /// of the state the determinizer resamples this game has made. Game logic never reads them;
     /// never dumped, compared or observed.
     pub world: crate::world::WorldMarks,
+    /// Not Java: the state of a monster script run hypothetically ([`crate::move_dist::Probe`]):
+    /// idle, so inert, outside `crate::move_dist`'s enumerations. Game logic never reads it but
+    /// to leave a hypothetical run without effect (the draws, `set_move`, the coverage counts);
+    /// never dumped, compared or observed.
+    pub probe: crate::move_dist::Probe,
     /// Not Java: lockstep coverage counters (feature `coverage`, `crate::coverage`). Game logic
     /// never reads them; they are never dumped or compared.
     #[cfg(feature = "coverage")]
@@ -823,6 +828,7 @@ crate::clone_fields!(Game {
     unseeded,
     tail_cut,
     world,
+    probe,
     #[cfg(feature = "coverage")]
     coverage,
 });
@@ -903,6 +909,7 @@ impl Game {
             unseeded: crate::draw::UnseededDraws::default(),
             tail_cut: TailCut::default(),
             world: crate::world::WorldMarks::default(),
+            probe: crate::move_dist::Probe::IDLE,
             #[cfg(feature = "coverage")]
             coverage: Coverage::new(),
         }

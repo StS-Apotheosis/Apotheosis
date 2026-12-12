@@ -388,6 +388,7 @@ const STS_KEYS: &[&str] = &[
     "discard_only_for_waiting_potion",
     "run_ends_at_kill",
     "secret_portal_decline",
+    "dome_intents_shown",
     "deck_extra",
     "relics_extra",
     "potions",
@@ -667,6 +668,12 @@ fn parse_config(cfg: Option<&Bound<'_, PyDict>>) -> PyResult<(EnvConfig, GameCon
             // clicks leave at the Secret Portal's first page. `StsConfig::secret_portal_decline`.
             if let Some(v) = get(&t, "secret_portal_decline")? {
                 sts.secret_portal_decline = v;
+            }
+            // Runic Dome's intents shown (research only: stage 0 of the Runic Dome chapter,
+            // 2026-12-11; never on in training; off by default; no schema change): the intents
+            // drawn as without Dome and `scalars.runic_dome` 0. `StsConfig::dome_intents_shown`.
+            if let Some(v) = get(&t, "dome_intents_shown")? {
+                sts.dome_intents_shown = v;
             }
             if let Some(v) = get::<Vec<String>>(&t, "encounters")? {
                 sts.encounters = v

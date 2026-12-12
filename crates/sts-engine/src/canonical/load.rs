@@ -1445,6 +1445,10 @@ pub fn load_with(run: &Game, state: &Value, extra: &Value, hints: &Value) -> Res
     let fight = hints.get("monsters").filter(|m| !m.is_null());
     let mons = load_monsters(&mut g, state, &slots, &twins, fight).map_err(|e| e.at("monsters"))?;
     load_player(&mut g, state, &slots, &mons, &twins).map_err(|e| e.at("player"))?;
+    // Not Java (`crate::move_dist`): under Runic Dome the group records the player's beliefs
+    // from here on; the moves the state holds were set unseen (`NowSource::Unrecorded` until
+    // each monster's next turn).
+    crate::move_dist::after_load(&mut g);
     let held = g.player.relics.clone();
     let cx = LoadCx {
         cards: &slots,

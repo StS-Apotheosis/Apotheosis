@@ -115,6 +115,44 @@ impl MonsterClass for Looter {
     /// always picks MUG; the other moves are set by `takeTurn`.
     const AI_LEAVES: &'static [&'static str] = &["MUG"];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` runs once (the spawn's roll: MUG);
+    /// every later move is `takeTurn`'s own set, at once or by a `SetMoveAction`, one of them
+    /// behind an `aiRng` draw: [`Looter::script_after`]. No trigger sets a move.
+    const MOVE_DIST_AUDITED: bool = true;
+
+    /// Not Java (`crate::move_dist`): the sets of `takeTurn()` (:87-141). MUG: `slashCount`
+    /// goes up; at 2, `aiRng.randomBoolean(0.5F)` picks SMOKE_BOMB or LUNGE, else MUG again (the
+    /// first swipe's talk draw sets nothing). LUNGE: SMOKE_BOMB. SMOKE_BOMB: ESCAPE. ESCAPE: it
+    /// is gone (the game sets ESCAPE once more on the escaping monster).
+    fn script_after(g: &mut Game, m: MonRef, a: &crate::monsters::EnemyMoveInfo) {
+        match a.next_move {
+            MUG => {
+                Self::f_mut(g, m).slash_count += 1;
+                if Self::f(g, m).slash_count == 2 {
+                    if rng!(
+                        g,
+                        AiRng.random_boolean_chance(0.5),
+                        site!("Looter#takeTurn")
+                    ) {
+                        abstract_monster::set_move_named(g, m, SMOKE_BOMB, Intent::Defend);
+                    } else {
+                        let lunge = g.mons.get(m).damage[1].base;
+                        abstract_monster::set_move_dmg(g, m, LUNGE, Intent::Attack, lunge);
+                    }
+                } else {
+                    let swipe = g.mons.get(m).damage[0].base;
+                    abstract_monster::set_move_dmg(g, m, MUG, Intent::Attack, swipe);
+                }
+            }
+            SMOKE_BOMB => abstract_monster::set_move_named(g, m, ESCAPE, Intent::Escape),
+            LUNGE => {
+                Self::f_mut(g, m).slash_count += 1;
+                abstract_monster::set_move_named(g, m, SMOKE_BOMB, Intent::Defend);
+            }
+            _ => {}
+        }
+    }
+
     /// `usePreBattleAction()` (:82-84): `ApplyPowerAction(this, this, new ThieveryPower(this,
     /// goldAmt))`, the three-argument form (stack amount = the power's amount).
     fn use_pre_battle_action(g: &mut Game, m: MonRef) {

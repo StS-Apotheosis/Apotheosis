@@ -100,6 +100,12 @@ macro_rules! rec {
 /// possible outcome is marked too, since it advances the stream all the same).
 #[inline(always)]
 fn guard(g: &mut Game, label: &'static str, multi: bool) {
+    // Under a probe (`crate::move_dist`) the scripts' four `aiRng` methods return before here:
+    // any other draw of a hypothetical run would move a real stream.
+    assert!(
+        !g.probe.on,
+        "a draw on {label} that the probe does not script (crate::move_dist)"
+    );
     g.world.mark(crate::world::WorldRead::Draw);
     if g.fk.on && multi {
         crate::free_kill::note_read(g, crate::free_kill::HiddenRead::Rng(label));
@@ -190,6 +196,10 @@ pub fn random_f_range_labelled(
 
 /// `random(int range)`: uniform in `[0, range]`.
 pub fn random(g: &mut Game, s: Stream, range: i32, site: Site) -> i32 {
+    // Not Java: a script run hypothetically draws nothing (`crate::move_dist`).
+    if g.probe.on {
+        return crate::move_dist::probe_int(g, s, 0, range);
+    }
     guard(g, s.java_name(), range != 0);
     let r = g.rng.get_mut(s).random(range);
     rec!(
@@ -285,6 +295,10 @@ pub fn logic_unseeded_random(g: &mut Game, range: i32, site: Site) -> i32 {
 
 /// `random(int start, int end)`.
 pub fn random_range(g: &mut Game, s: Stream, start: i32, end: i32, site: Site) -> i32 {
+    // Not Java: a script run hypothetically draws nothing (`crate::move_dist`).
+    if g.probe.on {
+        return crate::move_dist::probe_int(g, s, start, end);
+    }
     guard(g, s.java_name(), start != end);
     let r = g.rng.get_mut(s).random_range(start, end);
     rec!(
@@ -338,6 +352,10 @@ pub fn random_long(g: &mut Game, s: Stream, site: Site) -> i64 {
 
 /// `randomBoolean()`.
 pub fn random_boolean(g: &mut Game, s: Stream, site: Site) -> bool {
+    // Not Java: a script run hypothetically draws nothing (`crate::move_dist`).
+    if g.probe.on {
+        return crate::move_dist::probe_bool(g, s, 0.5);
+    }
     guard(g, s.java_name(), true);
     let r = g.rng.get_mut(s).random_boolean();
     rec!(g, s, "randomBoolean()", [], Value::Bool(r), site);
@@ -346,6 +364,10 @@ pub fn random_boolean(g: &mut Game, s: Stream, site: Site) -> bool {
 
 /// `randomBoolean(float chance)`.
 pub fn random_boolean_chance(g: &mut Game, s: Stream, chance: f32, site: Site) -> bool {
+    // Not Java: a script run hypothetically draws nothing (`crate::move_dist`).
+    if g.probe.on {
+        return crate::move_dist::probe_bool(g, s, crate::move_dist::chance_true(chance));
+    }
     // `nextFloat() < chance` with `nextFloat()` in [0, 1): one outcome unless 0 < chance < 1.
     guard(g, s.java_name(), chance > 0.0 && chance < 1.0);
     let r = g.rng.get_mut(s).random_boolean_chance(chance);

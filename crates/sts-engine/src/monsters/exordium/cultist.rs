@@ -70,6 +70,10 @@ impl MonsterClass for Cultist {
     /// Ported in full (M0).
     const PORTED: bool = true;
     type Fields = Fields;
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a move,
+    /// it draws nothing, and `takeTurn` changes no field it reads and always queues the roll: the
+    /// default `script_after`.
+    const MOVE_DIST_AUDITED: bool = true;
 
     /// `takeTurn()` (:62-88).
     fn take_turn(g: &mut Game, m: MonRef) {
