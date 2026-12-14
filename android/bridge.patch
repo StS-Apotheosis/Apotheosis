@@ -1,0 +1,340 @@
+--- a/java/bridge-mod/src/selfsts/bridge/Advisor.java
++++ b/java/bridge-mod/src/selfsts/bridge/Advisor.java
+@@ -178,6 +178,14 @@
+   private static final ArrayList<String> usedLast = new ArrayList<>();
+
+   private static volatile Payload latest;
++
++  static void resetSession() {
++    latest = null;
++    shownSeq = -1;
++    visible = referenceSet = false;
++    spots.clear();
++    cardSpots.clear();
++  }
+   private static volatile long receivedAt;
+   private static long shownSeq = -1;
+   private static long reference;
+@@ -226,13 +234,13 @@
+   /** How to draw the deck panel (the latest payload's {@code deck}), or null: none sent, hidden by its key, or no agent. */
+   static DeckPanel.Style deck() {
+     Payload p = latest;
+-    return p == null || !deckShown || !live() ? null : p.deck;
++    return p == null || !MobileAdvisor.deckVisible() || !live() ? null : p.deck;
+   }
+
+   /** The log panel to draw (the latest payload's {@code log}), or null: none sent, hidden by its key, or no agent. */
+   static LogPanel log() {
+     Payload p = latest;
+-    return p == null || !logShown || !live() ? null : p.log;
++    return p == null || !MobileAdvisor.logVisible() || !live() ? null : p.log;
+   }
+
+   /** A log payload as text ({@link LogPanel#parse}, {@link LogPanel#describe}), or null when it is not one (the check). */
+@@ -435,13 +443,13 @@
+     }
+     List<HudOverlay.Line> out = new ArrayList<>();
+     HudOverlay.Line title = new HudOverlay.Line();
+-    title.texts.add(autoplay ? "Autoplay" : "You play");
++    title.texts.add(autoplay ? "自动托管" : "手动操作");
+     title.colors.add(autoplay ? "title" : "adv");
+-    title.texts.add("   " + keyName + (autoplay ? ": take over" : ": autoplay"));
++    title.texts.add("");
+     title.colors.add("dim");
+     float d = delay;
+     if (d >= 0.0F) {
+-      title.texts.add("   [ ]: delay " + delayText(d));
++      title.texts.add("   间隔 " + delayText(d));
+       title.colors.add("dim");
+     }
+     out.add(title);
+@@ -891,7 +899,7 @@
+    * fades once a pulse. The batch's blend function and colour are restored.
+    */
+   static void cardGlow(AbstractCard c, SpriteBatch sb) {
+-    if (broken || !visible || cardSpots.isEmpty()) {
++    if (broken || !visible || cardSpots.isEmpty() || !MobileAdvisor.marksVisible()) {
+       return;
+     }
+     Spot s = cardSpots.get(c);
+@@ -946,6 +954,8 @@
+       float s = Settings.scale;
+       float breathe = (float) Math.sin(phase(p) * 2.0 * Math.PI);
+       for (Spot sp : spots) {
++        // Retain each target's reticle and panel row, but one label pair per physical card.
++        if (sp.card != null && cardSpots.get(sp.card) != sp) continue;
+         Color col = sp.rank == 0 ? p.color : p.alt;
+         float strength = clamp((sp.rank == 0 ? p.glow : p.altGlow) * a, 0.0F, 1.0F);
+         if (sp.card == null) {
+--- a/java/bridge-mod/src/selfsts/bridge/DeckPanel.java
++++ b/java/bridge-mod/src/selfsts/bridge/DeckPanel.java
+@@ -75,7 +75,7 @@
+     public int sort;
+     /** How an upgraded card is told: 3 its whole name in green and bold, 2 in green, 1 its plus sign alone, 0 not at all. */
+     public int upgraded = 3;
+-    public String title = "Deck";
++    public String title = "牌组";
+     public int rows;
+     /** The tints of a rare and an uncommon card's name (hex RRGGBB). */
+     public String rare = "f1d27c";
+--- a/java/bridge-mod/src/selfsts/bridge/HudOverlay.java
++++ b/java/bridge-mod/src/selfsts/bridge/HudOverlay.java
+@@ -539,7 +539,14 @@
+     }
+   }
+
++  static void resetSession() {
++    latest = null;
++    latestW = null;
++    canonRequested = null;
++  }
++
+   private void render(SpriteBatch sb) {
++    if (!MobileAdvisor.marksVisible()) return;
+     List<Line> lines = latest;
+     List<Line> advLines = Advisor.panel();
+     if ((lines == null && latestW == null && advLines == null) || CardCrawlGame.mode != CardCrawlGame.GameMode.GAMEPLAY
+@@ -577,12 +584,12 @@
+     // Below the top bar and the relic row (their bottom at HEIGHT - 138 * scale), about 15% down. On the left, under
+     // the log panel (or at the top where it is not drawn): the win-probability panel, the advisor's below it. On the
+     // right: the HUD's text panel, the deck panel's column below it.
+-    float top = Math.min(Settings.HEIGHT * 0.85F, Settings.HEIGHT - 160.0F * s);
++    float top = Math.min(Settings.HEIGHT * 0.825F, Settings.HEIGHT - 160.0F * s);
+     float leftAnchor = logBox == null ? top : logBox.y - 20.0F * s;
+-    if (wAge <= HIDE_NANOS) {
++    if (MobileAdvisor.detailsVisible() && wAge <= HIDE_NANOS) {
+       leftAnchor = renderW(sb, wp, wAge > STALE_NANOS, leftAnchor, header, text) - 20.0F * s;
+     }
+-    if (advLines != null) {
++    if (MobileAdvisor.detailsVisible() && advLines != null) {
+       renderLines(sb, advLines, false, leftAnchor, header, text, advWidth, now, true);
+     }
+     float anchor = top;
+@@ -720,7 +727,7 @@
+     if (lp.drawn.isEmpty()) {
+       return;
+     }
+-    String hint = "   " + Advisor.logKeyName + ": hide";
++    String hint = "";
+     float titleW = lp.title == null ? 0.0F
+         : FontHelper.getWidth(header, drawable(header, lp.title), 1.0F) + FontHelper.getWidth(text, hint, 1.0F);
+     float winCol = lp.winW > 0.0F ? gap + lp.winW + lp.winGap + lp.changeW : 0.0F;
+@@ -728,7 +735,7 @@
+     float h = 16.0F * k + titleH + lp.drawn.size() * lineH + 12.0F * k;
+     float x = 24.0F * s;
+     float top = lp.y >= 0.0F ? Settings.HEIGHT * Math.min(1.0F, lp.y)
+-        : Math.min(Settings.HEIGHT * 0.85F, Settings.HEIGHT - 160.0F * s);
++        : Math.min(Settings.HEIGHT * 0.825F, Settings.HEIGHT - 160.0F * s);
+     float y = top - h;
+     logBox = new DeckPanel.Box(x, y, w, h);
+     float edge = Math.min(32.0F * s, h / 2.0F);
+@@ -883,7 +890,7 @@
+       // The band of an event with a picture: from the log panel to the window's right edge (to the HUD's panel where
+       // it is on), above the event's text (J:events/GenericEventDialog.java:46: EVENT_Y + 300 * scale); the event's
+       // title (:32-33, centred at 570 * xScale) is under the log panel and this one.
+-      top = Math.min(Settings.HEIGHT * 0.85F, Settings.HEIGHT - 160.0F * s);
++      top = Math.min(Settings.HEIGHT * 0.825F, Settings.HEIGHT - 160.0F * s);
+       left = logBox == null ? 24.0F * s : logBox.x + logBox.w + 16.0F * s;
+       for (DeckPanel.Box b : rightBoxes) {
+         right = Math.min(right, b.x - 16.0F * s);
+@@ -1098,6 +1105,15 @@
+     float right = 24.0F * s + w;
+     float top = clearOfIntents(right - w, anchor, w, h, 8.0F * s);
+     WPanel.Layout l = wp.layout(right, top, k);
++    // Reserve the measured text width before drawing the chart in the Chinese font.
++    float valueEnd = l.textX + FontHelper.getWidth(header, wp.label + " " + wp.text, 1.0F);
++    float gap = Math.max(0.0F, valueEnd + 14.0F * s - l.cx0);
++    if (gap > 0.0F) {
++      l.w += gap;
++      l.labelX += gap;
++      for (int i = 0; i < l.px.length; i++) l.px[i] += gap;
++      for (int i = 0; i < l.marks.length; i++) l.marks[i] += gap;
++    }
+     float alpha = stale ? 0.45F : 0.85F;
+     float edge = Math.min(32.0F * s, l.h / 2.0F);
+     sb.setColor(0.0F, 0.0F, 0.0F, alpha * 0.5F);
+--- a/python/sts_bridge/agent.py
++++ b/python/sts_bridge/agent.py
+@@ -21,6 +21,7 @@
+ from collections import Counter
+ from pathlib import Path
+
++from mobile_search import PhonePlayer, SearchInterrupted
+ from .search_torch import SearchFailed  # (torch-free: the full search's stop, `search_torch` module docs)
+
+
+@@ -615,7 +616,7 @@
+     if policy == "net" and job.get("search") == "full":
+         # The full-strength search by the trainer's own code (`search_torch`'s module docs; torch: this interpreter is
+         # ``launch --search-python``'s): the same player surface; no prediction of its own (it would play the run twice).
+-        search_kw = ("full",)
++        search_kw = None if job.get("mobile_root") else ("full",)
+     elif policy == "net" and job.get("search", "off") != "off":
+         from .search import configure
+
+@@ -725,6 +726,8 @@
+             link.log("advisor off: " + traceback.format_exc())
+     result = {"ok": False, "why": "the agent stopped"}
+     try:
++        if job.get("mobile_root") and job["search"] == "full":
++            player = choose = PhonePlayer(job["mobile_root"], net, wtrack, link)
+         result = _play(job, link, sh, taker or choose, taker, hud, out, steps, full, final_act, predicted, player, wtrack,
+                        adv)
+     finally:
+@@ -1964,6 +1967,7 @@
+                  f"{st['run']['act']}" + (f", the env's auto chain to send: {pending}" if pending else "")
+                  + (f"; still lost: {relost}" if relost else ""))
+     while True:
++        ahead = None
+         try:
+             if relost is not None and (pending or not in_hand):
+                 # Still lost after an adoption, with the env's auto chain to send or nobody's hand to wait on: as any
+@@ -2064,7 +2068,15 @@
+                     unseen = False
+                     link.send(cmd)
+                     pace.sent()
++                    # Shadow.step has advanced the policy once. The replica and game still
++                    # have to accept this single input before its successor can be used.
++                    if (isinstance(choose, PhonePlayer) and unsent_own and not in_hand
++                            and len(pending) == 1 and kind == "COMBAT_TURN" and h is None
++                            and cmd.startswith("play ") and autoplay(msg)):
++                        ahead = choose.prepare(sh, eng)
+                     msg = link.recv()
++                    if ahead is not None:
++                        ahead.received = getattr(link, "t_recv", None)
+                     if msg is None:
+                         return report("the game closed stdin", input=x, command=cmd)
+                 refused = None
+@@ -2200,6 +2212,9 @@
+                     result.update(final_act=True, keys=_keys_held(st),
+                                   heart_killed=result["outcome"] == "VICTORY" and heart_killed(st))
+                 return result
++            if ahead is not None and (not autoplay(msg) or not idle(msg) or not choose.valid(sh, ahead)):
++                choose.discard("takeover, control change or repaired state")
++                ahead = None
+             if wtrack is not None and tracked != decision_index(sh):
+                 point = wtrack.decision(sh)  # (a map selection screen's W, a turn start's V; reads the shadow only, never raises)
+                 tracked = decision_index(sh)  # (once a decision: the key pressed while the agent thought comes back here)
+@@ -2239,7 +2254,13 @@
+             n_rec = len(player.records) if player is not None else 0
+             thought = time.monotonic()
+             try:
+-                a = choose(sh)
++                a = choose(sh) if ahead is None else ahead.played
++            except SearchInterrupted:
++                msg = state_message()
++                if msg is None:
++                    return report("Game closed during search")
++                pending = []
++                continue
+             except SearchFailed as e:  # (the full search: the run stops, `search_torch` module docs)
+                 return search_stopped(e, out, link, sh=sh, taker=taker)
+             # For a watcher: the network's action the autoplay's delay after its previous one (`advisor.Pace`; the
+@@ -2248,6 +2269,8 @@
+             if pace.wait(msg) > 0 and not paced[0]:
+                 (out / "paced").touch()  # (launch: a run slowed down for watching takes a watcher's time)
+                 paced[0] = True
++            if ahead is not None:
++                thought = ahead.started
+             if adv is not None and time.monotonic() - thought > THOUGHT:
+                 # The key pressed while the agent thought (a search's seconds): the decision is the human's, not this action's.
+                 now = state_message()
+@@ -2258,6 +2281,21 @@
+                         taker.taken.pop()
+                     msg, pending = now, []
+                     continue
++                if ahead is not None:
++                    msg = now
++                    if not idle(now) or explained(now):
++                        # Input during the calculation: settle or recover before trying again.
++                        diffs, waits = settled_diffs()
++                        if diffs:
++                            return fail("divergence during advance search", diffs=diffs, waits=waits)
++                        pending = []
++                        continue
++            if ahead is not None:
++                if not choose.valid(sh, ahead):
++                    pending = []
++                    continue
++                choose.commit(sh, ahead)
++                ahead = None
+             took = taker.last(sh) if taker is not None else None
+             if player is not None and len(player.records) > n_rec and player.records[-1].get("searched"):
+                 r = player.records[-1]
+@@ -2304,5 +2342,8 @@
+                      + (f", the env's auto chain to send: {pending}" if pending else "")
+                      + (f"; still lost: {relost}" if relost else ""))
+             continue
++        finally:
++            if ahead is not None:
++                choose.discard("unconfirmed, interrupted or resynchronized")
+
+
+--- a/python/sts_bridge/translate.py
++++ b/python/sts_bridge/translate.py
+@@ -128,6 +128,14 @@
+         if not inp.startswith("opt "):
+             # A potion verb at the board: not a flip.
+             return to_command(inp, kind, eng, cm_state)
++        slots = cm_state.get("match_slots")
++        if slots is not None:
++            # A resumed board has no prior flip history. Use the current frame only.
++            available = sorted(int(x.split()[1]) for x in legal if x.startswith("opt "))
++            if (not isinstance(slots, list) or any(type(i) is not int for i in slots)
++                    or sorted(slots) != available or len(slots) != len(cm_state.get("choice_list") or [])):
++                raise Unsupported("Match and Keep: game and engine disagree on clickable cards")
++            return f"choose {slots.index(int(inp.split()[1]))}"
+         cards = eng["room"]["event"]["f"]["cards"]
+         if self.board is None:
+             if len(cards) != 12:
+--- a/python/sts_train/search.py
++++ b/python/sts_train/search.py
+@@ -1699,10 +1699,10 @@
+ from concurrent.futures import wait as futures_wait
+
+ import numpy as np
+-import torch
++import search_cpu as torch
+ from sts_env import layout
+
+-from .chains import CHAINS
++CHAINS = ("step", "semi")
+ from .combat_charges import CombatCharges
+ from .combat_charges import check_env as check_charges_env
+ from .combat_charges import check_settings as check_charges
+@@ -2079,7 +2079,7 @@
+     before speed track C3, and a few kilobytes)."""
+
+     def __init__(self, schema, order: list[str], cap: int, pin: bool):
+-        from .encoding.graphs import ALIGN
++        from search_cpu import ALIGN
+
+         self.align = ALIGN
+         self.specs = []
+@@ -2112,7 +2112,7 @@
+         """Rows ``lo:hi`` of the tables ``names`` for a leaf pass: the whole wave as a
+         `graphs.HostBatch` (one copy to the device), a chunk of it as a dict of tensors (a copy
+         per table, as before)."""
+-        from .encoding.graphs import HostBatch
++        from search_cpu import HostBatch
+
+         if lo == 0 and hi == self.k:
+             return HostBatch(self.flat_t, {n: self.layout[n] for n in names}, self.k, None if self.pin else self.np)
+@@ -4317,7 +4317,7 @@
+         its own store (``_cv_store``), ``_cv_distinct`` the rows run. ``_w_ran[g]`` (the W network's passes alone) is the
+         rows **this call** ran: line set ``g``'s own count, where ``_w_distinct`` sums every set's since its last reset (the
+         rerolls' walks of two combat line sets interleave on one helper `Lookahead`: `_reroll_gen`)."""
+-        from .encoding.graphs import group_index, row_groups
++        from search_cpu import group_index, row_groups
+
+         store = (self._cv_store if combat_v else self._w_store).pop(g, None)
+         if not store or not store["n"]:
+@@ -4827,7 +4827,7 @@
+         """`_leaf_forward_host` off the runner's host path (the CPU, an uncompiled agent) with
+         ``rows`` or the profile: the distinct rows found with one more host sync, and the pass
+         recorded here with them (the agent's runner, if any, does not record it)."""
+-        from .encoding.graphs import group_index, row_groups
++        from search_cpu import group_index, row_groups
+
+         B = obs["mask"].shape[0]
+         distinct = None

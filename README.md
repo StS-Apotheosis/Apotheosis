@@ -3,6 +3,8 @@
 An engine that plays Slay the Spire at a superhuman level. Currently supports only Ironclad (other characters are under development).
 The model was trained with deep RL, using a transformer-backed architecture; more details are available in the [technical report](https://sts-apotheosis.github.io/report-001.pdf).
 
+[Android ARM64 mod](android/README.md) · [中文手机使用手册](android/USER_GUIDE.zh-CN.md) · [Android build instructions](android/BUILD.md)
+
 # Network Performance
 
 | | Heart kills from Neow at Ascension 20 |

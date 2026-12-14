@@ -1,0 +1,16 @@
+{
+  "modid": "CommunicationMod",
+  "name": "Apotheosis 0.6.1 Search",
+  "author_list": [
+    "Forgotten Arbiter",
+    "Kevin Kainan Li and contributors",
+    "Mobile bridge contributors"
+  ],
+  "description": "铁甲战士离线搜索版。支持在灵体等问号事件的后续页面接管。默认均衡搜索，连续出牌时利用动画提前计算。右侧按钮可切换均衡搜索、完整搜索与贪心。",
+  "version": "1.2.1",
+  "sts_version": "12-18-2022",
+  "mts_version": "3.30.0",
+  "dependencies": [
+    "basemod"
+  ]
+}
