@@ -165,6 +165,15 @@ impl MonsterClass for Nemesis {
         "ge65_tri_attack",
     ];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a
+    /// move (inner `randomBoolean()` draws, `lastMove`/`lastTwoMoves`); it writes by path
+    /// (`scytheCooldown` falls by one at every roll and SCYTHE sets it to 2; the first roll
+    /// clears `firstMove`): every path to one move leaves the same fields, and nothing else
+    /// writes them, so `move_dist::as_if` may put back an outcome's fields as the roll left
+    /// them. `takeTurn` changes no field the script reads and always queues the roll: the
+    /// default `script_after`.
+    const MOVE_DIST_AUDITED: bool = true;
+
     /// `takeTurn()` (:81-113). TRI_ATTACK: three DamageActions with `damage.get(1)`. SCYTHE:
     /// the "ATTACK" state, the sound, a Wait and `damage.get(0)`. TRI_BURN: the sound, the
     /// shock wave (VFX) and 3 Burns (5 from A18) in the discard pile. Then, unless Intangible

@@ -23,8 +23,9 @@
 //! `random` is uniform throughout. `--immortal` refills HP to 300 before every action (Neow runs
 //! then reach Acts 2-3). `--final-act` sets `sts.final_act` (default: the env's, on for act and
 //! run episodes, except off for act or run episodes from a FILE whose rows carry no keys). States
-//! the determinizer refuses (Runic Dome in combat) are counted and
-//! skipped. Run it on the server with `--profile opt`.
+//! the determinizer refuses (under Runic Dome in combat, a monster it cannot sample:
+//! `sts_engine::determinize::dome_refusal`) are counted and skipped; the other states under Runic
+//! Dome are compared as any (their copies hold sampled moves, which a free kill must not read). Run it on the server with `--profile opt`.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -33,11 +34,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use sts_engine::Game;
-use sts_engine::characters::abstract_player::has_relic;
 use sts_engine::determinize;
 use sts_engine::free_kill::{self, Detector, HiddenRead, RunState, Summary, Verdict};
-use sts_engine::generated::enums::{CardType, RoomPhase};
-use sts_engine::generated::ids::RelicId;
+use sts_engine::generated::enums::CardType;
 use sts_engine::input::Input;
 use sts_engine::rng::{Stream, StsRandom};
 use sts_env::buffers::RingStore;
@@ -131,6 +130,8 @@ fn verdict_class(v: Verdict) -> String {
         Verdict::NotWon(_) => "not won".into(),
         Verdict::Hidden(HiddenRead::Rng(s)) => format!("hidden {s}"),
         Verdict::Hidden(HiddenRead::DrawTop) => "hidden draw".into(),
+        Verdict::Hidden(HiddenRead::MonsterMove) => "hidden move".into(),
+        Verdict::Hidden(HiddenRead::RolledDamage) => "hidden roll".into(),
         Verdict::Changed(c) => format!("changed {}", c.name()),
         Verdict::Illegal => "illegal".into(),
     }
@@ -223,8 +224,7 @@ fn play(
             }
             c.budget.fetch_sub(1, Ordering::Relaxed);
             let g = slot.game.game();
-            let refused = !determinize::supports(g)
-                || (g.room.phase == RoomPhase::Combat && has_relic(g, RelicId::RunicDome));
+            let refused = !determinize::supports(g) || determinize::dome_refusal(g).is_some();
             if refused {
                 t.refused += 1;
             } else {
@@ -485,7 +485,7 @@ fn run(args: &[String]) -> Result<bool, String> {
     });
     let errors = errors.into_inner().unwrap_or_else(|e| e.into_inner());
     println!(
-        "{} states ({} refused: Runic Dome or no determinizer) from {} episodes in {:.1} s; by act \
+        "{} states ({} refused: a monster under Runic Dome, or no determinizer) from {} episodes in {:.1} s; by act \
          1/2/3/4 {:?}; by level {:?}",
         total.states,
         total.refused,

@@ -53,6 +53,19 @@ impl ActionClass for ForTheEyesAction {
     /// Weak when the monster's intent has a damage number (`getIntentBaseDmg() >= 0`,
     /// J:monsters/AbstractMonster.java:1335-1337), whatever its state now.
     fn update(&mut self, g: &mut Game) {
+        // Not Java (`crate::world`): the intent read below, when a world may have sampled it.
+        // Its result shows on a monster that can take a power (the Weak, or the Artifact it
+        // costs, or neither; `ApplyPowerAction` does nothing to a dead or escaping target), so
+        // under Runic Dome the player learns there whether the move has a damage number
+        // (`crate::move_dist::learned`).
+        if let Some(m) = self.m.and_then(|m| m.monster()) {
+            crate::world::mark_move_read(g, m);
+            let mo = g.mons.get(m);
+            if !mo.is_dead_or_escaped() {
+                let attacks = mo.intent_base_dmg >= 0;
+                crate::move_dist::learned(g, m, attacks, |mv| mv.base_damage >= 0);
+            }
+        }
         // :20
         if let Some(m) = self.m
             && g.mons

@@ -384,8 +384,10 @@ impl<G: EnvGame + Sync> VecEnvCore<G> {
     /// (an env may appear several times), determinizing each with its seed when `det_seeds` is
     /// given (`None` keeps the true hidden state: tests only). Returns the wave's slot ids and
     /// the batch indices of the roots that could not be determinized (the real game under
-    /// Runic Dome): those slots are broken, so nothing expands from them, and their envs are
-    /// the caller's to act on without a search. On an error nothing is added.
+    /// Runic Dome in a fight with a monster whose hidden move cannot be drawn,
+    /// `sts_engine::determinize::dome_refusal`): those slots are broken, so nothing expands
+    /// from them, and their envs are the caller's to act on without a search. On an error
+    /// nothing is added.
     pub fn pool_roots(
         &mut self,
         envs: &[usize],
@@ -446,8 +448,9 @@ impl<G: EnvGame + Sync> VecEnvCore<G> {
     /// with `det_seeds[k]` when seeds are given (`None`: plain clones, each in its parent's
     /// world). Nothing is stepped and no row is written: nothing public moves, so a parent's
     /// row and mask are its children's. Returns the wave's slot ids and the batch indices of
-    /// the children that could not be determinized (the real game under Runic Dome in combat):
-    /// those slots are broken, as a root's. A parent must exist, be live (not released) and not
+    /// the children that could not be determinized (the real game under Runic Dome in combat,
+    /// where `sts_engine::determinize::dome_refusal` names a monster): those slots are broken, as
+    /// a root's. A parent must exist, be live (not released) and not
     /// broken, its episode not ended ([`CoreError::Pool`]); on an error nothing is added.
     ///
     /// A parent is a determinized world already, stepped or not: its public history is the

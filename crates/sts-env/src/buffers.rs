@@ -10,8 +10,8 @@
 
 use crate::schema::{
     EP_STATS, EVENTS, OBS_TABLES, T_ACT_DECK, T_BAGS, T_CARDS, T_CARDS_B, T_CARDS_DRAW, T_COUNTS,
-    T_HAND_DMG, T_HASHES, T_MAP, T_MASK, T_MONSTERS, T_NEXT_HAND, T_OPTIONS, T_ORBS, T_PATHS,
-    T_POTIONS, T_POWERS, T_RELICS, T_SCALARS,
+    T_HAND_DMG, T_HASHES, T_INTENTS, T_MAP, T_MASK, T_MONSTERS, T_NEXT_HAND, T_OPTIONS, T_ORBS,
+    T_PATHS, T_POTIONS, T_POWERS, T_RELICS, T_SCALARS,
 };
 
 /// Splits `x` (made of equal `per` sized slots) into slot `s` (mutable) and slot `p`
@@ -258,6 +258,7 @@ obs_views! {
     next_hand: i16 = T_NEXT_HAND,
     act_deck: i16 = T_ACT_DECK,
     orbs: i16 = T_ORBS,
+    intents: i16 = T_INTENTS,
     counts: i16 = T_COUNTS,
     hashes: i32 = T_HASHES,
 }

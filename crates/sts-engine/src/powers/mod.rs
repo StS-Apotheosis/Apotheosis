@@ -297,6 +297,13 @@ impl PowerArena {
         r
     }
 
+    /// Whether `r` is a power of the current combat (a handle a group kept past its room's
+    /// end is not: indexing it panics).
+    pub fn holds(&self, r: PowerRef) -> bool {
+        r.0.checked_sub(self.base)
+            .is_some_and(|i| (i as usize) < self.slots.len())
+    }
+
     /// Ends the combat's powers: later handles start after the last one.
     pub fn clear(&mut self) {
         self.base += self.slots.len() as u32;

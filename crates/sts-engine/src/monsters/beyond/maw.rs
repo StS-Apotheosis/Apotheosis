@@ -109,6 +109,20 @@ impl MonsterClass for Maw {
     /// The A0 `getMove` leaves, in source order (:118-134).
     const AI_LEAVES: &'static [&'static str] = &["roar", "nom_one", "nom_multi", "slam", "drool"];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a
+    /// move; it raises `turnCount` on every path and reads `roared`, `turnCount` and `lastMove`;
+    /// `takeTurn` sets `roared` on ROAR and always queues the roll: [`Maw::script_after`].
+    const MOVE_DIST_AUDITED: bool = true;
+
+    /// Not Java (`crate::move_dist`): ROAR sets `roared` (:86); every move is followed by the
+    /// roll.
+    fn script_after(g: &mut Game, m: MonRef, a: &crate::monsters::EnemyMoveInfo) {
+        if a.next_move == ROAR {
+            Self::f_mut(g, m).roared = true;
+        }
+        crate::move_dist::then_roll(g, m);
+    }
+
     /// `takeTurn()` (:77-115). ROAR: an SFXAction, a ShoutAction (display, a queue slot), Weak and
     /// Frail `terrifyDur` on the player (monster-sourced), and `roared = true` here. SLAM: the
     /// slow-attack animation and a DamageAction with `damage.get(0)`. DROOL: Strength `strUp` for

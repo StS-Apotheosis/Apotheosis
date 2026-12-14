@@ -150,6 +150,13 @@ impl MonsterClass for BronzeAutomaton {
         "flail",
     ];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a
+    /// move and never reads its roll: the script is a fixed sequence over `firstTurn`,
+    /// `numTurns` (both written only there, on the path taken) and `lastMove`, so every belief
+    /// is certain. `takeTurn` changes no field it reads and always queues the roll: the default
+    /// `script_after`. STUNNED is set only below A19 (BOOST follows HYPER_BEAM from A19 on).
+    const MOVE_DIST_AUDITED: bool = true;
+
     /// `usePreBattleAction()` (:88-94): `ApplyPowerAction(this, this, new ArtifactPower(this,
     /// 3))` at the bottom (the three-argument form: stack amount 3); the music, the ambiance and
     /// the boss-seen flag are audio and profile.

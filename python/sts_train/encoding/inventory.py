@@ -52,6 +52,16 @@ MAPNODE, ROOM and S each moved up by one), and its features are `spec_data.FEATU
 keys and ten new effect flags follow today's: all of them before every draft layer's rows. Every row index
 past ``E_type``'s first nine therefore moved; no checkpoint stores a row index (a table is a parameter by
 name), and a checkpoint of before is migrated once, by name (`sts_train.migrate_switch`), never grown.
+
+Draft 17 (the INTENT tokens; schema 2.1's ``intents`` table) follows draft 16's pattern: no switch and no argument here.
+Its token type INTENT is the eleventh combat type (code 10, a row of ``E_type`` in every configuration: OPTION, MAPNODE,
+ROOM and S each moved up by one again), and its features are `spec_data.FEATURES`' last, after draft 16's. So the tables
+``E_imove`` and ``E_when`` follow ``E_orb``; the keys ``player.incoming_exp`` to ``player.incoming_next_max``,
+``intent.p`` and the twelve ``intent.i_*`` follow ``orb.evoke`` and come before the effect keys; the flags
+``intent.i_split`` to ``intent.i_to_draw`` follow the combat features' flags and come before the effect flags. A feature
+of kind ``SHARED`` (INTENT's ``dmg``, ``hits`` and ``total``) reads another token's number key and adds none. `draft17_keys`
+and `draft17_flags` name what is new (the rows a model built from scratch starts at zero, as the migration
+`sts_train.migrate_intents` does); every row index past ``E_type``'s first ten moved again.
 """
 
 from __future__ import annotations
@@ -71,12 +81,13 @@ FRACTION_CLASS = "F"
 
 
 def token_types(meta: bool = False, paths: bool = False, s: bool = False) -> list[str]:
-    """The token types, draft 7's two after the ten of combat when ``meta``, then draft 11's ROOM
+    """The token types, draft 7's two after the eleven of combat when ``meta``, then draft 11's ROOM
     when ``paths`` (MAPNODE keeps its code and its rows under draft 11, which makes no MAPNODE
     token: a draft-10 checkpoint's ``E_type`` and mixers grow, none shrinks), then draft 14's S when
     ``s``. Draft 16's ORB is the tenth combat type (code 9, in every configuration: no switch), so
-    ``E_type`` has 10, 12, 13 or 14 rows (no switch, ``meta``, ``paths``, ``s``) where draft 15 had
-    9, 11, 12 or 13, and OPTION, MAPNODE, ROOM and S each moved up by one."""
+    ``E_type`` had 10, 12, 13 or 14 rows (no switch, ``meta``, ``paths``, ``s``) where draft 15 had
+    9, 11, 12 or 13, and OPTION, MAPNODE, ROOM and S each moved up by one. Draft 17's INTENT is the eleventh
+    (code 10, likewise in every configuration): 11, 13, 14 or 15 rows, and the four move up by one again."""
     return (list(S.TOKEN_TYPES) + (list(S.META_TOKEN_TYPES) if meta else []) + (list(S.PATHS_TOKEN_TYPES) if paths else [])
             + (list(S.S_TOKEN_TYPES) if s else []))
 
@@ -170,6 +181,17 @@ def flags(meta: bool = False, history: bool = False, acts: bool = False, final: 
         if on:
             out += [f"{token.lower()}.{name}" for token, name, _s, kind, _a, _n in layer if kind == "FLAG"]
     return out
+
+
+def draft17_keys() -> list[str]:
+    """The number keys draft 17 adds (PLAYER's four and INTENT's own, in the spec's order): each starts at zero."""
+    return [f"player.{name}" for name in S.INCOMING_SCALARS] + [
+        f"intent.{name}" for token, name, _s, kind, _a, _n in S.FEATURES if token == "INTENT" and kind.startswith("NUM")]
+
+
+def draft17_flags() -> list[str]:
+    """The flags draft 17 adds (INTENT's four): each starts at zero."""
+    return [f"intent.{name}" for token, name, _s, kind, _a, _n in S.FEATURES if token == "INTENT" and kind == "FLAG"]
 
 
 @dataclass

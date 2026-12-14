@@ -94,9 +94,12 @@ public class RngStatePatch {
    * by its {@code [} and {@code ]} keys (the agent waits it out between the network's actions; 2026-12-08). 23 the
    * main menu's Continue pressed once under {@code -Dselfsts.continue=on} ({@link ContinuePress}: a resumed run, the
    * bridge's {@code --resume}; nothing else changes), and this number in the jar ({@code selfsts/bridge/VERSION},
-   * written by build.sh) so that the launcher can tell an older jar before the game starts (2026-12-09).
+   * written by build.sh) so that the launcher can tell an older jar before the game starts (2026-12-09). 24 a reward
+   * screen's cancel button as CommunicationMod's cancel command ({@link RewardCancelPatch}: offered as {@code skip}
+   * where the screen shows the button, taken by clicking it; CommunicationMod 1.2.1 as released never offers it there,
+   * its later builds do; public issue #13, Apotheosis PR #15; 2026-12-14).
    */
-  public static final int VERSION = 23;
+  public static final int VERSION = 24;
 
   public static java.util.HashMap<String, Object> Postfix(java.util.HashMap<String, Object> __result) {
     // The recovery's side value shop_seen: the shop screen is looked for at every message built, as at every

@@ -169,6 +169,13 @@ impl MonsterClass for Chosen {
         "ge40_poke",
     ];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a
+    /// move; it draws nothing inside and reads the history, `firstTurn` (below A17) and
+    /// `usedHex`, which only it writes, each on a roll that is certain (the opening POKE, the
+    /// HEX). `takeTurn` changes no field it reads and always queues the roll: the default
+    /// `script_after`.
+    const MOVE_DIST_AUDITED: bool = true;
+
     /// `takeTurn()` (:97-129). ZAP: a FastShake and a DamageAction with `damage.get(0)`. DRAIN:
     /// Weak 3 on the player, Strength 3 for itself. DEBILITATE: the slow attack, a DamageAction
     /// with `damage.get(1)` and Vulnerable 2. HEX: a TalkAction, the "ATTACK" state, a Wait and

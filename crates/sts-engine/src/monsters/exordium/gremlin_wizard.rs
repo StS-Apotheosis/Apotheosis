@@ -80,6 +80,45 @@ impl MonsterClass for GremlinWizard {
     /// The A0 `getMove` leaves, in source order (the names behind `cov_leaf!`).
     const AI_LEAVES: &'static [&'static str] = &["CHARGE"];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` runs once (the spawn's roll:
+    /// CHARGE, no draw but the roll's); every later move is `takeTurn`'s own set, without a draw,
+    /// at once or by a `SetMoveAction`, by `currentCharge` ([`GremlinWizard::script_after`]). No
+    /// trigger sets a move.
+    const MOVE_DIST_AUDITED: bool = true;
+
+    /// Not Java (`crate::move_dist`): what `takeTurn()` (:59-90) changes and its sets, in its
+    /// order. DOPE_MAGIC: `currentCharge = 0`, then DOPE_MAGIC again at A17, else CHARGE. CHARGE:
+    /// `currentCharge++`, then DOPE_MAGIC at the third charge, else CHARGE. ESCAPE first if
+    /// `escapeNext` (never true: nothing in the jar calls `escapeNext()`). ESCAPE: it is gone (the
+    /// game sets ESCAPE once more on the escaping gremlin).
+    fn script_after(g: &mut Game, m: MonRef, a: &crate::monsters::EnemyMoveInfo) {
+        match a.next_move {
+            DOPE_MAGIC => {
+                Self::f_mut(g, m).current_charge = 0;
+                if g.mons.get(m).escape_next {
+                    abstract_monster::set_move_named(g, m, ESCAPE, Intent::Escape);
+                } else if g.ascension_level >= 17 {
+                    let dmg = g.mons.get(m).damage[0].base;
+                    abstract_monster::set_move_dmg(g, m, DOPE_MAGIC, Intent::Attack, dmg);
+                } else {
+                    abstract_monster::set_move_named(g, m, CHARGE, Intent::Unknown);
+                }
+            }
+            CHARGE => {
+                Self::f_mut(g, m).current_charge += 1;
+                if g.mons.get(m).escape_next {
+                    abstract_monster::set_move_named(g, m, ESCAPE, Intent::Escape);
+                } else if Self::f(g, m).current_charge == 3 {
+                    let dmg = g.mons.get(m).damage[0].base;
+                    abstract_monster::set_move_dmg(g, m, DOPE_MAGIC, Intent::Attack, dmg);
+                } else {
+                    abstract_monster::set_move_named(g, m, CHARGE, Intent::Unknown);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// `takeTurn()` (:59-90). DOPE_MAGIC: `currentCharge = 0`, the attack (no animation action),
     /// then ESCAPE if `escapeNext`, DOPE_MAGIC again at A17, else CHARGE (`setMove`). CHARGE:
     /// `currentCharge++` and a `TextAboveCreatureAction`; then ESCAPE if `escapeNext`; at the

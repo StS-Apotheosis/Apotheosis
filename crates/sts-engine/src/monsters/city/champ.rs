@@ -177,6 +177,25 @@ impl MonsterClass for Champ {
         "face_slap_after_slash",
     ];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a
+    /// move. It draws nothing inside; it reads its own HP against half its maximum (integer
+    /// division), the history (`lastMove`, `lastMoveBefore`) and `numTurns`, `forgeTimes`,
+    /// `thresholdReached`, and writes those three **by path**: `numTurns` counts every roll and
+    /// goes back to 0 with TAUNT, ANGER sets `thresholdReached`, DEFENSIVE_STANCE counts
+    /// `forgeTimes` up. Its Talk before EXECUTE is queued outside a probe only. `takeTurn`
+    /// writes `firstTurn`, which the script never reads, and always queues the roll: the
+    /// default `script_after`.
+    ///
+    /// **`move_dist::as_if` is enough as it is.** The outcomes of one roll differ in fields only
+    /// where the roll is a draw (DEFENSIVE_STANCE's `forgeTimes` against GLOAT, FACE_SLAP and
+    /// HEAVY_SLASH; ANGER, EXECUTE and TAUNT are certain rolls), and nothing writes the class's
+    /// fields between a roll and the turn that executes it (`takeTurn`'s `firstTurn` comes with
+    /// the execution; `damage`, `changeState` and `die` write none), so swapping the fields
+    /// whole puts back exactly what that roll would have left. The move after the current one
+    /// is a forecast in one respect: the HP is read as it stands, and the player can push it
+    /// below half (ANGER, then EXECUTE) before the roll.
+    const MOVE_DIST_AUDITED: bool = true;
+
     /// `takeTurn()` (:141-213). On the first turn, the Champion Belt's taunt (a Talk) when the
     /// player has the relic. HEAVY_SLASH: the "ATTACK" state, a Wait, the slash (VFX), the
     /// DamageAction with `damage.get(0)`. DEFENSIVE_STANCE: `blockAmt` Block, then Metallicize

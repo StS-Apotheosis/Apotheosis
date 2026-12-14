@@ -59,9 +59,9 @@ UV_PROJECT_ENVIRONMENT=.venv-torch uv sync --group bridge-torch    # torch (abou
 
 You need to download the PyTorch checkpoints first; see the **Releases** page. Their SHA-256 checksums are:
 ```
-    3ec882117016018eeeeea115442a5a973cc969128d5da58ee1c38554b14220cc  pi3c10.pt
-    81527fdc01a23480c0f49d832d6e9b870e46e714c98f35cd564d08b46bb6046b  Wp3c10.pt
-    176592addd0844704785ee5c5240b7b5ddd4c0bc223c481c69760b1de214b310  vp_c10.pt
+    3be2126c930fe0f30e8faaad580848532ed80009562fd347a3516579f9579d94  pi3c10.pt
+    7a2b7e10aa4befd0e0baec9e53be8d2dbfb0c11031cc9a1f13f1a979dbfb086d  Wp3c10.pt
+    7cabac5d84896c815178263f50eac7e85e0302816a78d5dcd637c442e41ef36a  vp_c10.pt
 ```
 Place them in `models/torch`.
 
@@ -221,9 +221,9 @@ repository: download `pi3c10.pt`, `Wp3c10.pt` and `vp_c10.pt` from this reposito
 `models/torch/` (beside the recipe, `recipe_full.json`), then check them with `shasum -a 256 models/torch/*.pt`
 (`sha256sum` on Linux):
 
-    3ec882117016018eeeeea115442a5a973cc969128d5da58ee1c38554b14220cc  pi3c10.pt
-    81527fdc01a23480c0f49d832d6e9b870e46e714c98f35cd564d08b46bb6046b  Wp3c10.pt
-    176592addd0844704785ee5c5240b7b5ddd4c0bc223c481c69760b1de214b310  vp_c10.pt
+    3be2126c930fe0f30e8faaad580848532ed80009562fd347a3516579f9579d94  pi3c10.pt
+    7a2b7e10aa4befd0e0baec9e53be8d2dbfb0c11031cc9a1f13f1a979dbfb086d  Wp3c10.pt
+    7cabac5d84896c815178263f50eac7e85e0302816a78d5dcd637c442e41ef36a  vp_c10.pt
 
 `./play --search full` says which file is missing if one is. To rehearse without the game, the simulator plays the same
 job:

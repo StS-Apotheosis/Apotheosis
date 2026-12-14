@@ -69,6 +69,18 @@ impl MonsterClass for BanditPointy {
     /// The A0 `getMove` leaves (:91-93): always POINTY_SPECIAL.
     const AI_LEAVES: &'static [&'static str] = &["POINTY_SPECIAL"];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): one move. `getMove` sets it at the spawn
+    /// and `takeTurn` sets it again by a `SetMoveAction` (no roll, no draw):
+    /// [`BanditPointy::script_after`]. No trigger sets a move.
+    const MOVE_DIST_AUDITED: bool = true;
+
+    /// Not Java (`crate::move_dist`): `takeTurn()`'s set (:61), whatever the move: POINTY_SPECIAL
+    /// again, two hits.
+    fn script_after(g: &mut Game, m: MonRef, _a: &crate::monsters::EnemyMoveInfo) {
+        let base = g.mons.get(m).damage[0].base;
+        abstract_monster::set_move(g, m, POINTY_SPECIAL, Intent::Attack, base, 2, true);
+    }
+
     /// `takeTurn()` (:56-62): the "SLASH" state, a Wait, two DamageActions with `damage.get(0)`,
     /// then POINTY_SPECIAL again (a SetMoveAction: 2 hits). No RollMoveAction.
     fn take_turn(g: &mut Game, m: MonRef) {

@@ -91,6 +91,10 @@ impl MonsterClass for Taskmaster {
     /// The A0 `getMove` leaves, in source order (:79-81): always SCOURING_WHIP.
     const AI_LEAVES: &'static [&'static str] = &["SCOURING_WHIP"];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): one move, set by `getMove` alone, which
+    /// reads nothing; `takeTurn` always queues the roll: the default `script_after`.
+    const MOVE_DIST_AUDITED: bool = true;
+
     /// `takeTurn()` (:62-76). SCOURING_WHIP: `playSfx()`, the slow-attack animation, the
     /// DamageAction with `damage.get(1)`, `woundCount` Wounds into the discard pile (one
     /// MakeTempCardInDiscardAction, its template built here), at A18 Strength 1 for itself;

@@ -122,6 +122,13 @@ impl MonsterClass for SpireShield {
         "c2_smash",
     ];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a
+    /// move (one `randomBoolean()` at `moveCount % 3 == 0`, `lastMove`); it raises `moveCount`
+    /// on every path. `takeTurn` changes no field it reads and always queues the roll; BASH's
+    /// own `aiRng.randomBoolean()` (a player with orb slots) picks the debuff, not a move: the
+    /// default `script_after`.
+    const MOVE_DIST_AUDITED: bool = true;
+
     /// `usePreBattleAction()` (:59-66): `ApplyPowerAction(player, this, new
     /// SurroundedPower(player))` and `ApplyPowerAction(this, this, new ArtifactPower(this, n))`
     /// with n = 2 from A18, else 1 (the three-argument form: stack amount = the power's amount).

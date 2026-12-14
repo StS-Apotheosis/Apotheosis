@@ -109,6 +109,15 @@ impl MonsterClass for SpireGrowth {
     const AI_LEAVES: &'static [&'static str] =
         &["tackle", "constrict", "smash", "tackle_after_two_smashes"];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a
+    /// move; it draws nothing and reads `lastMove`/`lastTwoMoves` and whether the player holds
+    /// Constricted (on screen). `takeTurn` changes no field it reads and always queues the roll.
+    /// Its CONSTRICT gives the player Constricted before that roll (unless Artifact stops it),
+    /// which the roll right after cannot see: both CONSTRICT branches also need
+    /// `!lastMove(CONSTRICT)`, false there either way. So the default `script_after` is exact
+    /// after every move; `P(next)` reads the player's Constricted as it stands.
+    const MOVE_DIST_AUDITED: bool = true;
+
     /// `takeTurn()` (:66-91). QUICK_TACKLE: the fast-attack animation and a DamageAction with
     /// `damage.get(0)`. CONSTRICT: the slow-attack animation and Constricted on the player with
     /// this as its source, `constrictDmg` (+2 from A17), through the three-argument

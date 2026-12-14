@@ -299,6 +299,30 @@ trunk with the relation bias, and the two heads.
   shapes the kernels do not take (the heads a power of two from 2 to 16, the head dimension from 16 to 128; under "fused" d in
   `fused_mlp.WIDTHS` and the MLP's hidden width on its chunk), an install without Triton, an agent off CUDA. The trunks and the
   towers hold ``block_kernel``; a change drops the runner's graphs.
+- **The INTENT gate** (encoding draft 17; docs/research/2026-12-11-runic-dome/intents-table-spec.md section 2;
+  `spec_data.INTENT_GATE_CLOSED`): every `Block` (the trunks', the towers', the option advantage head's) has a fourth relation
+  scalar per head, ``beta_intent``, added to the attention score of a pair whose key is an INTENT token and whose query is not
+  (an INTENT token attends as any token does), in every attention path: the padded one (`relations`' fifth entry, `Block.forward`),
+  the jagged one (`jagged.attend`'s two score functions) and the fused kernel (`fused_attn.doc_attn`, compiled in under its own
+  switch); each reads "an INTENT token" from the token's source id, the reserved `spec_data.INTENT_SRC`, which every path
+  already carries and no action holds (so it adds no ``beta_src`` or ``beta_sib`` relation). **Closed** is -30 on every head:
+  an INTENT key's weight is then e^-30 of any other key's, below float32's resolution. An agent is closed when every
+  ``beta_intent`` of every block is at or below -25 (`spec_data.INTENT_GATE_OPEN_ABOVE`: the closed value with a margin of 5,
+  so that noise on every parameter, a test's perturbation or an optimizer's nudge, does not open a closed network), and
+  **a closed agent builds no INTENT token**: its featurizer is draft
+  16's to the row (`Featurizer.intents` off: no token, PLAYER's four incoming numbers unread, the ``intents`` table not among
+  `tables`), no block adds the term (``gate_open`` False: the jagged score functions and the fused kernel are the ones of
+  before, compiled as before), so the passes are those of before the tokens, bit for bit, at no cost. `refresh_intent_gate`
+  reads the parameters and sets all of it (a load: `load_state_dict`'s post hook; `set_intent_gate(value)`: the trainers'
+  ``--intent-gate``, one value into every ``beta_intent``; never per batch; after an edit of the parameters in place, call it);
+  a change of state drops the runner's graphs and renames its tables. ``intents_open`` says which. A model built from scratch
+  is closed and starts where the migration puts a checkpoint (`sts_train.migrate_intents`; `spec_data.DRAFT17_*`):
+  ``E_type[INTENT]`` and INTENT's mixer copies of MONSTER's, ``E_imove`` a copy of ``E_move1``, ``E_when``, the new number keys
+  and flags zero: no draw of its own, so every other weight is the draw of before draft 17. While closed no gradient reaches a
+  ``beta_intent`` (no pass reads it: its ``grad`` stays None, and an optimizer leaves it at -30). `force_intents` (tests alone)
+  builds the tokens under a closed gate: the outputs are then the token-free ones to float tolerance (closed means unread).
+  The entity/action network (`encoding.v2`) and the bridge's numpy network run closed networks alone (each refuses an open
+  one by name).
 - **The S tokens** (draft 14, ``EncodingConfig.s``; `featurizer`'s module docs "Draft 14") are the entity/action network's
   (`v2.EntityActionAgent`): `TransformerAgent` refuses the switch (ValueError), since an S token belongs to one action's
   per-action set and v1 has none.
@@ -325,6 +349,7 @@ trunk with the relation bias, and the two heads.
 from __future__ import annotations
 
 import contextlib
+import copy
 import functools
 import math
 import types
@@ -395,6 +420,9 @@ FRACTION_KEY = {"PLAYER": "player.hp_frac", "MONSTER": "monster.hp_frac"}
 # rows only because `orbs` is here.
 TABLES = ["scalars", "cards", "cards_b", "hand_dmg", "monsters", "powers", "potions", "relics", "orbs"]
 META_TABLES = ["options", "map"]
+# Draft 17: the table an agent whose INTENT gate is open reads too, after the combat tables (`TransformerAgent.tables`); a
+# closed agent's tables, and so its row groups' keys and its device copies, are those of before.
+INTENT_TABLES = ["intents"]
 
 
 # Optimizer steps taken in this process (a global step hook): part of the embedding weight cache's
@@ -451,10 +479,26 @@ class Tables(nn.Module):
         self.rows, self.d = rows, d
         knots, self.shared = cfg.knots(), cfg.shared()
         self.cat = nn.ParameterDict()
+        # Draft 17 (the INTENT tokens) draws nothing: each of its tensors starts where the migration puts it
+        # (`spec_data.DRAFT17_*`; `sts_train.migrate_intents`), so every other weight of a model built from scratch is the
+        # draw of before it, and the model computes the function of before it (its gate closed: `Block.beta_intent`).
+        types = cfg.token_types()
+        born = {types.index(new): types.index(old) for new, old in S.DRAFT17_TYPE_FROM.items()}  # E_type: new row -> the row it copies
+        zero_keys, zero_flags = set(inventory.draft17_keys()), set(inventory.draft17_flags())
         for name, n in rows.cat.items():
-            w = torch.zeros(n, d) if name == "Delta_card" else torch.randn(n, d) * d**-0.5
+            if name == "E_type":  # the rows of before drawn as before, then each new type's row a copy of the type it starts as
+                drawn = torch.randn(n - len(born), d) * d**-0.5
+                keep = [i for i in range(n) if i not in born]  # row i of the table is drawn[keep.index(i)]
+                w = torch.stack([drawn[keep.index(born.get(i, i))] for i in range(n)])
+            elif name in S.DRAFT17_COPY_TABLES:  # a copy of a table made already (E_imove of E_move1)
+                w = self.cat[S.DRAFT17_COPY_TABLES[name]].detach().clone()
+            elif name == "Delta_card" or name in S.DRAFT17_ZERO_TABLES:
+                w = torch.zeros(n, d)
+            else:
+                w = torch.randn(n, d) * d**-0.5
             self.cat[name] = nn.Parameter(w)
-        self.flag = nn.ParameterDict({_pname(n): nn.Parameter(torch.randn(d) * d**-0.5) for n in rows.flag_row})
+        self.flag = nn.ParameterDict({_pname(n): nn.Parameter(torch.zeros(d) if n in zero_flags else torch.randn(d) * d**-0.5)
+                                      for n in rows.flag_row})
         self.num = nn.ParameterDict()  # U_k [T, d], or the projection P_k [d, r] of a shared key
         self.code = nn.ParameterDict()  # Z_c [T, r] of a shared class
         self.key_class: dict[str, str] = {}
@@ -471,7 +515,10 @@ class Tables(nn.Module):
                     self.code[cls] = nn.Parameter(torch.randn(T, self.shared[cls]) * T**-0.5)
             for k in (key, key + "-") if signed else (key,):
                 self.key_class[k] = cls
-                if cls in self.shared:
+                shape = (d, self.shared[cls]) if cls in self.shared else (T, d)
+                if key in zero_keys:  # draft 17's keys start at zero (no draw)
+                    self.num[_pname(k)] = nn.Parameter(torch.zeros(shape))
+                elif cls in self.shared:
                     r = self.shared[cls]
                     self.num[_pname(k)] = nn.Parameter(torch.randn(d, r) * (d * r) ** -0.5)
                 else:
@@ -553,10 +600,14 @@ class TokenEncoder(nn.Module):
         if cfg.mixer:
             self.mixer = nn.ModuleDict()
             for name in cfg.token_types():
+                if name in S.DRAFT17_TYPE_FROM:  # (made below, with no draw)
+                    continue
                 last = nn.Linear(mixer_mult * d, d)
                 nn.init.zeros_(last.weight)
                 nn.init.zeros_(last.bias)
                 self.mixer[name] = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, mixer_mult * d), nn.GELU(), last)
+            for name, src in S.DRAFT17_TYPE_FROM.items():  # draft 17: INTENT's mixer starts as MONSTER's (a copy: no draw)
+                self.mixer[name] = copy.deepcopy(self.mixer[src])
         # Draft 11: the ROOM token's bag maps, one bias-free d x d map per bag (`spec_data.ROOM_BAGS`;
         # the ROOM type row is the token's bias), made last so the lower drafts' draws are unchanged.
         self.room_bags = nn.ModuleDict({b: nn.Linear(d, d, bias=False) for b in S.ROOM_BAGS}) if cfg.paths else None
@@ -719,7 +770,12 @@ class Block(nn.Module):
     attention's output by ``sigmoid(W_g h)`` before ``proj`` (``h`` the block's normalised input; a full ``d x d`` map,
     Qiu et al. 2025, Kimi K3's gated attention); ``qk_norm`` RMS-normalises each head's query and key with a learned
     gain per head dimension before the dot product (the relation biases then add to bounded content logits);
-    ``mlp="swiglu"`` makes the MLP a `SwiGLU` of about the GELU MLP's parameters (`swiglu_hidden`)."""
+    ``mlp="swiglu"`` makes the MLP a `SwiGLU` of about the GELU MLP's parameters (`swiglu_hidden`).
+    **The INTENT gate** (encoding draft 17; `spec_data.INTENT_GATE_CLOSED`): ``beta_intent``, one more learned scalar per
+    head, added to the score of a pair whose key is an INTENT token and whose query is not (`intent_relation`; the jagged
+    kernels read the same from the tokens' source ids). It starts closed (-30 on every head) and is applied only where
+    ``gate_open`` is set (by the agent, from every block's ``beta_intent``: `TransformerAgent.refresh_intent_gate`): a
+    closed network builds no INTENT token, so its blocks run the passes of before the parameter, to the bit."""
 
     def __init__(self, d: int, heads: int, mlp_mult: int = 4, siblings: bool = True, attn_gate: bool = False,
                  qk_norm: bool = False, mlp: str = "gelu"):
@@ -738,6 +794,11 @@ class Block(nn.Module):
         self.beta_same = nn.Parameter(torch.zeros(heads))
         self.beta_src = nn.Parameter(torch.zeros(heads))
         self.beta_sib = nn.Parameter(torch.zeros(heads)) if siblings else None
+        # Draft 17: the INTENT gate (class docs), closed at birth (no draw). ``gate_open``: whether this block's passes add
+        # the term (a plain attribute, as ``drop``: the agent's, set when it is loaded or its gate is set; False: the
+        # passes of before, the parameter unread).
+        self.beta_intent = nn.Parameter(torch.full((heads,), S.INTENT_GATE_CLOSED))
+        self.gate_open = False
         self.gate = nn.Linear(d, d) if attn_gate else None
         self.q_gain = nn.Parameter(torch.ones(d // heads)) if qk_norm else None
         self.k_gain = nn.Parameter(torch.ones(d // heads)) if qk_norm else None
@@ -796,7 +857,8 @@ class Block(nn.Module):
         else:
             q, k, v = self.qkv(h).view(1, T, 3, H, d // H).permute(2, 0, 3, 1, 4)
             q, k = self._qk(q, k)
-            a = jagged.attend(q, k, v, j, bm, self.beta_same, self.beta_src, self.beta_sib, kernel).transpose(1, 2).reshape(T, d)
+            a = jagged.attend(q, k, v, j, bm, self.beta_same, self.beta_src, self.beta_sib, kernel,
+                              self.beta_intent if self.gate_open else None).transpose(1, 2).reshape(T, d)
         if self.gate is not None:
             a = a * torch.sigmoid(self.gate(h))
         x = x + self._dropout(self.proj(a))
@@ -809,6 +871,9 @@ class Block(nn.Module):
         (`jagged.kv_range` of ``j``, packed at that block with the attributes); ``tiles``: the documents' query tiles
         (`fused_attn.doc_tiles`), or None for the kernel's walk over ``kv``'s block ranges (`blocks_jagged`)."""
         attr = j.attr if j.attr is not None else jagged.pack_attr(j.creature, j.src, j.act)
+        if self.gate_open:  # (draft 17: the gate's term in the kernel, compiled in under its own switch)
+            return FA.doc_attn(qkv.contiguous(), attr, j.doc, kv[0], kv[1], self.beta_same, self.beta_src, self.beta_sib, self.heads,
+                               qkv.dtype == torch.bfloat16, tiles, self.beta_intent)
         return FA.doc_attn(qkv.contiguous(), attr, j.doc, kv[0], kv[1], self.beta_same, self.beta_src, self.beta_sib, self.heads,
                            qkv.dtype == torch.bfloat16, tiles)
 
@@ -825,9 +890,11 @@ class Block(nn.Module):
         dt = torch.get_autocast_dtype(dev)
         return lin2(fused_gelu_linear(h.to(dt), lin1.weight.to(dt), lin1.bias.to(dt)))
 
-    def forward(self, x: torch.Tensor, same: torch.Tensor, src: torch.Tensor, sib: torch.Tensor, key_bias: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, same: torch.Tensor, src: torch.Tensor, sib: torch.Tensor, key_bias: torch.Tensor,
+                intent: torch.Tensor | None = None) -> torch.Tensor:
         """``same``, ``src``, ``sib``: ``[B, 1, L, L]`` 0/1 relation indicators; ``key_bias``:
-        ``[B, 1, 1, L]``, 0 or -inf at padding."""
+        ``[B, 1, 1, L]``, 0 or -inf at padding; ``intent`` (draft 17, an open gate's: `relations`): ``[B, 1, L, L]``, 1 where
+        the key is an INTENT token and the query is not, or None (no term: the block of before)."""
         B, L, d = x.shape
         H = self.heads
         h = self.ln1(x)
@@ -836,6 +903,8 @@ class Block(nn.Module):
         bias = same * self.beta_same.view(1, H, 1, 1) + src * self.beta_src.view(1, H, 1, 1) + key_bias
         if self.beta_sib is not None:
             bias = bias + sib * self.beta_sib.view(1, H, 1, 1)
+        if intent is not None:
+            bias = bias + intent * self.beta_intent.view(1, H, 1, 1)
         a = F.scaled_dot_product_attention(q, k, v, attn_mask=bias.to(q.dtype)).transpose(1, 2).reshape(B, L, d)
         if self.gate is not None:
             a = a * torch.sigmoid(self.gate(h))
@@ -843,14 +912,15 @@ class Block(nn.Module):
         return x + self._dropout(self.mlp(self.ln2(x)))
 
     def forward_cross(self, xq: torch.Tensor, xkv: torch.Tensor, same: torch.Tensor, src: torch.Tensor, sib: torch.Tensor | None,
-                      key_bias: torch.Tensor) -> torch.Tensor:
+                      key_bias: torch.Tensor, intent: torch.Tensor | None = None) -> torch.Tensor:
         """`forward` with the queries from ``xq [B, Lq, d]`` and the keys and values from ``xkv [B, Lk, d]``: the residual
         stream is the queries' (the output is ``[B, Lq, d]``); the keys' tokens are read and never written. ``same``,
         ``src``: ``[B, 1, Lq, Lk]`` 0/1 indicators (spec §2.5's relations on the rectangle); ``sib`` likewise, or None (no
         sibling term: a block without ``beta_sib`` must get None); ``key_bias``: ``[B, 1, Lq, Lk]`` (a mask per query: 0 or
         -inf) or ``[B, 1, 1, Lk]`` (a key padding mask). The same arithmetic as `forward` (the normalised queries' Q, the
         normalised keys' K and V, the bias summed in the same order, the gate on the queries' normalised input), so with
-        ``xkv`` = ``xq`` it is `forward`. The entity/action network's stages (`encoding.v2`) and `forward_first`."""
+        ``xkv`` = ``xq`` it is `forward`. ``intent``: `forward`'s, on the rectangle ``[B, 1, Lq, Lk]`` (None: no term). The
+        entity/action network's stages (`encoding.v2`) and `forward_first`."""
         B, Lq, d = xq.shape
         H = self.heads
         hq, hk = self.ln1(xq), self.ln1(xkv)
@@ -863,20 +933,24 @@ class Block(nn.Module):
             if self.beta_sib is None:
                 raise ValueError("forward_cross: a sibling indicator for a block without the sibling bias (siblings=False)")
             bias = bias + sib * self.beta_sib.view(1, H, 1, 1)
+        if intent is not None:
+            bias = bias + intent * self.beta_intent.view(1, H, 1, 1)
         a = F.scaled_dot_product_attention(q, k, v, attn_mask=bias.to(q.dtype)).transpose(1, 2).reshape(B, Lq, d)
         if self.gate is not None:
             a = a * torch.sigmoid(self.gate(hq))
         xq = xq + self.proj(a)
         return xq + self.mlp(self.ln2(xq))
 
-    def forward_first(self, x: torch.Tensor, same0: torch.Tensor, src0: torch.Tensor, key_bias: torch.Tensor) -> torch.Tensor:
+    def forward_first(self, x: torch.Tensor, same0: torch.Tensor, src0: torch.Tensor, key_bias: torch.Tensor,
+                      intent0: torch.Tensor | None = None) -> torch.Tensor:
         """`forward`'s output at position 0 alone, ``[B, d]``: every position's keys and values, position 0's query, its
         attention and MLP (the advantage head's last per-option block, `OptionAHead`, reads slot 0 alone). ``same0``,
         ``src0``: row 0 of the indicators, ``[B, 1, 1, L]``; ``key_bias`` ``[B, 1, 1, L]``. No sibling term (a block
-        without ``beta_sib``: the per-option sets hold one action). `forward_cross`'s one-query case."""
+        without ``beta_sib``: the per-option sets hold one action). ``intent0``: row 0 of `forward`'s ``intent`` (None: no
+        term). `forward_cross`'s one-query case."""
         if self.beta_sib is not None:
             raise ValueError("forward_first: a block without the sibling bias (siblings=False)")
-        return self.forward_cross(x[:, :1], x, same0, src0, None, key_bias)[:, 0]
+        return self.forward_cross(x[:, :1], x, same0, src0, None, key_bias, intent0)[:, 0]
 
 
 def init_blocks(blocks, layers: int) -> None:
@@ -1078,9 +1152,10 @@ class Trunk(nn.Module):
         self._fw = None
         self._fw_key = None
 
-    def forward(self, x: torch.Tensor, same: torch.Tensor, src: torch.Tensor, sib: torch.Tensor, key_bias: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, same: torch.Tensor, src: torch.Tensor, sib: torch.Tensor, key_bias: torch.Tensor,
+                intent: torch.Tensor | None = None) -> torch.Tensor:
         for blk in self.blocks:
-            x = blk(x, same, src, sib, key_bias)
+            x = blk(x, same, src, sib, key_bias, intent)
         return self.ln(x)
 
     def invalidate_weight(self) -> None:
@@ -1121,9 +1196,10 @@ class WTower(nn.Module):
         # by `TransformerAgent` under ``w_boss`` / ``w_map``; None: the tower reads the trunk's outputs alone (the V tower always).
         self.inputs = None
 
-    def forward(self, x: torch.Tensor, same: torch.Tensor, src: torch.Tensor, sib: torch.Tensor, key_bias: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, same: torch.Tensor, src: torch.Tensor, sib: torch.Tensor, key_bias: torch.Tensor,
+                intent: torch.Tensor | None = None) -> torch.Tensor:
         for blk in self.blocks:
-            x = blk(x, same, src, sib, key_bias)
+            x = blk(x, same, src, sib, key_bias, intent)
         return x
 
     def invalidate_weight(self) -> None:
@@ -1376,10 +1452,19 @@ class WhatIf(nn.Module):
         return self.proj(f) + self.type_emb(etype.long().clamp(0, WI_TYPES - 1)) + enc_vec
 
 
-def relations(t: Tokens) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+def intent_relation(src_q: torch.Tensor, src_k: torch.Tensor) -> torch.Tensor:
+    """Draft 17's gate indicator (`Block`'s ``beta_intent``) from the tokens' source ids ``src_q [B, Lq]`` and ``src_k [B,
+    Lk]``: ``[B, Lq, Lk]`` bool, the key an INTENT token (its source id `spec_data.INTENT_SRC`) and the query not one."""
+    return (src_k[:, None, :] == S.INTENT_SRC) & (src_q[:, :, None] != S.INTENT_SRC)
+
+
+def relations(t: Tokens, intents: bool = False) -> tuple[torch.Tensor, ...]:
     """Spec §2.5 as ``[B, 1, L, L]`` floats: two different tokens of one creature; an action and
     its source row; two different actions of one source row (siblings: one card aimed at two
-    enemies, a potion's uses and its discard). And the key padding bias ``[B, 1, 1, L]``."""
+    enemies, a potion's uses and its discard). And the key padding bias ``[B, 1, 1, L]``. With ``intents`` (encoding draft
+    17, a network whose gate is open: `TransformerAgent.intents_open`) a fifth entry, the gate's indicator ``[B, 1, L, L]``
+    (`intent_relation`: the key an INTENT token, the query not one), which a block's ``intent`` takes; without it the four
+    of before (an INTENT token's reserved source id relates it to nothing: no action carries it)."""
     c, s = t.creature, t.src
     L = c.shape[1]
     eye = torch.eye(L, dtype=torch.bool, device=c.device)
@@ -1391,6 +1476,8 @@ def relations(t: Tokens) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torc
     sib = shared & both & ~eye
     key_bias = torch.zeros(c.shape, dtype=t.x.dtype, device=c.device).masked_fill(t.kind < 0, float("-inf"))
     f = lambda m: m[:, None].to(t.x.dtype)  # noqa: E731
+    if intents:
+        return f(same), f(src), f(sib), key_bias[:, None, None, :], f(intent_relation(s, s))
     return f(same), f(src), f(sib), key_bias[:, None, None, :]
 
 
@@ -1519,12 +1606,14 @@ class OptionAHead(nn.Module):
         src.append(rows(t.src).gather(1, pos))
         action.append(torch.full((C, ls), -1, dtype=torch.long, device=dev))
         seq = Tokens(torch.cat(xs, 1), torch.cat(kinds, 1), torch.cat(creature, 1), torch.cat(src, 1), torch.cat(action, 1))
-        same, srel, sib, key_bias = relations(seq)
+        # (draft 17: with the gate open the state tokens hold the INTENT tokens, and the blocks add the gate's term)
+        same, srel, sib, key_bias, *gate = relations(seq, self.opt_blocks[0].gate_open)
+        intent = gate[0] if gate else None
         x = seq.x
         with torch.autocast(dev.type, dtype=torch.bfloat16, enabled=amp):
             for blk in self.opt_blocks[:-1]:
-                x = blk(x, same, srel, sib, key_bias)
-            g = self.opt_blocks[-1].forward_first(x, same[:, :, :1], srel[:, :, :1], key_bias)
+                x = blk(x, same, srel, sib, key_bias, intent)
+            g = self.opt_blocks[-1].forward_first(x, same[:, :, :1], srel[:, :, :1], key_bias, None if intent is None else intent[:, :, :1])
         return g.float() if g.dtype in (torch.bfloat16, torch.float16) else g
 
     def cross(self, g: torch.Tensor, b: torch.Tensor, B: int, amp: bool) -> torch.Tensor:
@@ -1548,6 +1637,11 @@ class OptionAHead(nn.Module):
                 x = blk(x, zero, zero, zero, key_bias)
         x = x.float() if x.dtype in (torch.bfloat16, torch.float16) else x
         return x[b, j]
+
+
+def _refresh_gate(agent, _incompatible) -> None:
+    """`TransformerAgent`'s post hook of `load_state_dict`: the INTENT gate read from the loaded parameters."""
+    agent.refresh_intent_gate()
 
 
 class TransformerAgent(nn.Module):
@@ -1660,6 +1754,12 @@ class TransformerAgent(nn.Module):
         self.buckets, self.min_bucket = buckets, min_bucket
         self.featurizer = Featurizer(schema, layout, static_tables, vocab_names, self.cfg)
         self.cfg = self.featurizer.cfg  # resolved against the schema (draft 11's `wing`)
+        # The INTENT gate's state (module docs "The INTENT gate"; `refresh_intent_gate`): open when a ``beta_intent`` is above
+        # `spec_data.INTENT_GATE_CLOSED`; ``_intents_forced``: the tests' switch (`force_intents`); ``_tables_list``: `tables`'
+        # one list object.
+        object.__setattr__(self, "intents_open", False)
+        object.__setattr__(self, "_intents_forced", False)
+        object.__setattr__(self, "_tables_list", [])
         self.encoder = TokenEncoder(self.featurizer.rows, d_model, self.cfg)
         unknown = sorted(set(arch or {}) - set(ARCH))
         if unknown:
@@ -1831,6 +1931,8 @@ class TransformerAgent(nn.Module):
         object.__setattr__(self, "combo_kernels", False)
         object.__setattr__(self, "_jagged_combo", None)
         object.__setattr__(self, "_compile_kwargs", {})
+        # The INTENT gate read from the parameters at every load (module docs "The INTENT gate"); closed at birth.
+        self.register_load_state_dict_post_hook(_refresh_gate)
 
     def use_kernels(self, attn: str = "flex", amp_encoder: int = 0, fused_gelu: bool = False, combo_kernels: bool = False,
                     fused_featurizer: bool = False, block: str = "torch") -> None:
@@ -1933,9 +2035,95 @@ class TransformerAgent(nn.Module):
 
     @property
     def tables(self) -> list[str]:
-        """The observation tables this agent reads (what the trainer copies to the device)."""
-        return (list(TABLES) + (list(META_TABLES) if self.cfg.meta else []) + (list(PATHS_TABLES) if self.cfg.paths else [])
-                + (list(DRAW_TABLES) if self.cfg.draw else []) + ([XA.X.ACT_DECK] if self.xattn is not None else []))
+        """The observation tables this agent reads (what the trainer copies to the device). With the INTENT gate open
+        (encoding draft 17) the ``intents`` table too, after the combat tables. **One list object for the agent's life**,
+        edited in place when the gate opens or closes (`refresh_intent_gate`: a load, `set_intent_gate`), so the list a
+        caller got before a load (`models.build_agent`'s) names the tables of after it; a copy of it does not."""
+        want = (list(TABLES) + (list(INTENT_TABLES) if self.intents_open else []) + (list(META_TABLES) if self.cfg.meta else [])
+                + (list(PATHS_TABLES) if self.cfg.paths else []) + (list(DRAW_TABLES) if self.cfg.draw else [])
+                + ([XA.X.ACT_DECK] if self.xattn is not None else []))
+        if self._tables_list != want:
+            self._tables_list[:] = want
+        return self._tables_list
+
+    # ---- the INTENT gate (module docs "The INTENT gate"; encoding draft 17) ------------------------
+    def gate_blocks(self) -> list[Block]:
+        """Every attention block of the agent (the trunks', the towers', the option advantage head's): each holds a
+        ``beta_intent``."""
+        return [m for m in self.modules() if isinstance(m, Block)]
+
+    def named_gate_blocks(self) -> list[tuple[str, Block]]:
+        """`gate_blocks` with their module names (a state dict's prefixes: ``trunk.blocks.0``, ``w_tower.blocks.1``), in
+        its order."""
+        return [(n, m) for n, m in self.named_modules() if isinstance(m, Block)]
+
+    def intent_gate(self) -> torch.Tensor:
+        """Every block's ``beta_intent``, ``[blocks, heads]`` (a detached copy; `gate_blocks`' order)."""
+        return torch.stack([b.beta_intent.detach().float().cpu() for b in self.gate_blocks()])
+
+    def refresh_intent_gate(self) -> bool:
+        """Reads the gate from the parameters and sets what follows from it (module docs "The INTENT gate"): the agent is
+        **closed** when every ``beta_intent`` of every block is at or below `spec_data.INTENT_GATE_OPEN_ABOVE` (-25: the
+        closed value, -30, with its margin), else open (or forced: `force_intents`). Open: the featurizer builds the INTENT tokens and PLAYER's four incoming numbers
+        (`Featurizer.set_intents`: ValueError, by name, on a schema without the ``intents`` table), every block adds its
+        gate term (``gate_open``), and `tables` holds ``intents``. Closed: none of it, the agent of before the tokens. A
+        change of state resets the runner (`graphs.StaticRunner`: its graphs and buffers were another token set's, and
+        its tables are renamed). Called at construction (closed), after every `load_state_dict` (a post hook) and by
+        `set_intent_gate`; one host read of the parameters, never a batch's. Returns whether the gate is open.
+
+        **The flag is a cache: it follows the parameters only at those calls.** Two ways it can be stale, neither reached
+        by any path in this repository (measured in the review of 2026-12-12, both directions):
+
+        - **a gate assigned in place without a refresh** (``block.beta_intent.fill_(x)``, a ``copy_``, a write through
+          ``.data``; not `set_intent_gate`, which refreshes): a closed agent whose parameters now read open goes on
+          building no token (it computes the closed function until the next load or refresh, and a checkpoint saved
+          from it loads open: another function); an open agent whose parameters now read closed goes on building the
+          tokens under gates that admit none (the closed function to rounding, at the open passes' cost). Call
+          `refresh_intent_gate` after any such write;
+        - **an optimizer step that carries every gate across the margin** (training lowers every head of every block to
+          -25 or below): the running agent stays open, the checkpoint it saves loads closed. The two agree to an INTENT
+          key's weight at such a gate (e^-25) but not to the bit, and the loaded one reads no ``intents`` table. (The
+          other direction cannot happen by an optimizer: a closed agent's gates have no gradient.) A trainer that wants
+          the flag to follow its steps calls `refresh_intent_gate` after them; none does, since a trained gate sits a
+          few units around zero, far above the margin."""
+        blocks = self.gate_blocks()
+        with torch.no_grad():
+            is_open = bool(self._intents_forced) or any(bool((b.beta_intent > S.INTENT_GATE_OPEN_ABOVE).any()) for b in blocks)
+        self.featurizer.set_intents(is_open)
+        for b in blocks:
+            b.gate_open = is_open
+        changed = is_open != self.intents_open
+        object.__setattr__(self, "intents_open", is_open)
+        tables = self.tables  # (the one list, edited in place)
+        if changed and self.static is not None:
+            self.static.names = list(dict.fromkeys(tables + ["mask"]))
+            self.static.reset()
+        return is_open
+
+    def set_intent_gate(self, value: float, skip: tuple[str, ...] = ()) -> bool:
+        """Writes ``value`` into every head's ``beta_intent`` of every block (the trainers' ``--intent-gate``: training
+        opens the gate with one value; `spec_data.INTENT_GATE_CLOSED` closes it, as any value at or below
+        `INTENT_GATE_OPEN_ABOVE` does) and reads the gate
+        again (`refresh_intent_gate`). Returns whether it is open.
+
+        ``skip``: module-name prefixes (a state dict's: ``"w_tower."``, ``"a_head."``) whose blocks are **left as they are**
+        (a fit's frozen modules: `sts_train.pi.fit` opens the blocks it trains). The gate is each block's own: once any
+        block is open the tokens are built and EVERY block adds its own term, so a skipped block still at -30 (a migrated
+        network's towers) attends to no INTENT token, in every attention path, while the opened blocks read them. What a
+        tower with a closed gate still sees is the trunk's outputs at the other tokens, which moved with the trunk."""
+        skip = tuple(skip)
+        with torch.no_grad():
+            for name, b in self.named_gate_blocks():
+                if not (skip and (name + ".").startswith(skip)):
+                    b.beta_intent.fill_(float(value))
+        return self.refresh_intent_gate()
+
+    def force_intents(self, on: bool = True) -> bool:
+        """**Tests alone**: builds the INTENT tokens and runs the gate's term whatever the parameters say (``on``), so
+        that a closed gate can be shown to leave the tokens unread (the migration's second check: the outputs equal the
+        token-free ones to float tolerance); False gives the parameters back their say. Returns whether the gate is open."""
+        object.__setattr__(self, "_intents_forced", bool(on))
+        return self.refresh_intent_gate()
 
     def zero_on_grow(self) -> list[str]:
         """The parameters `--init-grow` starts at zero when the checkpoint lacks them: draft 8's
@@ -2301,7 +2489,10 @@ class TransformerAgent(nn.Module):
         docs "The WhatIf tokens"): a slot is live where ``wi_n > 0``; the live slots are compacted to the front and cut at the
         batch's largest live count E (one host sync), their vectors `WhatIf`'s (the padding slots zero), so ``[B, L + E, d]``;
         the relations ``rel`` (`relations`) grow by E zero rows and columns and the key bias by E entries, -inf where the slot
-        is padding. E 0 (no live slot in the batch): ``x`` and ``rel`` as given, so the tower's pass is the flag-off one."""
+        is padding; the gate's indicator (draft 17, an open network) grows likewise, **with the WhatIf rows marked at the
+        INTENT keys** (a WhatIf query is no INTENT token, so it takes each block's ``beta_intent`` there as every other
+        query does: a block at -30 attends to no INTENT token from a WhatIf row either). E 0 (no live slot in the batch):
+        ``x`` and ``rel`` as given, so the tower's pass is the flag-off one."""
         hist, enc, etype, var, n = (wi[k] for k in WI_KEYS)
         live = n > 0
         n_live = live.sum(1)
@@ -2317,10 +2508,19 @@ class TransformerAgent(nn.Module):
         enc_vec = table.index_select(0, code.reshape(-1)).view(B, E, d)
         vec = self.wi(hist.gather(1, perm[:, :, None].expand(-1, -1, hist.shape[-1])), g(var), g(n), g(etype), enc_vec)
         vec = vec.masked_fill(~on[:, :, None], 0.0).to(x.dtype)
-        same, src, sib, key_bias = rel
+        same, src, sib, key_bias, *gate = rel  # (``gate``: draft 17's indicator under an open gate, `relations`)
         grow = lambda m: F.pad(m, (0, E, 0, E))  # noqa: E731  (zero relations for and with the new positions)
         kb = torch.zeros(B, 1, 1, E, dtype=key_bias.dtype, device=x.device).masked_fill(~on[:, None, None, :], float("-inf"))
-        return torch.cat([x, vec], 1), (grow(same), grow(src), grow(sib), torch.cat([key_bias, kb], -1))
+
+        def grow_gate(m: torch.Tensor) -> torch.Tensor:
+            """The gate's indicator ``[B, 1, L, L]`` (the key an INTENT token, the query not one) with the E new rows and
+            columns: a new column is no INTENT key (zero); a new row is a query that is no INTENT token, so it holds the
+            indicator at every INTENT key (a column some query of the sample marks: every sample has queries that are
+            no INTENT token)."""
+            keys = m.amax(dim=2, keepdim=True)  # [B, 1, 1, L]: 1 where the key is an INTENT token
+            return torch.cat([F.pad(m, (0, E)), F.pad(keys.expand(-1, -1, E, -1), (0, E))], dim=2)
+
+        return torch.cat([x, vec], 1), (grow(same), grow(src), grow(sib), torch.cat([key_bias, kb], -1), *(grow_gate(g) for g in gate))
 
     def use_layout(self, layout: str = "jagged", graph_batch: int = 4096, train: str | None = None, **kwargs) -> None:
         """The forward pass's layout (``layout`` attribute): "padded" (as before) or "jagged"
@@ -2573,7 +2773,7 @@ class TransformerAgent(nn.Module):
         added to the tower's input wherever the W tower runs (where W reads it, and the option head's tower token: one
         function of the state at every stack; module docs "The W tower's own inputs")."""
         _, w_pi, critic = self.stack_of(which)
-        rel = relations(t)
+        rel = relations(t, self.intents_open)  # (draft 17: with the gate open, its indicator rides fifth to every block)
         tw = None
         add = self._w_inputs_padded(t, wx)  # the W tower's own inputs at the tokens' positions (None: none)
         option = self.a_head is not None and self.a_arch == "option" and adv  # the option head runs only when asked for

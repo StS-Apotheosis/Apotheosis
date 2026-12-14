@@ -137,6 +137,47 @@ impl MonsterClass for Mugger {
     /// The A0 `getMove` leaves (:176-178): `getMove` always picks MUG; `takeTurn` sets the rest.
     const AI_LEAVES: &'static [&'static str] = &["MUG"];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` runs once (the spawn's roll:
+    /// MUG); every later move is `takeTurn`'s own set, at once or by a `SetMoveAction`, one of
+    /// them behind an `aiRng` draw: [`Mugger::script_after`]. No trigger sets a move (`die`
+    /// draws a sound from `aiRng` and sets nothing).
+    const MOVE_DIST_AUDITED: bool = true;
+
+    /// Not Java (`crate::move_dist`): the sets of `takeTurn()` (:85-143). MUG: `slashCount`
+    /// goes up; at 2, `aiRng.randomBoolean(0.5F)` picks SMOKE_BOMB or BIGSWIPE, else MUG again.
+    /// BIGSWIPE: SMOKE_BOMB. SMOKE_BOMB: ESCAPE. ESCAPE: it is gone (the game sets ESCAPE once
+    /// more on the escaping monster). The turn's other `aiRng` draws (`playSfx`'s sound, the
+    /// second swipe's talk) come before the coin and set nothing: they are left out, the coin's
+    /// odds are the same after them.
+    fn script_after(g: &mut Game, m: MonRef, a: &crate::monsters::EnemyMoveInfo) {
+        match a.next_move {
+            MUG => {
+                Self::f_mut(g, m).slash_count += 1;
+                if Self::f(g, m).slash_count == 2 {
+                    if rng!(
+                        g,
+                        AiRng.random_boolean_chance(0.5),
+                        site!("Mugger#takeTurn")
+                    ) {
+                        abstract_monster::set_move_named(g, m, SMOKE_BOMB, Intent::Defend);
+                    } else {
+                        let big = g.mons.get(m).damage[1].base;
+                        abstract_monster::set_move_dmg(g, m, BIGSWIPE, Intent::Attack, big);
+                    }
+                } else {
+                    let swipe = g.mons.get(m).damage[0].base;
+                    abstract_monster::set_move_dmg(g, m, MUG, Intent::Attack, swipe);
+                }
+            }
+            SMOKE_BOMB => abstract_monster::set_move_named(g, m, ESCAPE, Intent::Escape),
+            BIGSWIPE => {
+                Self::f_mut(g, m).slash_count += 1;
+                abstract_monster::set_move_named(g, m, SMOKE_BOMB, Intent::Defend);
+            }
+            _ => {}
+        }
+    }
+
     /// `usePreBattleAction()` (:80-82): `ApplyPowerAction(this, this, new ThieveryPower(this,
     /// goldAmt))`, the three-argument form (stack amount = the power's amount).
     fn use_pre_battle_action(g: &mut Game, m: MonRef) {

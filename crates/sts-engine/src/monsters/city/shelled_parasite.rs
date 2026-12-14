@@ -151,6 +151,26 @@ impl MonsterClass for ShelledParasite {
         "ge60_double_strike_after_two_sucks",
     ];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` draws inside (the first move's
+    /// `randomBoolean()`), rerolls (the helper: a second FELL running rolls again on 20-99) and
+    /// reads the history and `firstMove` (written there, on every path of the first roll).
+    /// `takeTurn` always queues the roll, and its STUNNED first sets FELL itself, so that the
+    /// roll reads `lastMove(FELL)`: [`ShelledParasite::script_after`]. The armor break
+    /// (`changeState("ARMOR_BREAK")`, when its Plated Armor is removed: STUNNED with its intent
+    /// at once) is a trigger the player sees. It replaces a move that was never executed, which
+    /// stays in the history: the roll after the STUNNED turn reads STUNNED and FELL above it,
+    /// the next one FELL and that roll's move.
+    const MOVE_DIST_AUDITED: bool = true;
+
+    /// Not Java (`crate::move_dist`): STUNNED's `takeTurn` sets FELL at once (:136: it joins the
+    /// history) and the roll follows, as after every move.
+    fn script_after(g: &mut Game, m: MonRef, a: &crate::monsters::EnemyMoveInfo) {
+        if a.next_move == STUNNED {
+            set_fell(g, m);
+        }
+        crate::move_dist::then_roll(g, m);
+    }
+
     /// `usePreBattleAction()` (:95-98): Plated Armor 14 (the three-argument form: stack amount
     /// 14), then 14 Block, at the bottom.
     fn use_pre_battle_action(g: &mut Game, m: MonRef) {

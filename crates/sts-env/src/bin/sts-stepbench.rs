@@ -222,6 +222,7 @@ impl Group {
         table!(next_hand);
         table!(act_deck);
         table!(orbs);
+        table!(intents);
         table!(counts);
         table!(hashes);
         assert_eq!(t, OBS_ELEMS.len(), "every observation table hashed");
@@ -631,6 +632,14 @@ fn main() {
             max / calls
         );
         print_profile(&s, rows);
+        // The intents table's cache (schema 2.1): one lookup a monster that writes rows at
+        // each combat encode, the warm-up's included.
+        let (hits, misses) = sts_env::sts::intents::stats::snapshot();
+        println!(
+            "intents cache: {hits} hits, {misses} recomputes ({:.2}% of {} lookups recompute)",
+            100.0 * misses as f64 / (hits + misses).max(1) as f64,
+            hits + misses
+        );
     }
     if let Some(path) = calls_out {
         let mut w = BufWriter::new(std::fs::File::create(&path).expect("the calls file"));

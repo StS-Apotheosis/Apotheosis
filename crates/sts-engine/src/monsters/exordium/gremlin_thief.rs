@@ -78,6 +78,27 @@ impl MonsterClass for GremlinThief {
     /// The A0 `getMove` leaves, in source order (the names behind `cov_leaf!`).
     const AI_LEAVES: &'static [&'static str] = &["PUNCTURE"];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` runs once (the spawn's roll:
+    /// PUNCTURE, no draw but the roll's); every later move is `takeTurn`'s own set by a
+    /// `SetMoveAction`, without a draw ([`GremlinThief::script_after`]). No trigger sets a move (a
+    /// Gremlin Leader's death makes its minions escape without setting one).
+    const MOVE_DIST_AUDITED: bool = true;
+
+    /// Not Java (`crate::move_dist`): the sets of `takeTurn()` (:56-74). PUNCTURE: PUNCTURE with
+    /// `thiefDamage`, or ESCAPE if `escapeNext` (never true: nothing in the jar calls
+    /// `escapeNext()`). ESCAPE: it is gone (the game sets ESCAPE once more on the escaping
+    /// gremlin).
+    fn script_after(g: &mut Game, m: MonRef, a: &crate::monsters::EnemyMoveInfo) {
+        if a.next_move == PUNCTURE {
+            if !g.mons.get(m).escape_next {
+                let dmg = Self::f(g, m).thief_damage;
+                abstract_monster::set_move_dmg(g, m, PUNCTURE, Intent::Attack, dmg);
+            } else {
+                abstract_monster::set_move_named(g, m, ESCAPE, Intent::Escape);
+            }
+        }
+    }
+
     /// `takeTurn()` (:56-74). PUNCTURE: the attack, then `SetMoveAction` to PUNCTURE with
     /// `thiefDamage` (or ESCAPE if `escapeNext`). ESCAPE (99): `playSfx`, the speech bubble
     /// (cosmetic), `EscapeAction`, ESCAPE again; unreachable in M2 (`escapeNext` stays false,

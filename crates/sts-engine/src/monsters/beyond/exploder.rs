@@ -12,7 +12,7 @@ use crate::actions::cosmetic::CosmeticClass;
 use crate::actions::game_action_manager::add_to_bottom;
 use crate::cards::damage_info::{DamageInfo, DamageInfoRef};
 use crate::cov_leaf;
-use crate::creature::Creature;
+use crate::creature::{Creature, get_power};
 use crate::game::Game;
 use crate::generated::enums::Intent;
 use crate::generated::ids::MonsterId;
@@ -81,6 +81,25 @@ impl MonsterClass for Exploder {
 
     /// The A0 `getMove` leaves, in source order (:79-85).
     const AI_LEAVES: &'static [&'static str] = &["attack", "block"];
+
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a
+    /// move; it draws nothing and reads `turnCount`, which `takeTurn` raises before it queues
+    /// the roll. Its Explosive ends it after the third turn: [`Exploder::script_after`].
+    const MOVE_DIST_AUDITED: bool = true;
+
+    /// Not Java (`crate::move_dist`): `takeTurn()` raises `turnCount` (:67), whatever the move,
+    /// and queues the roll. The turn that finds Explosive at 1 is the last: the power's
+    /// `duringTurn`, right after `takeTurn`, queues the `SuicideAction` (J:powers/
+    /// ExplosivePower.java:42-52; the roll still runs, on a monster about to die), so that move
+    /// has no successor. The power's amount is on screen.
+    fn script_after(g: &mut Game, m: MonRef, _a: &crate::monsters::EnemyMoveInfo) {
+        Self::f_mut(g, m).turn_count += 1;
+        let fuse = get_power(g, Creature::Monster(m), explosive_power::ID);
+        if fuse.is_some_and(|p| g.powers[p].amount == 1) {
+            return;
+        }
+        crate::move_dist::then_roll(g, m);
+    }
 
     /// `usePreBattleAction()` (:61-63): Explosive 3 for itself (the three-argument
     /// ApplyPowerAction: the stack amount is the power's amount).

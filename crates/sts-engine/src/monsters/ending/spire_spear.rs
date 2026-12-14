@@ -139,6 +139,12 @@ impl MonsterClass for SpireSpear {
         "c2_burn_strike",
     ];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a
+    /// move (one `randomBoolean()` at `moveCount % 3 == 2`, `lastMove`); it raises `moveCount`
+    /// on every path. `takeTurn` changes no field it reads and always queues the roll: the
+    /// default `script_after`.
+    const MOVE_DIST_AUDITED: bool = true;
+
     /// `usePreBattleAction()` (:62-68): `ApplyPowerAction(this, this, new ArtifactPower(this,
     /// n))` with n = 2 from A18, else 1 (the three-argument form: stack amount = the power's
     /// amount).

@@ -111,6 +111,13 @@ impl MonsterClass for GiantHead {
         "ge50_glare_after_counts",
     ];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a
+    /// move; it draws nothing, lowers `count` on every path (the same on each) and reads `count`
+    /// and `lastTwoMoves`; `takeTurn` changes no field it reads and always queues the roll: the
+    /// default `script_after`. (`usePreBattleAction` lowers `count` once more from A18, after
+    /// the spawn's roll and before the first decision.)
+    const MOVE_DIST_AUDITED: bool = true;
+
     /// `usePreBattleAction()` (:76-81): `ApplyPowerAction(this, this, new SlowPower(this, 0))`
     /// (the three-argument form: stack amount = the power's amount, 0), and from A18 the
     /// countdown starts one lower.

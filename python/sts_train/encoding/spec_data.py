@@ -30,7 +30,12 @@ own on the ROOM token. And draft 16, the switch (schema 2.0; no switch of its ow
 `FEATURES` and the typed effects, with a migration by name for every checkpoint of before): the other
 characters. The token type ORB (one per orb slot), the character, the stance and the orb slots on PLAYER,
 the last card's type and three counters of the fight on GLOBAL, a power as a select's opener, and typed
-effects for every card id (`CARD_EFFECTS` over the whole vocabulary, twelve more keys, ten more flags).
+effects for every card id (`CARD_EFFECTS` over the whole vocabulary, twelve more keys, ten more flags). And draft 17
+(schema 2.1's `intents` table; no switch either: part of `TOKEN_TYPES` and `FEATURES`, with a migration by name,
+`sts_train.migrate_intents`; docs/research/2026-12-11-runic-dome/intents-table-spec.md section 2): the token type INTENT,
+one per possible move of a monster this turn (NOW) and next (NEXT) with its probability and typed effects, four numbers
+of the incoming damage on PLAYER, and the gate `beta_intent` (`INTENT_GATE_CLOSED`): a network whose gate is closed on
+every head builds none of it and is draft 16's network.
 """
 
 from __future__ import annotations
@@ -115,19 +120,25 @@ SHARED: dict[str, int] = {"Q": 32}
 # a type every configuration has belongs here: draft 16's ORB is the tenth combat type, code 9, and OPTION, MAPNODE,
 # ROOM and S each moved up by one (10, 11, 12, 13). Appended after S it would have had code 13 in the kept networks'
 # 13-row table (`s` off): the row after the table's last. The switch migration maps E_type's rows by type name.
-TOKEN_TYPES = ["GLOBAL", "VALUE", "PLAYER", "MONSTER", "CARD", "POWER", "RELIC", "POTION", "ACTION", "ORB"]
+# Draft 17's INTENT follows the same rule: the eleventh combat type, code 10, and OPTION, MAPNODE, ROOM and S each move up
+# by one again (11, 12, 13, 14); `sts_train.migrate_intents` maps E_type's rows by type name.
+TOKEN_TYPES = ["GLOBAL", "VALUE", "PLAYER", "MONSTER", "CARD", "POWER", "RELIC", "POTION", "ACTION", "ORB", "INTENT"]
 # The order of the tokens in a sample, over every type of every switch (a type a configuration lacks is skipped; with
 # `paths` there is a ROOM token and no MAPNODE token). It is not the code order: ACTION, code 8, follows the state's
 # tokens. Draft 16 puts ORB after POTION, with the tokens of the combat state (the switch design's default, its question
 # Q2). Every hand-written copy of this order follows it: the featurizer's `exists` and `add(...)` sequence, its host
 # twin (`envsizes.HostSizes`), the env's counts (`derive.rs`), the numpy port's `encode`.
-TOKEN_ORDER = ["GLOBAL", "VALUE", "PLAYER", "MONSTER", "CARD", "POWER", "RELIC", "POTION", "ORB", "OPTION", "ROOM", "MAPNODE", "ACTION",
-               "S"]
+# Draft 17 puts INTENT right after MONSTER: a monster's possible moves beside the monsters (an open gate alone makes one:
+# `INTENT_GATE_CLOSED`; a closed network's samples are draft 16's).
+TOKEN_ORDER = ["GLOBAL", "VALUE", "PLAYER", "MONSTER", "INTENT", "CARD", "POWER", "RELIC", "POTION", "ORB", "OPTION", "ROOM", "MAPNODE",
+               "ACTION", "S"]
 # The types whose tokens are rows of one observation table: the table, the column that is nonzero on a row with a token,
 # and the env's `counts` column that holds the sample's number of them (ROOM, MAPNODE, ACTION and S have rules of their
-# own: `featurizer.Featurizer.exists`).
+# own: `featurizer.Featurizer.exists`). INTENT (draft 17; schema 2.1's `counts.intent`) is a type a network whose gate is
+# open alone makes (`INTENT_GATE_CLOSED`).
 TOKEN_ROWS = {
     "MONSTER": ("monsters", "monster_id", "monster"),
+    "INTENT": ("intents", "move_id", "intent"),
     "CARD": ("cards", "card_id", "card"),
     "POWER": ("powers", "power_id", "power"),
     "RELIC": ("relics", "relic_id", "relic"),
@@ -311,6 +322,98 @@ feat("ORB", "orb_id", "orbs.orb_id", "ID", ("E_orb", 8), "Lightning, Frost, Dark
 feat("ORB", "slot", "derived: the orbs row + 1", "NUM", "C", "1 = the orb evoked next (row 0); the tokens are a set, so the order is a feature")
 feat("ORB", "passive", "orbs.passive", "NUM", "Q", "the passive amount as displayed, after Focus: damage, block or energy (the identity says which)")
 feat("ORB", "evoke", "orbs.evoke", "NUM", "Q", "the evoke amount as displayed (Dark's grown damage is here)")
+
+# ---- Draft 17 (the INTENT tokens: schema 2.1's `intents` table and four scalars; the spec stage 3 builds to,
+# docs/research/2026-12-11-runic-dome/intents-table-spec.md section 2; the chapter's handoff
+# docs/research/2026-12-11-runic-dome-intent-tokens-handoff.md) ----
+# No switch of its own, as draft 16: features of the one encoder, appended after draft 16's (each token's own features
+# above keep their names and order), so their tables and keys come after the combat ones and before every draft layer's.
+# The gate decides whether a network reads any of it (`INTENT_GATE_CLOSED` below): a closed network builds no INTENT
+# token and reads none of PLAYER's four numbers, so it is draft 16's network to the bit; a checkpoint of before is
+# migrated once, by name (`sts_train.migrate_intents`), closed.
+# The `intents` table (the spec's 1.1): `[6 monsters x 2 x INTENT_CAP, 23]` int16 (its row count is read from the schema),
+# written at combat decisions (all zero elsewhere): for each monster whose intent the game draws (or would but for Runic
+# Dome), its NOW rows then its NEXT rows, at most `INTENT_CAP` of each, the most likely first, with their true
+# probabilities in units of 1 / `INTENT_UNIT` (one move may hold two rows of a group with other numbers: a Book of
+# Stabbing's STAB under Dome, whose hits follow its hidden current move). The cap is five since 2026-12-12 (four before:
+# the Writhing Mass under Dome has five outcomes, up to 14.5% in the fifth).
+INTENT_CAP = 5
+INTENT_UNIT = 10000
+INTENT_PERCENT = 100
+# `intents.when`'s codes (the schema's enum `intent_when`); E_when's rows.
+INTENT_WHEN = ("NONE", "NOW", "NEXT")
+# The move's typed effects (`sts_engine::monsters::move_effects`: its NUMBER_KEYS with the class each is read on, and
+# its FLAG_KEYS), in the table's column order (columns 7-18 and 19-22). The feature of each is `i_<key>`.
+INTENT_EFFECT_NUMBERS = (("block", "Q"), ("block_allies", "Q"), ("str", "S"), ("weak", "S"), ("vuln", "S"), ("frail", "S"),
+                         ("summon", "C"), ("slimed", "C"), ("burn", "C"), ("wound", "C"), ("dazed", "C"), ("void", "C"))
+INTENT_EFFECT_FLAGS = ("split", "dies", "noop", "to_draw")
+# PLAYER's four numbers: the scalars of the spec's 1.2, in their order.
+INCOMING_SCALARS = ("incoming_exp", "incoming_max", "incoming_next_exp", "incoming_next_max")
+# **The gate** (the spec's 2.3). Every attention block has a learned scalar per head, ``beta_intent``, added to the score
+# of a pair whose key is an INTENT token and whose query is not (an INTENT token attends as any token does). Closed is
+# this value on every head of every block: an INTENT key's weight is then e^-30 of any other's, below float32's
+# resolution, so no other token reads one. A network is closed when every ``beta_intent`` is at or below
+# `INTENT_GATE_OPEN_ABOVE`, and then it builds no INTENT token, reads none of PLAYER's four numbers and runs draft 16's
+# passes (`model.TransformerAgent.refresh_intent_gate`); training opens it (`set_intent_gate`: one value written into
+# every ``beta_intent``).
+INTENT_GATE_CLOSED = -30.0
+# The gate reads open when a ``beta_intent`` is above this: the closed value plus a margin of 5, so that a closed network
+# stays closed under noise on every parameter that is no training of the gate (a test's perturbation of every tensor, an
+# optimizer's nudge, a rounding); at -25 a key's weight is still e^-25, 1.4e-11 of another's. A gate that training
+# opened sits far above it (a value of a few units around zero).
+INTENT_GATE_OPEN_ABOVE = INTENT_GATE_CLOSED + 5.0
+# The trainers' ``--intent-gate X`` (ppo.py, distill_train, pi.fit: `models.apply_intent_gate`), in their help.
+INTENT_GATE_HELP = ("the INTENT gate (encoding draft 17: encoding.model's module docs \"The INTENT gate\"): write X into every "
+                    "attention head's beta_intent after the start weights are loaded. A value above -25 opens the gate: the network "
+                    "then builds the INTENT tokens of the intents table and PLAYER's four incoming numbers and trains the gate; -30 "
+                    "closes it. Default: the gate as the start weights have it (closed for a model built from scratch and for a "
+                    "migrated checkpoint). A start network whose gate is already open is refused (its gates are trained values: "
+                    "drop the flag to keep them, or add --intent-gate-reset 1)")
+# ``--intent-gate-reset 1`` beside it (the same three trainers): the one way to overwrite the gates of a start that is open.
+INTENT_GATE_RESET_HELP = ("with --intent-gate X on a start network whose INTENT gate is already open: 1 overwrites its gates with X "
+                          "(the range it replaces is printed); 0, the default: such a start is refused by name, so a chain that "
+                          "passes the same flags every round never resets trained gates without a word")
+# How the attention kernels know an INTENT token: its source id (the relation ids of spec §2.5 are what every attention
+# path already carries per token). The id follows every source row's (`SOURCE_BASE`: the map's rows end at 239) and no
+# action carries it, so it relates the token to nothing (``beta_src`` and ``beta_sib`` need an action on at least one
+# side): it only marks the type for the gate's term.
+INTENT_SRC = 240
+feat("PLAYER", "incoming_exp", "scalars.incoming_exp", "NUM", "Q", "the expected damage this turn: over the monsters with intent rows and their NOW outcomes, the sum of p x dmg x hits (the uncapped distributions); without Runic Dome it is `incoming`")
+feat("PLAYER", "incoming_max", "scalars.incoming_max", "NUM", "Q", "the most damage this turn: over those monsters, the sum of the largest dmg x hits among the NOW outcomes with p > 0")
+feat("PLAYER", "incoming_next_exp", "scalars.incoming_next_exp", "NUM", "Q", "the expected damage next turn (the NEXT outcomes; mass without a successor counts as no damage)")
+feat("PLAYER", "incoming_next_max", "scalars.incoming_next_max", "NUM", "Q", "the most damage next turn")
+# INTENT (one token per `intents` row with move_id != 0). Its creature is its monster (2 + intents.monster), so beta_same
+# ties it to the MONSTER token, the monster's powers and the actions aimed at it; its source id is `INTENT_SRC`. Kind
+# SHARED: a number read on another token's key (arg: the key), so "14 damage" is one vector on a MONSTER token and on an
+# INTENT token; it adds no key of its own.
+feat("INTENT", "move", "intents.move_id", "ID", ("E_imove", 1024), "the move's identity (the move vocabulary's id + 1, as monsters.last_move_1 codes it); a table of its own, which starts as E_move1")
+feat("INTENT", "when", "intents.when", "CAT", ("E_when", len(INTENT_WHEN)), "1 NOW (this turn's move: one row at 100% when the intent is drawn, the belief's outcomes under Runic Dome), 2 NEXT (the move after it)")
+feat("INTENT", "p", "derived: intents.p / 100, rounded", "NUM", "O", "the outcome's probability in percent (the table's 1/10000 rounded half up); the rows of one (monster, when) may sum to less than 100: a move without a successor, or more than five outcomes")
+feat("INTENT", "icon", "intents.icon", "CAT", ("E_intent", 24), "the move's intent, in the MONSTER token's table (never HIDDEN)")
+feat("INTENT", "dmg", "intents.dmg", "SHARED", "monster.intent_dmg", "damage per hit as displayed now (0, no row, without an attack); an amount the player has not seen is its range's midpoint")
+feat("INTENT", "hits", "intents.hits", "SHARED", "monster.intent_hits", "1, or a multi-hit's count (0, no row, without an attack)")
+feat("INTENT", "total", "derived: intents.dmg x intents.hits", "SHARED", "monster.intent_total", "summary hint, as the MONSTER token's")
+for _k, _c in INTENT_EFFECT_NUMBERS:
+    feat("INTENT", "i_" + _k, f"intents.{_k}", "NUM", _c,
+         {"block": "block the monster itself gains by the move", "block_allies": "block the move gives another monster (the amount one receiver gets)",
+          "str": "the change of the monster's own Strength by the move", "weak": "Weak the move applies to the player",
+          "vuln": "Vulnerable the move applies to the player", "frail": "Frail the move applies to the player",
+          "summon": "monsters the move adds to the fight or revives (a split's two children included)",
+          "slimed": "Slimed cards the move adds to the player's piles", "burn": "Burn cards (Burn+ included)",
+          "wound": "Wound cards (the Book of Stabbing's and the Heart's Painful Stabs: an upper bound, one per hit)",
+          "dazed": "Dazed cards", "void": "Void cards"}[_k])
+for _k in INTENT_EFFECT_FLAGS:
+    feat("INTENT", "i_" + _k, f"intents.{_k}", "FLAG", None,
+         {"split": "the move is a slime's split", "dies": "the monster is gone after the move by its own doing (a split, an explosion, the Transient's last attack; not an escape: the icon says ESCAPE)",
+          "noop": "the move does nothing to anyone this turn", "to_draw": "at least one of its status cards goes into the draw pile"}[_k])
+del _k, _c
+# What draft 17 adds to the learned tables and where each starts, by name: a model built from scratch starts there (no
+# draw of its own: every other weight draws as before it), and the migration writes the same from a checkpoint's own
+# tensors (the spec's 2.4). A table that starts as a copy of another; the type whose row of E_type and whose mixer the
+# new type starts as; everything else zero: E_when, the new number keys (`inventory.draft17_keys`) and flags.
+DRAFT17_COPY_TABLES = {"E_imove": "E_move1"}
+DRAFT17_ZERO_TABLES = ("E_when",)
+DRAFT17_TYPE_FROM = {"INTENT": "MONSTER"}
 
 FEATURES = F
 
@@ -912,6 +1015,7 @@ META_NOT_ENCODED = {
     "mask": "decides which ACTION tokens exist; never a feature",
     "options.ref_row": "a MAP option's map row: no summand; it names the node whose MAPNODE token the option's action takes as its source (map_src = node)",
     "potions.slot_exists": "decides which POTION tokens exist",
+    "intents.monster": "schema 2.1: the monsters row the intent belongs to: no summand; the INTENT token's creature (draft 17)",
 }
 
 # --------------------------------------------------------------------------------------------
@@ -931,6 +1035,7 @@ CREATURE_OF = {
     "MONSTER": "monster row m",
     "POWER": "its owner (powers.owner): the player or monster row m",
     "ORB (draft 16)": "the player",
+    "INTENT (draft 17)": "its monster (intents.monster): monster row m",
     "ACTION": "its target (layout.tgt_row): monster row t; none for an untargeted action",
     "CARD (draft 7)": f"an OFFER_REWARD row whose group k is 0 or more: reward item k ({ITEM_CREATURE_BASE} + k); none otherwise",
     "OPTION (draft 7)": f"a REWARD row r: reward item r ({ITEM_CREATURE_BASE} + r); none otherwise",
@@ -956,6 +1061,7 @@ SOURCE_OF = {
     "ACTION: PLAY, SELECT_CARD": "the card row's",
     "ACTION: USE_POTION, DISCARD_POTION": "the potion slot's",
     "ACTION: CHOOSE_OPTION (draft 7)": f"the option row's; a MAP option's its node's, {_B['map']} + ref_row (map_src = node; draft 11 has no MAPNODE token: the option row's)",
+    "INTENT (draft 17)": f"the reserved id {INTENT_SRC}, which no action carries: no relation, the gate's mark alone",
     "every other token": "none",
 }
 del _B
@@ -1008,6 +1114,7 @@ NOT_ENCODED = {
     "counts.*": "schema 1.23: the row's derived token counts and bounds (the host's pass sizes), never a feature",
     "hashes.*": "schema 1.23: the row's per-table hashes (the host's row keys), never a feature",
     "potions.slot_exists": "decides which POTION tokens exist",
+    "intents.monster": "schema 2.1: the monsters row the intent belongs to: no summand; the INTENT token's creature (draft 17)",
 }
 # cards.pos is encoded only on pos_known rows; hand index, pick order and choice index are not.
 

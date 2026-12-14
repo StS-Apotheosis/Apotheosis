@@ -69,6 +69,25 @@ impl MonsterClass for AcidSlimeS {
     /// true or false (:82-86).
     const AI_LEAVES: &'static [&'static str] = &["bool_TACKLE", "notbool_DEBUFF"];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` runs once (the spawn's roll: a
+    /// `randomBoolean()` below A17, DEBUFF at A17); every later move is `takeTurn`'s own set, at
+    /// once and without a draw, alternating ([`AcidSlimeS::script_after`]). No trigger sets a
+    /// move.
+    const MOVE_DIST_AUDITED: bool = true;
+
+    /// Not Java (`crate::move_dist`): the sets of `takeTurn()` (:59-72), with their arguments.
+    /// TACKLE: DEBUFF. DEBUFF: TACKLE.
+    fn script_after(g: &mut Game, m: MonRef, a: &crate::monsters::EnemyMoveInfo) {
+        match a.next_move {
+            TACKLE => abstract_monster::set_move(g, m, DEBUFF, Intent::Debuff, -1, 0, false),
+            DEBUFF => {
+                let base = g.mons.get(m).damage[0].base;
+                abstract_monster::set_move_dmg(g, m, TACKLE, Intent::Attack, base);
+            }
+            _ => {}
+        }
+    }
+
     /// `takeTurn()` (:59-72): no `RollMoveAction`; the next move is set directly.
     fn take_turn(g: &mut Game, m: MonRef) {
         match g.mons.get(m).next_move {

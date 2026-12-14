@@ -38,6 +38,10 @@ pub const BITE: i8 = 3;
 /// `WEAKEN` (:35).
 pub const WEAKEN: i8 = 4;
 
+/// `biteDamage`'s roll (:54-58): `monsterHpRng.random(5, 7)`, from A2 `random(6, 8)`.
+const BITE_ROLL: (i32, i32) = (5, 7);
+const BITE_ROLL_A2: (i32, i32) = (6, 8);
+
 /// `new LouseDefensive(x, y)` (:43-61); the monster joins the current group. `isOpen = true` is
 /// a field initialiser (:36); `setHp` draws `monsterHpRng` first, then a **second**
 /// `monsterHpRng.random(5, 7)` rolls the (final) bite (:54-58).
@@ -57,13 +61,13 @@ pub fn new(g: &mut Game, x: f32, _y: f32) -> MonRef {
     let bite_damage = if g.ascension_level >= 2 {
         rng!(
             g,
-            MonsterHpRng.random_range(6, 8),
+            MonsterHpRng.random_range(BITE_ROLL_A2.0, BITE_ROLL_A2.1),
             site!("LouseDefensive#<init>")
         )
     } else {
         rng!(
             g,
-            MonsterHpRng.random_range(5, 7),
+            MonsterHpRng.random_range(BITE_ROLL.0, BITE_ROLL.1),
             site!("LouseDefensive#<init>")
         )
     };
@@ -94,6 +98,44 @@ impl MonsterClass for LouseDefensive {
         "ge25_after_two_bites_weaken",
         "ge25_bite",
     ];
+
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a
+    /// move (no inner draw; `lastMove`/`lastTwoMoves`); `takeTurn` always queues the roll and
+    /// changes no field the script reads ([`LouseDefensive::script_after`] keeps `isOpen` as the
+    /// game leaves it). Curl Up closes it and sets no move. Hidden: `biteDamage`, rolled on
+    /// `monsterHpRng` at construction, is BITE's base damage (and a field of every outcome).
+    const MOVE_DIST_AUDITED: bool = true;
+
+    /// Not Java: BITE's base damage is `biteDamage`, rolled in the constructor (:54-58) and
+    /// shown only by BITE's intent or hit.
+    fn rolled_damage(g: &Game) -> Option<crate::monsters::RolledDamage> {
+        let (lo, hi) = if g.ascension_level >= 2 {
+            BITE_ROLL_A2
+        } else {
+            BITE_ROLL
+        };
+        Some(crate::monsters::RolledDamage {
+            mv: BITE,
+            lo,
+            hi,
+            slot: 0,
+        })
+    }
+
+    fn rolled_field(f: &mut Fields) -> Option<&mut i32> {
+        Some(&mut f.bite_damage)
+    }
+
+    /// Not Java (`crate::move_dist`): the `ChangeStateAction` `takeTurn()` (:74-106) queues before
+    /// the roll opens the louse after either move ("OPEN" when a closed louse bites, "REAR" or
+    /// "REAR_IDLE" when it weakens: `changeState` opens it for every name but "CLOSED"); then the
+    /// roll.
+    fn script_after(g: &mut Game, m: MonRef, a: &crate::monsters::EnemyMoveInfo) {
+        if matches!(a.next_move, BITE | WEAKEN) {
+            Self::f_mut(g, m).is_open = true;
+        }
+        crate::move_dist::then_roll(g, m);
+    }
 
     /// `usePreBattleAction()` (:63-72): `ApplyPowerAction(this, this, new CurlUpPower(this,
     /// monsterHpRng.random(3, 7)))`, the three-argument form (stack amount = the power's amount).

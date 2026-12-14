@@ -33,6 +33,14 @@ impl MonsterClass for ApologySlime {
     /// The A0 `getMove` leaves, in source order (the names behind `cov_leaf!`).
     const AI_LEAVES: &'static [&'static str] = &[];
 
+    // `MOVE_DIST_AUDITED` stays false (`crate::move_dist`, "Auditing a class"): the class is not
+    // ported (`PORTED` false, a `todo!()` stub) and no fight reaches it (Java builds it only in
+    // `MonsterHelper.getEncounter`'s fallback for an unknown key, J:helpers/MonsterHelper.java:502;
+    // `monster_helper` returns no encounter there). A rule that every class is audited covers the
+    // ported classes. Ported, its audit would be AcidSlime_S's: the spawn's `randomBoolean()`,
+    // then `takeTurn`'s own sets alternating TACKLE and DEBUFF (J:monsters/exordium/
+    // ApologySlime.java:46-68).
+
     /// `usePreBattleAction()` (:41-43).
     fn use_pre_battle_action(_g: &mut Game, _m: MonRef) {
         todo!("M2 ApologySlime.usePreBattleAction")

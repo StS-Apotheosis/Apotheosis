@@ -89,6 +89,11 @@ impl MonsterClass for SlaverBlue {
     /// the A17 branch at :110-115 is not an A0 leaf).
     const AI_LEAVES: &'static [&'static str] = &["stab", "rake", "stab_after_two_rakes"];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a
+    /// move (no inner draw; the bands of `num`, `lastMove`/`lastTwoMoves`); `takeTurn` changes no
+    /// field and always queues the roll: the default `script_after`.
+    const MOVE_DIST_AUDITED: bool = true;
+
     /// `takeTurn()` (:62-86).
     fn take_turn(g: &mut Game, m: MonRef) {
         match g.mons.get(m).next_move {

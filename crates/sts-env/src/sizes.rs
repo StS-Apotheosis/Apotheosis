@@ -329,9 +329,10 @@ mod tests {
         cp!(next_hand, E[14]);
         cp!(act_deck, E[15]);
         cp!(orbs, E[16]);
-        cp!(counts, E[17]);
-        cp!(hashes, E[18]);
-        const { assert!(E.len() == 19) };
+        cp!(intents, E[17]);
+        cp!(counts, E[18]);
+        cp!(hashes, E[19]);
+        const { assert!(E.len() == 20) };
     }
 
     fn slices(s: &ObsStore, tables: &[usize]) -> Vec<Vec<u8>> {

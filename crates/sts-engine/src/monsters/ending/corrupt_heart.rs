@@ -155,6 +155,13 @@ impl MonsterClass for CorruptHeart {
         "c2_buff",
     ];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a
+    /// move (one `randomBoolean()` at `moveCount % 3 == 0`, `lastMove`); it clears `isFirstMove`
+    /// on the first roll and raises `moveCount` on every later one (the same on each path).
+    /// `takeTurn` always queues the roll and changes only `buffCount`, which the script does
+    /// not read (it picks GAIN_ONE_STRENGTH's buff): the default `script_after`.
+    const MOVE_DIST_AUDITED: bool = true;
+
     /// `usePreBattleAction()` (:79-95): the music and the ambiance are audio and display;
     /// `ApplyPowerAction(this, this, new InvinciblePower(this, n), n)` with n = 300, 200 from A19,
     /// then `ApplyPowerAction(this, this, new BeatOfDeathPower(this, b), b)` with b = 1, 2 from

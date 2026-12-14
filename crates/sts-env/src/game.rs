@@ -331,7 +331,8 @@ pub trait EnvGame: Send + Sized + 'static {
     /// `sts.auto_claim_potions` a potion reward a free slot can hold; a closed chest is opened, a
     /// non-boss one only without Cursed Key; under `sts.match_game_auto` Match and Keep's pick, the
     /// lowest face-down position; under `sts.secret_portal_decline` the Secret Portal's leave
-    /// button), before the single-legal test;
+    /// button; under `sts.force_runic_dome`, in an episode it selects, a boss chest's Runic
+    /// Dome), before the single-legal test;
     /// the env counts it in `events.auto_steps` like any auto-step. It must be legal. `None` where
     /// no convention applies (every decision of a game without them).
     fn forced_action(&mut self) -> Option<Action> {

@@ -15,7 +15,8 @@ import javassist.CtMethod;
  * compile there; and PortalGatePatch's editor against the game jar: getShrine's read of playtime
  * (the Secret Portal gate) is routed through PortalGatePatch.gate, exactly one edit; and SoulsReport's three
  * reflected fields exist in the game jar with their types; and version 20's shared classes' (selfsts.canon.Dumpable,
- * Extras) reflected fields and the effect classes Dumpable names ({@link #canon}). Usage: java
+ * Extras) reflected fields and the effect classes Dumpable names ({@link #canon}); and version 24's RewardCancelPatch
+ * against ChoiceScreenUtils ({@link #rewardCancel}). Usage: java
  * AnchorCheck GAME_JAR PATCH_CLASSES COMMUNICATION_MOD_JAR. Exit 1 on any failure.
  */
 public class AnchorCheck {
@@ -110,7 +111,52 @@ public class AnchorCheck {
     }
     System.out.println("deck panel: " + (intents ? "AbstractMonster's four intent-drawing methods and intentAngle found" : "FAILED"));
     boolean canon = canon(pool, a[0]);
-    System.exit(ok && portal && souls && intents && canon ? 0 : 1);
+    boolean cancel = rewardCancel(pool);
+    System.exit(ok && portal && souls && intents && canon && cancel ? 0 : 1);
+  }
+
+  /**
+   * Version 24's RewardCancelPatch: each of its three prefixes' {@code @SpirePatch} resolves as ModTheSpire resolves it
+   * (the class by name, the method, {@code paramtypez = {}}: the overload without parameters) to a public static method
+   * of this CommunicationMod.jar with the descriptor the prefix's {@code SpireReturn} answers for, and the prefix's
+   * call compiles there (javassist, inserted before the method as the patcher does). The patched methods are the same in
+   * CommunicationMod 1.2.1 as released and in a build of its later source.
+   */
+  static boolean rewardCancel(ClassPool pool) {
+    String[][] want = {
+      {"selfsts.bridge.RewardCancelPatch$Available", "isCancelButtonAvailable", "()Z",
+        "return ((Boolean) r.get()).booleanValue();"},
+      {"selfsts.bridge.RewardCancelPatch$Text", "getCancelButtonText", "()Ljava/lang/String;", "return (String) r.get();"},
+      {"selfsts.bridge.RewardCancelPatch$Press", "pressCancelButton", "()V", "return;"}};
+    boolean ok = true;
+    for (String[] w : want) {
+      try {
+        Class<?> patch = Class.forName(w[0]);
+        com.evacipated.cardcrawl.modthespire.lib.SpirePatch sp =
+            patch.getAnnotation(com.evacipated.cardcrawl.modthespire.lib.SpirePatch.class);
+        if (sp == null || !sp.cls().equals("communicationmod.ChoiceScreenUtils") || !sp.method().equals(w[1])
+            || sp.paramtypez().length != 0) {
+          ok = false;
+          System.out.println("reward cancel: " + w[0] + "'s @SpirePatch is not ChoiceScreenUtils." + w[1] + " without parameters");
+          continue;
+        }
+        CtMethod m = pool.get(sp.cls()).getDeclaredMethod(sp.method(), new CtClass[0]);
+        int mod = m.getModifiers();
+        if (!javassist.Modifier.isPublic(mod) || !javassist.Modifier.isStatic(mod) || !m.getSignature().equals(w[2])) {
+          ok = false;
+          System.out.println("reward cancel: ChoiceScreenUtils." + w[1] + " is " + javassist.Modifier.toString(mod) + " "
+              + m.getSignature() + ", expected public static " + w[2]);
+          continue;
+        }
+        m.insertBefore("{ com.evacipated.cardcrawl.modthespire.lib.SpireReturn r = " + w[0].replace('$', '.')
+            + ".Prefix(); if (r.isPresent()) { " + w[3] + " } }");
+      } catch (Exception e) {
+        ok = false;
+        System.out.println("reward cancel: " + w[0] + ": " + e);
+      }
+    }
+    System.out.println("reward cancel: " + (ok ? "ChoiceScreenUtils' three cancel methods found and patched" : "FAILED"));
+    return ok;
   }
 
   /**

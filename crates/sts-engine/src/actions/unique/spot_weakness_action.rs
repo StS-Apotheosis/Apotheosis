@@ -61,6 +61,15 @@ impl ActionClass for SpotWeaknessAction {
     /// (`getIntentBaseDmg() >= 0`, J:monsters/AbstractMonster.java:1335-1337), whatever its
     /// state now.
     fn update(&mut self, g: &mut Game) {
+        // Not Java (`crate::world`): the intent read below, when a world may have sampled it.
+        // Its result is on the screen either way (the Strength, or the thought bubble), so
+        // under Runic Dome the player learns whether the move has a damage number
+        // (`crate::move_dist::learned`).
+        if let Some(m) = self.target_monster {
+            crate::world::mark_move_read(g, m);
+            let attacks = g.mons.get(m).intent_base_dmg >= 0;
+            crate::move_dist::learned(g, m, attacks, |mv| mv.base_damage >= 0);
+        }
         if let Some(m) = self.target_monster
             && g.mons.get(m).intent_base_dmg >= 0
         {

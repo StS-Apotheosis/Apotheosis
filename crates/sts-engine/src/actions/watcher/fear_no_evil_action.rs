@@ -60,6 +60,26 @@ impl ActionClass for FearNoEvilAction {
     /// Calm (at the top) when the monster's intent is one of the four attacks, whatever its
     /// state now; then the hit at the top, so the hit resolves first.
     fn update(&mut self, g: &mut Game) {
+        // Not Java (`crate::world`): the intent read below, when a world may have sampled it.
+        // Its result shows as the stance, unless the player stands in Calm already (the change
+        // to the same stance does nothing): there, under Runic Dome, the player learns whether
+        // the intent is an attack (`crate::move_dist::learned`).
+        if let Some(m) = self.m.and_then(|m| m.monster()) {
+            crate::world::mark_move_read(g, m);
+            if g.player.stance.id() != StanceId::Calm {
+                let attack = |i: Intent| {
+                    matches!(
+                        i,
+                        Intent::Attack
+                            | Intent::AttackBuff
+                            | Intent::AttackDebuff
+                            | Intent::AttackDefend
+                    )
+                };
+                let attacks = attack(g.mons.get(m).intent);
+                crate::move_dist::learned(g, m, attacks, |mv| attack(mv.intent));
+            }
+        }
         if let Some(m) = self.m {
             let intent = g
                 .mons

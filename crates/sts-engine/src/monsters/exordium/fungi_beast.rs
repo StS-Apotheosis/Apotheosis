@@ -83,6 +83,11 @@ impl MonsterClass for FungiBeast {
         "ge60_grow",
     ];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a
+    /// move (no inner draw; `lastMove`/`lastTwoMoves`); `takeTurn` changes no field and always
+    /// queues the roll: the default `script_after`. Spore Cloud acts on death and sets no move.
+    const MOVE_DIST_AUDITED: bool = true;
+
     /// `usePreBattleAction()` (:66-69): `ApplyPowerAction(this, this, new SporeCloudPower(this,
     /// 2))`, the three-argument form (stack amount = the power's amount).
     fn use_pre_battle_action(g: &mut Game, m: MonRef) {

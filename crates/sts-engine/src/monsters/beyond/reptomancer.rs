@@ -120,7 +120,24 @@ fn can_spawn(g: &Game, me: MonRef) -> bool {
         .iter()
         .filter(|m| m.r != me && !m.c.is_dying)
         .count();
-    alive <= 3
+    // Not Java: `+ hint`, what a hypothetical turn changes of that count before its roll
+    // (`crate::move_dist`, [`Reptomancer::script_after`]; 0 in every real call).
+    alive as i32 + crate::move_dist::hint(g) <= 3
+}
+
+/// Not Java (`crate::move_dist`): whether `d` is a Snake Dagger that dies before the
+/// Reptomancer at list position `at` takes its coming turn: listed before it (the monsters take
+/// their turns in list order, each one's actions run out before the next's `takeTurn`) and
+/// holding EXPLODE, whose `LoseHPAction` kills it. A dagger's move is no secret, under Runic
+/// Dome either: its script is fixed (WOUND, then EXPLODE).
+fn explodes_before(g: &Game, d: MonRef, at: usize) -> bool {
+    let mo = g.mons.get(d);
+    mo.id == snake_dagger::ID
+        && !mo.c.is_dying
+        && mo
+            .move_
+            .is_some_and(|mv| mv.next_move == snake_dagger::EXPLODE)
+        && g.mons.position(d).is_some_and(|i| i < at)
 }
 
 /// `setMove(1, ATTACK_DEBUFF, damage.get(0).base, 2, true)`.
@@ -171,6 +188,45 @@ impl MonsterClass for Reptomancer {
         "ge66_big_bite",
         "ge66_reroll_after_bite",
     ];
+
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a
+    /// move; it rerolls (the helpers) and reads `firstMove` (cleared by the first roll),
+    /// `lastMove`/`lastTwoMoves` and `canSpawn()`: the other listed monsters not dying (a dying
+    /// dagger is out of the count at once, and its slot is free at once: `isDying` both times).
+    /// `takeTurn` changes no field the script reads and always queues the roll, but that count
+    /// moves before the roll: [`Reptomancer::script_after`].
+    const MOVE_DIST_AUDITED: bool = true;
+
+    /// Not Java (`crate::move_dist`): what the coming turn changes of `canSpawn()`'s count
+    /// before its `RollMoveAction`, through the probe's hint. A dagger listed before the
+    /// Reptomancer that holds EXPLODE is dead by then ([`explodes_before`]); SPAWN_DAGGER's
+    /// `SpawnMonsterAction`s (:137-144) have listed its new daggers, `daggersPerSpawn` of them
+    /// or as many as there are free slots (empty, a dead dagger's, or one of those exploding
+    /// daggers'). A dagger listed after the Reptomancer explodes after the roll. Every move is
+    /// followed by the roll.
+    fn script_after(g: &mut Game, m: MonRef, a: &crate::monsters::EnemyMoveInfo) {
+        let at = g.mons.position(m).unwrap_or(0);
+        let exploding = g.mons.list[..at]
+            .iter()
+            .filter(|d| explodes_before(g, d.r, at))
+            .count();
+        let mut spawned = 0;
+        if a.next_move == SPAWN_DAGGER {
+            let f = Self::f(g, m);
+            let free = f
+                .daggers
+                .iter()
+                .filter(|s| {
+                    s.is_none_or(|d| {
+                        g.mons.get(d).is_dead_or_escaped() || explodes_before(g, d, at)
+                    })
+                })
+                .count();
+            spawned = free.min(f.daggers_per_spawn.max(0) as usize);
+        }
+        crate::move_dist::set_hint(g, spawned as i32 - exploding as i32);
+        crate::move_dist::then_roll(g, m);
+    }
 
     /// `usePreBattleAction()` (:84-98): over the group's list (an enhanced-for whose body only
     /// queues and writes the slots), `ApplyPowerAction(m, m, new MinionPower(this))` for every

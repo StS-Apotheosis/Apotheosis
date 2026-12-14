@@ -171,6 +171,30 @@ impl MonsterClass for AwakenedOne {
         "form2_ge50_sludge_after_tackles",
     ];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` draws nothing and reads
+    /// `form1`, `firstTurn` and `lastMove`/`lastTwoMoves`; form 1's first roll clears
+    /// `firstTurn`. `takeTurn` always queues the roll, and its DARK_ECHO clears `firstTurn`:
+    /// [`AwakenedOne::script_after`]. The one trigger is public: the hit that ends form 1
+    /// (`damage`) sets REBIRTH with its intent at once and again by a `SetMoveAction` (two
+    /// history entries; DARK_ECHO follows without a history read, and form 2's `lastTwoMoves`
+    /// never match REBIRTH), with `form1` cleared and `firstTurn` set there. **The half-dead
+    /// Awakened One is live for the distributions** (the game still draws its intent): REBIRTH,
+    /// then the roll's DARK_ECHO, then form 2's script. Brought to 0 HP in its own turn
+    /// (thorns), it rolls DARK_ECHO behind its attack and is set back to REBIRTH by the queued
+    /// `SetMoveAction`: a roll and a trigger, in the game's order. The final death sets REBIRTH
+    /// once more, on a dying monster (no move to know).
+    const MOVE_DIST_AUDITED: bool = true;
+
+    /// Not Java (`crate::move_dist`): DARK_ECHO clears `firstTurn` (:173); every move is
+    /// followed by the roll (after REBIRTH: DARK_ECHO, `form1` and `firstTurn` as `damage` left
+    /// them; the roll does not read `halfDead`).
+    fn script_after(g: &mut Game, m: MonRef, a: &crate::monsters::EnemyMoveInfo) {
+        if a.next_move == DARK_ECHO {
+            Self::f_mut(g, m).first_turn = false;
+        }
+        crate::move_dist::then_roll(g, m);
+    }
+
     /// `usePreBattleAction()` (:126-145): the music and ambiance are display; the room cannot be
     /// lost; `ApplyPowerAction(this, this, new RegenerateMonsterPower(this, 15))` and
     /// `CuriosityPower(this, 2)` from A19 (10 and 1 below; the three-argument form: stack

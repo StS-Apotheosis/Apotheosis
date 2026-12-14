@@ -108,6 +108,12 @@ impl MonsterClass for SphericGuardian {
         "slam",
     ];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a
+    /// move and never reads its roll: a fixed sequence over `firstMove`, `secondMove` (both
+    /// written only there) and `lastMove`, so every belief is certain. `takeTurn` changes no
+    /// field it reads and always queues the roll: the default `script_after`.
+    const MOVE_DIST_AUDITED: bool = true;
+
     /// `usePreBattleAction()` (:73-77): Barricade (the three-argument form: stack amount = the
     /// power's -1), Artifact 3 (stack amount 3), then 40 Block, each at the bottom.
     fn use_pre_battle_action(g: &mut Game, m: MonRef) {

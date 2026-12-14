@@ -334,13 +334,17 @@ MIN_BATCH = 16  # dynamic shapes specialise sizes 0 and 1
 # trainer's per-type token means (quota about ORB's mean over the largest other type's mean-to-quota ratio, rounded up);
 # revisit only if the stream sits above about 6.4. It sizes the graphed passes' buffers only (a row is never truncated;
 # padding enters no sum), so no checkpoint holds it and no output depends on it.
-QUOTA = {"MONSTER": 2, "CARD": 16, "POWER": 4, "RELIC": 8, "POTION": 4, "ORB": 6, "OPTION": 4, "MAPNODE": 8, "ACTION": 12}
+# INTENT's 8 (draft 17: a type an open INTENT gate alone makes) is a first guess, four a monster at MONSTER's quota of 2
+# (a monster shows one NOW row and its script's NEXT outcomes, at most `spec_data.INTENT_CAP` of each; 3.7 a combat row
+# on the tests' random play): re-measure on the trainer's per-type token means once networks train with the gate open.
+QUOTA = {"MONSTER": 2, "INTENT": 8, "CARD": 16, "POWER": 4, "RELIC": 8, "POTION": 4, "ORB": 6, "OPTION": 4, "MAPNODE": 8, "ACTION": 12}
 QUOTA_TOTAL = 40
 # The token types of which a batch with none gets no slot, under every rule (`_cap`, `coarse_caps`, `tight_caps`), as the
 # deck evaluator's units (`gauntlet.aux_cap`): the orb slots (draft 16), which only a Defect's rows have (three at a fight's
 # start). So a batch without one keeps the shapes of before the type: its widths, its sequence, and in its key
-# one more entry, always 0. A type not named here has its quota's slots whatever it holds.
-NONE_STAYS_NONE = frozenset({"ORB"})
+# one more entry, always 0. A type not named here has its quota's slots whatever it holds. The INTENT tokens (draft 17,
+# an open gate's) likewise: a batch of decisions out of combat holds none.
+NONE_STAYS_NONE = frozenset({"ORB", "INTENT"})
 
 
 def _cap(name: str, n: int, rows: int, obs, slots: int) -> int:
@@ -800,7 +804,10 @@ class StaticRunner:
         """Whether `from_host` reads a batch's sizes and groups from the env's derived tables when the batch carries
         them (``sizes="env"``; not with the deck evaluator, whose unit counts have no env column): the search then
         hands the leaf passes `aux_names` beside the agent's tables."""
-        return self.sizes_mode == "env" and not self.agent.featurizer.gauntlet_slots
+        # (nor with the INTENT gate open, encoding draft 17, on a schema whose `counts` has no column of the INTENT tokens:
+        # one of before 2.1's `counts.intent`)
+        feat = self.agent.featurizer
+        return self.sizes_mode == "env" and not feat.gauntlet_slots and not (feat.intents and "intent" not in feat.col.get("counts", {}))
 
     @staticmethod
     def has_aux(host) -> bool:

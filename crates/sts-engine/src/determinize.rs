@@ -5,7 +5,9 @@
 //!
 //! **What is hidden** (the design's §1): in combat the order of the draw pile's cards at
 //! positions the public tracker does not know ([`crate::know`]; under Frozen Eye the whole order
-//! is public and nothing is permuted); at every decision the state of every RNG stream and
+//! is public and nothing is permuted); under Runic Dome the current move of every monster whose
+//! move the player cannot tell ("Under Runic Dome" below); at every decision the state of every
+//! RNG stream and
 //! [`Game::seed`], the unconsumed tails of the encounter lists, the order of the act's
 //! `bossList` past its public bosses (A20 Act 3's second boss until its room), the relic pools'
 //! order and the keys `canSpawn` rejected unseen, a closed chest's pre-roll, a shop's stock
@@ -67,17 +69,119 @@
 //! not conditioned on what the player has seen since (later reward rarities, later potion
 //! drops, which the true values bias).
 //!
+//! **Under Runic Dome: the monsters' current moves** (stage 2 of the Runic Dome chapter,
+//! docs/research/2026-12-11-runic-dome-intent-tokens-handoff.md; notes/design.md "A world under
+//! Runic Dome"). The intents are not drawn there, so a monster's current move is hidden; what the
+//! player knows is the belief `P(now)` that [`crate::move_dist`] records at every set
+//! ([`crate::monsters::MonsterGroup::beliefs`]). For every monster whose belief has more than one
+//! outcome and whose move has not been executed ([`samples_move`]), a world holds one outcome
+//! drawn with its probability from a generator of this module's own (`MOVE_SALT`, the seed and
+//! the monster's spawn ordinal: never a game stream), and the monster is made that outcome:
+//! [`crate::move_dist::as_if`] writes `move_`, the history's last entry and the AI fields the
+//! script left, and `createIntent` (the engine's own) recomputes the intent's copies
+//! (`nextMove`, `intent`, `intentBaseDmg`, and for an attack `intentDmg` and the multi fields).
+//! For a move with no damage number `createIntent` leaves the three display fields stale
+//! (`intentDmg`, `intentMultiAmt`, `isMultiDmg`), and what is stale there can be a hidden
+//! move's: the true one a sample replaced, or one a trigger's certain set replaced (a slime's
+//! SPLIT over a move nobody saw). So every monster whose current move is public or sampled and
+//! has no damage number gets the constructor's values there. **The belief is kept**: it
+//! is public knowledge, the same in every world, and the game goes on recording from it (the
+//! turn's dispatcher makes the sampled move public when it executes; a reroll before the turn
+//! mixes over the belief, whatever move the world holds). A certain belief and a move on screen
+//! need nothing, and a game without Runic Dome holds no belief: one flag test.
+//!
+//! *The monsters draw independently.* At a roll each monster draws from `aiRng` on public inputs
+//! (its own AI fields and executed history, HP, the group's public state), so given the public
+//! history the hidden moves of two monsters are independent and the product of the beliefs is
+//! their joint distribution. It rests on no script reading another monster's hidden move: none
+//! does (`getMove` and the turns' own sets read their own monster and public facts of the
+//! group: who lives, for Gremlin Leader's gremlins, Reptomancer's daggers and the Centurion's
+//! ally, and the allies' missing HP for the Healer).
+//! The one cross read in the game is `GainBlockRandomMonsterAction` (the Shield Gremlin's turn
+//! reads whether each other gremlin's intent is ESCAPE): a turn's action, not a script, on moves
+//! that are certain in every belief (a gremlin's ESCAPE is set by a trigger the player sees),
+//! and marked as a read all the same (`crate::world`). A class whose script did read another's
+//! hidden move would need the joint distribution recorded: [`dome_refusal`] is where it would
+//! be refused until then.
+//!
+//! *What is refused* ([`dome_refusal`]; the env's `determinize` asks it, this module's
+//! [`determinize`] samples what it can and leaves the rest as rolled): in a fight under Runic
+//! Dome, a live monster with a move and no recorded belief ([`crate::move_dist::NowSource::
+//! Unrecorded`]: a state loaded in the middle of a fight records from its next set on, as does a
+//! Dome handed over mid-fight), a live monster of a class not yet audited
+//! ([`crate::monsters::move_dist_audited`]: its belief is the defaults', right or not), a belief
+//! that is not exact (the probe hit a bound; two paths to one move left different AI fields),
+//! and a monster whose intent's copies are no outcome's (a set with no `createIntent` since:
+//! what the copies hold is then an older intent, which the belief does not describe; no state
+//! at a decision has it today, [`intent_is_an_outcomes`]).
+//!
+//! **A base damage rolled at construction that the player has not seen** (with or without
+//! Runic Dome; docs/research/2026-12-11-runic-dome/hidden-information.md, H3 x C5). A Louse
+//! rolls its bite and a Darkling its Nip in the constructor, `monsterHpRng.random(lo, hi)`
+//! ([`crate::monsters::MonsterClass::rolled_damage`]; uniform on the range, and nothing the
+//! player sees before the attack's number depends on it), and the amount shows only through
+//! that attack's intent or hit ([`crate::monsters::MonsterKnow::rolled_seen`]): a Louse that
+//! opens with another move, and under Runic Dome every Louse until it bites, holds an amount
+//! the player cannot tell. For every such monster ([`unseen_roll`]: the dead ones too) a world
+//! holds a value drawn uniformly from the values the public state leaves possible, by a
+//! generator of this module's own (`ROLL_SALT`, the seed and the monster's spawn ordinal:
+//! never a game stream, and never a function of the true amount). The possible values are the
+//! whole range, except while the attack's intent is on screen with a number that does not
+//! tell the base (the player's Intangible; a rounding that merges two bases): then they are
+//! the values that display that number, so the screen stays as it is. "On screen" is what the
+//! observation asks before it shows an intent ([`abstract_monster::intent_drawn`]: the monster
+//! neither dying, dead nor escaping, the room in combat, the player alive, no Runic Dome: a
+//! Louse that died holding a bite shows nothing, so its amount is drawn from the whole
+//! range), and the number is read from the screen's own field (`intentDmg`), never computed
+//! from the amount: the candidates are a function of what is on screen. The amount is written
+//! everywhere the game holds it ([`set_rolled`]): the class's field, the entry of the
+//! monster's `damage` list (its base, and its `output` as `applyPowers` computes it), the
+//! held move when it is that attack, every outcome of a belief about the monster (the move's
+//! base damage and the outcome's fields), and the intent's copies (their base; the number by
+//! `createIntent`). It is drawn before the hidden moves, so a move sampled from the belief
+//! carries the world's amount.
+//!
 //! **Determinization is a function of the seed and the public history alone.** The unknown
 //! draw cards are first put in a canonical order (by handle, which creation order makes public),
-//! then permuted uniformly by a generator seeded from the seed; the run state is rebuilt from
+//! then permuted uniformly by a generator seeded from the seed; a hidden move is drawn from its
+//! belief by the seed and the monster's ordinal, an unseen rolled amount from its possible
+//! values likewise; the run state is rebuilt from
 //! the records and `S_D`. So two games that differ only in hidden state determinize to the same
 //! game, which is what lets a test permute the hidden state and require the same search output.
 //! Allocation-free in steady state: the lists and pools are regenerated in place, the chest,
 //! shop and event re-rolls reuse their objects, and the scratch buffers hold the temporaries.
 //!
-//! **Known gaps** (notes/design.md "Learning approach"): the fields a monster rolls at
-//! construction and shows only when it uses them (a Louse's bite damage before its first bite)
-//! stay as rolled, and so do the monsters an event builds in its constructor before their fight
+//! **Two exceptions under Runic Dome**, where a world keeps a trace of a hidden roll that no
+//! play reads:
+//! - *`aiRng`'s counter.* A roll's inner draws are hidden with its move (Jaw Worm's coin after a
+//!   roll of 25-54), and the world's `aiRng` is `new Random(S_D + floor)` at the true counter,
+//!   so two games whose hidden rolls took paths of other lengths hold worlds whose later rolls
+//!   are drawn one position apart: every position is a fresh uniform draw, so no world shows a
+//!   move more often for it, but the two worlds are not the same bytes.
+//! - *The history's superseded entries.* A move that was set and replaced before its turn (a
+//!   roll that Reactive rolled again; a move a trigger's set replaced) was never executed and
+//!   never shown, and its byte stays in `moveHistory` below the last entry, as rolled. The
+//!   entry right below the current move is one a script can read (`lastMoveBefore`,
+//!   `lastTwoMoves`), so no constant put there is sound for every script, and a sample needs
+//!   the joint distribution of the replaced move and the current one, which the belief (the
+//!   mixture's marginal, `crate::move_dist`'s limit (a)) does not hold; entries deeper than
+//!   that no script reads again, but which of them were never executed is not recorded. **No
+//!   script of the game reads such an entry today:** `lastMoveBefore`'s users (Snake Plant,
+//!   Champ, Gremlin Nob) have no set before their turn; `lastTwoMoves(x)` is false unless the
+//!   last entry is `x`, the last entry over a replaced move is a reroll's or a trigger's, the
+//!   one class that rolls again before its turn (Writhing Mass, Reactive) reads `lastMove`
+//!   alone, and a trigger's move (SPLIT, STUNNED, COUNT, OPEN, REBIRTH, CLOSE_UP) is none a
+//!   script tests with `lastTwoMoves`. A class that did read one would roll its next move in a
+//!   world from the true replaced move, and the real game's own belief would be conditioned on
+//!   it (`crate::move_dist`'s limit (a): the same case). `tests/it/dome_worlds.rs` compares the
+//!   worlds of twins with these entries blanked.
+//!
+//! **Known gaps** (notes/design.md "Learning approach"): an unseen rolled amount is drawn from
+//! its whole range even where an earlier number narrowed it without telling it (a Darkling's
+//! Nip shown as 6 under Weak is 8 or 9: once that intent is gone a world may hold any value of
+//! the range; knowledge lost, nothing hidden shown), and it stays as rolled in a group kept
+//! past its room's powers ([`unseen_roll`]); the monsters an event builds in its constructor
+//! before their fight stay as rolled
 //! (their HP on `monsterHpRng`: Masked Bandits' bandits, J:events/city/MaskedBandits.java:33,
 //! Mysterious Sphere's Orb Walkers, J:events/beyond/MysteriousSphere.java:29, as Dead
 //! Adventurer's elite) until the event's own `determinize` rebuilds them, and the rewards a
@@ -87,9 +191,8 @@
 //! and uncommon, Mind Bloom's rare, Mysterious Sphere's screenless rare; J:events/exordium/
 //! DeadAdventurer.java:134-136, city/Colosseum.java:60-62, beyond/MindBloom.java:70,
 //! beyond/MysteriousSphere.java:64-69): a root inside such a fight keeps the true amounts and
-//! relics (a line that wins it sees them); under Runic Dome the monsters'
-//! already rolled moves are hidden (the observation shows no intent) and stay as rolled too, so
-//! the search pool refuses Runic Dome roots in combat until the moves are re-rolled. Act 1's
+//! relics (a line that wins it sees them); under Runic Dome a monster's move that
+//! [`dome_refusal`] names stays as rolled (the env refuses such a root). Act 1's
 //! `bossList` past the public boss is rebuilt without its record (dead state there; a boss
 //! start's inserted head is not put back). A boss chest's three relics are left (public once its
 //! screen opened; the env opens it before any decision).
@@ -100,11 +203,13 @@ use crate::content::{self, ActMonsterLists};
 use crate::dungeons::{abstract_dungeon, the_ending};
 use crate::events;
 use crate::game::{ListRecord, Stop};
-use crate::generated::enums::RelicTier;
-use crate::generated::ids::{EncounterId, RelicId};
+use crate::generated::enums::{RelicTier, RoomPhase};
+use crate::generated::ids::{EncounterId, MonsterId, RelicId};
 use crate::generated::lists::Weighted;
 use crate::generated::relics::RelicLibrary;
 use crate::helpers::seed_helper;
+use crate::monsters::{self, MonRef, Monster, abstract_monster};
+use crate::move_dist::{self, MoveDist, NowSource};
 use crate::rewards::chests::{self, ChestKind, RelicReward};
 use crate::rewards::reward_item::{HiddenDraw, RelicDraw};
 use crate::rng::{JavaUtilRandom, Stream, StsRandom, java_shuffle};
@@ -135,6 +240,8 @@ impl Gen {
 
 const PERMUTATION_SALT: u64 = 0x6465_7465_726d_5f70; // "determ_p"
 const RUN_SALT: u64 = 0x6465_7465_726d_5f73; // "determ_s"
+const MOVE_SALT: u64 = 0x6465_7465_726d_5f6d; // "determ_m"
+const ROLL_SALT: u64 = 0x6465_7465_726d_5f72; // "determ_r"
 
 /// The run seed `S_D` of determinization seed `seed` (module docs): never shown or exported
 /// (a pool slot writes no export line). Not a trial-name seed (`helpers::seed_helper`, which
@@ -170,9 +277,12 @@ pub fn supports(g: &Game) -> bool {
 
 /// Resamples the hidden state of `g` from `seed` (module docs): in combat the draw pile's cards
 /// at the positions `g.know.draw` does not know get a uniformly random order over those
-/// positions (none under Frozen Eye, which shows the whole pile); then [`determinize_run`].
-/// Nothing public moves: the known draw positions keep their cards, and every other pile, the
-/// player, the monsters, the queues, the screens and the tracker are untouched.
+/// positions (none under Frozen Eye, which shows the whole pile); a base damage a monster rolled
+/// at construction and the player has not seen is drawn again ([`unseen_roll`]); under Runic
+/// Dome each monster's current move that the player's belief leaves open is drawn from that
+/// belief ([`samples_move`]); then [`determinize_run`]. Nothing public moves: the known draw
+/// positions keep their cards, and every other pile, the player, the queues, the screens, the
+/// tracker and everything of the monsters but a hidden move and an unseen amount are untouched.
 pub fn determinize(g: &mut Game, seed: u64) {
     debug_assert!(
         g.know.draw.check(&g.player.draw).is_ok(),
@@ -182,7 +292,375 @@ pub fn determinize(g: &mut Game, seed: u64) {
     if !has_relic(g, RelicId::FrozenEye) {
         permute_unknown(g, seed);
     }
+    redraw_unseen_rolls(g, seed);
+    if g.mons.hidden {
+        sample_hidden_moves(g, seed);
+    }
     determinize_run(g, seed);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The base damages rolled at construction (module docs).
+
+/// The base damage monster `mo` rolled at construction and the player has not seen, as a world
+/// draws it again (module docs): the class's roll, and the values of its range that the public
+/// state leaves possible (bit `i` is the value `lo + i`; the true one is always among them).
+/// `None` for a class that rolls none, for an amount the player has seen
+/// ([`crate::monsters::MonsterKnow::rolled_seen`]), and in a group kept past its room's powers
+/// (the monsters of a fight the player fled, once the next room cleared the powers: nothing
+/// reads them again, and `applyPowers` could not). **A function of the public state alone**,
+/// the same in every world: the candidates of an attack whose intent is on screen
+/// ([`abstract_monster::rolled_on_screen`]: drawn, so never a dead monster's) are read from the
+/// screen's own number (`intentDmg`), never computed from the amount. [`crate::world`] digests
+/// such an amount, and the determinizer, the tests' twins and the validator all ask this.
+pub fn unseen_roll(g: &Game, mo: &Monster) -> Option<(monsters::RolledDamage, u8)> {
+    if mo.know.rolled_seen {
+        return None;
+    }
+    let r = monsters::rolled_damage(g, mo.id)?;
+    if !mo
+        .c
+        .powers
+        .iter()
+        .chain(&g.player.c.powers)
+        .all(|&p| g.powers.holds(p))
+    {
+        return None;
+    }
+    let all = ((1u32 << r.values()) - 1) as u8;
+    // The attack's intent on screen: its number is public, and it stays.
+    if !abstract_monster::rolled_on_screen(g, mo, r) {
+        return Some((r, all));
+    }
+    let shown = mo.intent_dmg;
+    let mut c = 0u8;
+    for i in 0..r.values() {
+        if abstract_monster::displayed_damage(g, mo.r, r.lo + i as i32) == shown {
+            c |= 1 << i;
+        }
+    }
+    // (The screen is fresh at a decision: every change of a power or a stance runs
+    // `applyPowers`, so the number is the one the amount displays now and the amount is a
+    // candidate. A number no value displays would be a stale screen: nothing is known from it,
+    // and nothing narrows the range.)
+    debug_assert!(
+        c >> (mo.damage[r.slot].base - r.lo) & 1 != 0,
+        "{:?}: the number on screen ({shown}) is not the rolled attack's now",
+        mo.id
+    );
+    Some((r, if c == 0 { all } else { c }))
+}
+
+/// Makes `v` the base damage monster `m` rolled at construction (`r`, its class's roll)
+/// everywhere the game holds it (module docs): the class's field, the `damage` entry (the
+/// base, and the `output` `applyPowers` computes for it now), the held move when it is that
+/// attack, every outcome of a belief about the monster, and, when the intent's copies are that
+/// attack's, the copies by `createIntent`. Not a read of a line: the marks stay as they were.
+/// The game as it would stand had the constructor rolled `v`, but for an `output` that
+/// `applyPowers` has not refreshed since the powers last changed (it is refreshed here; no
+/// state the tests meet holds one).
+pub fn set_rolled(g: &mut Game, m: MonRef, r: monsters::RolledDamage, v: i32) {
+    debug_assert!((r.lo..=r.hi).contains(&v), "{v} outside {r:?}");
+    let info = abstract_monster::output_of(g, m, r.slot, v);
+    let mo = g.mons.get_mut(m);
+    *monsters::rolled_field(&mut mo.ai).expect("a class that rolls a base damage") = v;
+    mo.damage[r.slot] = info;
+    let mut held = false;
+    if let Some(mv) = &mut mo.move_
+        && mv.next_move == r.mv
+    {
+        mv.base_damage = v;
+        held = mo.next_move == r.mv;
+    }
+    // The intent's copies of that attack (`createIntent` below writes them again when the held
+    // move is the attack; copies of an older intent of it, under a move set since with no
+    // `createIntent`, keep their number: no state at a decision holds such copies).
+    if mo.next_move == r.mv {
+        mo.intent_base_dmg = v;
+    }
+    for b in g.mons.beliefs.iter_mut().filter(|b| b.m == m) {
+        for o in b.dist.iter_mut() {
+            if let Some(f) = monsters::rolled_field(&mut o.ai) {
+                *f = v;
+            }
+            if o.mv.next_move == r.mv {
+                o.mv.base_damage = v;
+            }
+        }
+    }
+    if held {
+        let marks = g.world;
+        abstract_monster::create_intent(g, m);
+        g.world = marks;
+    }
+}
+
+/// The unseen rolled amounts drawn (module docs): every monster of [`unseen_roll`], the group's
+/// list and the monsters a queued spawn holds, the dead ones too (an amount a monster died
+/// without showing, left as rolled, would tell two games of one public history apart). Each
+/// draws from its own generator, so a monster's draw does not depend on which others are
+/// there, and uniformly over its candidates.
+fn redraw_unseen_rolls(g: &mut Game, seed: u64) {
+    let n = g.mons.list.len();
+    for i in 0..n + g.mons.pending.len() {
+        let mo = if i < n {
+            &g.mons.list[i]
+        } else {
+            &g.mons.pending[i - n]
+        };
+        let Some((r, cands)) = unseen_roll(g, mo) else {
+            continue;
+        };
+        let m = mo.r;
+        let mut draw = Gen(seed ^ ROLL_SALT);
+        draw.0 = draw
+            .next()
+            .wrapping_add((m.0 as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let k = draw.below(cands.count_ones() as u64) as usize;
+        let bit = (0..r.values())
+            .filter(|i| cands >> i & 1 != 0)
+            .nth(k)
+            .expect("a candidate: the true amount is one");
+        set_rolled(g, m, r, r.lo + bit as i32);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Under Runic Dome: the monsters' current moves (module docs).
+
+/// Whether the current move of monster `m` is one a world samples (module docs): the group
+/// records beliefs, the player holds Runic Dome, and the belief about `m`'s move has more than
+/// one outcome for a move not yet executed. A function of public knowledge alone (the belief
+/// and the relics), so it answers the same in every world; `crate::world` marks a read of such
+/// a move and digests it. (Of these [`determinize`] leaves as rolled the ones [`dome_refusal`]
+/// names.)
+pub fn samples_move(g: &Game, m: MonRef) -> bool {
+    g.mons.hidden
+        && g.mons
+            .beliefs
+            .iter()
+            .any(|b| b.m == m && !b.executed && b.dist.len() > 1)
+        && move_dist::hides_intents(g)
+}
+
+/// Whether a world can hold another outcome of the open belief `d` about `mo`'s move (module
+/// docs, "What is refused", one monster's part): an exact belief of an audited class whose
+/// intent's copies are an outcome's.
+fn drawable(mo: &Monster, d: &MoveDist) -> bool {
+    !d.inexact
+        && !d.ai_conflict
+        && monsters::move_dist_audited(mo.id)
+        && intent_is_an_outcomes(mo, d)
+}
+
+/// Whether [`determinize`] draws monster `m`'s current move again: [`samples_move`], and the
+/// move is one it can draw soundly (else it is left as rolled, and [`dome_refusal`] names the
+/// monster while it faces the player). The tests' twins move exactly these.
+pub fn draws_move(g: &Game, m: MonRef) -> bool {
+    samples_move(g, m)
+        && monster(g, m).is_some_and(|mo| {
+            g.mons
+                .beliefs
+                .iter()
+                .any(|b| b.m == m && drawable(mo, &b.dist))
+        })
+}
+
+/// Why [`determinize`] cannot give a fight under Runic Dome a sound world (module docs, "What is
+/// refused"), naming the monster's class.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DomeRefusal {
+    /// A live monster holds a move this game did not see set under Runic Dome
+    /// ([`NowSource::Unrecorded`]): there is no belief to draw from.
+    Unrecorded(MonsterId),
+    /// A live monster of a class whose move distributions nobody has audited
+    /// ([`monsters::move_dist_audited`]).
+    Unaudited(MonsterId),
+    /// The belief about a live monster's move is not exact ([`MoveDist::inexact`]: the probe
+    /// hit a bound), or two paths to one of its moves left different AI fields
+    /// ([`MoveDist::ai_conflict`]).
+    Inexact(MonsterId),
+    /// A live monster's intent is no outcome's of the belief about its move (a set with no
+    /// `createIntent` since; [`intent_is_an_outcomes`]).
+    StaleIntent(MonsterId),
+}
+
+impl std::fmt::Display for DomeRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DomeRefusal::Unrecorded(id) => write!(
+                f,
+                "this game did not see {}'s move set under it (a state loaded mid-fight \
+                 records from the next set on): no belief to draw a move from",
+                id.java_id()
+            ),
+            DomeRefusal::Unaudited(id) => write!(
+                f,
+                "the move distributions of {} are not audited yet (crate::move_dist)",
+                id.java_id()
+            ),
+            DomeRefusal::Inexact(id) => {
+                write!(f, "the belief about {}'s move is not exact", id.java_id())
+            }
+            DomeRefusal::StaleIntent(id) => write!(
+                f,
+                "{}'s intent is no outcome's of the belief about its move (a set with no \
+                 createIntent since)",
+                id.java_id()
+            ),
+        }
+    }
+}
+
+/// The monster object `m` of the current group (listed or pending), if it is there.
+pub(crate) fn monster(g: &Game, m: MonRef) -> Option<&Monster> {
+    g.mons
+        .list
+        .iter()
+        .chain(&g.mons.pending)
+        .find(|mo| mo.r == m)
+}
+
+/// Whether a monster still faces the player with a move: in the fight, neither dying nor
+/// escaping ([`move_dist::now`]'s own test).
+fn faces_player(mo: &Monster) -> bool {
+    mo.move_.is_some() && !mo.c.is_dying && !mo.c.is_dead && !mo.c.is_escaping && !mo.escaped
+}
+
+/// Whether the intent's copies (`nextMove`, `intent`, `intentBaseDmg`) are those `createIntent`
+/// makes of some outcome of the belief `d` about the monster's move: the test that a sampled
+/// move's intent can be created in place of the one that is there.
+///
+/// **A test on public knowledge alone**, so that neither the refusal nor the draw depends on
+/// the hidden move. The copies are the hidden move's own when `createIntent` ran since its set
+/// (then they are an outcome's, whatever the move: the answer is yes), and otherwise an older
+/// intent's, of a move that was shown or executed. Comparing them with `move_` instead would
+/// answer by the hidden move in that second case. **That case is not reached at a decision
+/// today:** a roll's intent is created with it (a spawn's, Writhing Mass's) or by the
+/// `showIntent` of the next turn, which runs in the pass that ends the monsters' turn, before
+/// any start-of-turn action can open a decision (`vfx::player_turn_effect`, built by the turn's
+/// `DrawCardAction`); a set later in the player's turn is a trigger's, certain. If a decision
+/// ever falls between a hidden roll and its `showIntent`, an older intent that happens to be an
+/// outcome's passes this test, and the draw would then create the sampled move's intent early:
+/// the copies must then stay as they are and `move_` alone be sampled, which needs a record of
+/// whether the intent was created since the set.
+fn intent_is_an_outcomes(mo: &Monster, d: &MoveDist) -> bool {
+    d.iter().any(|o| {
+        o.mv.next_move == mo.next_move
+            && o.mv.intent == mo.intent
+            && o.mv.base_damage == mo.intent_base_dmg
+    })
+}
+
+/// Whether monster `m` holds a move this game has no belief about under Runic Dome (the mark
+/// of an unrecorded move, `crate::move_dist`: a state read in the middle of a fight, until the
+/// monster's turn): the player never saw it, and no world samples it.
+pub fn unseen_move(g: &Game, m: MonRef) -> bool {
+    g.mons.hidden
+        && g.mons
+            .beliefs
+            .iter()
+            .any(|b| b.m == m && b.dist.is_empty() && !b.executed)
+        && move_dist::hides_intents(g)
+}
+
+/// The first reason [`determinize`] cannot make a sound world of `g` under Runic Dome, if any
+/// (module docs, "What is refused"): asked in a fight (the room in COMBAT) while the player holds
+/// Runic Dome, over the monsters that face the player, the listed ones first. `None` without
+/// Runic Dome and out of combat: nothing of this module is refused there.
+pub fn dome_refusal(g: &Game) -> Option<DomeRefusal> {
+    if g.room.phase != RoomPhase::Combat || !move_dist::hides_intents(g) {
+        return None;
+    }
+    let mut d = MoveDist::new();
+    for mo in g.mons.list.iter().chain(&g.mons.pending) {
+        if !faces_player(mo) {
+            continue;
+        }
+        match move_dist::now(g, mo.r, &mut d) {
+            NowSource::Unrecorded => return Some(DomeRefusal::Unrecorded(mo.id)),
+            NowSource::Belief => {}
+            // (Not reached: a monster that faces the player under Runic Dome.)
+            NowSource::None | NowSource::Shown => continue,
+        }
+        if !monsters::move_dist_audited(mo.id) {
+            return Some(DomeRefusal::Unaudited(mo.id));
+        }
+        if d.inexact || d.ai_conflict {
+            return Some(DomeRefusal::Inexact(mo.id));
+        }
+        if samples_move(g, mo.r) && !intent_is_an_outcomes(mo, &d) {
+            return Some(DomeRefusal::StaleIntent(mo.id));
+        }
+    }
+    None
+}
+
+/// The hidden moves drawn (module docs): every monster of [`samples_move`], in the beliefs'
+/// order, the dead ones too (a move a monster died holding was never shown: left as rolled it
+/// would tell two games of one public history apart). Each draws from its own generator, so
+/// the monsters are independent and a monster's draw does not depend on which others are
+/// there. Where [`dome_refusal`] would refuse, the monster is left as rolled. Then the display
+/// fields of every move with no damage number that is public or was just drawn
+/// ([`clear_stale_display`]).
+fn sample_hidden_moves(g: &mut Game, seed: u64) {
+    if !move_dist::hides_intents(g) {
+        return;
+    }
+    for i in 0..g.mons.beliefs.len() {
+        let b = &g.mons.beliefs[i];
+        // (The mark of an unrecorded move: nothing is known, nothing is touched.)
+        if b.dist.is_empty() && !b.executed {
+            continue;
+        }
+        let m = b.m;
+        let Some(mo) = monster(g, m) else {
+            continue;
+        };
+        // An executed move and a certain one are public as they stand.
+        let public = b.executed || b.dist.len() == 1;
+        if !public {
+            if !drawable(mo, &b.dist) {
+                continue;
+            }
+            // (A copy on the stack: `as_if` writes the monster the belief sits beside.)
+            let dist = b.dist.clone();
+            let mut r = Gen(seed ^ MOVE_SALT);
+            r.0 = r
+                .next()
+                .wrapping_add((m.0 as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            // 53 uniform bits against the cumulative probabilities (their total is 1 for a
+            // roll; a distribution that lost mass is scaled).
+            let u = (r.next() >> 11) as f64 * (1.0 / (1u64 << 53) as f64) * dist.total();
+            let mut acc = 0.0;
+            let mut pick = None;
+            for o in dist.iter() {
+                pick = Some(o);
+                acc += o.p;
+                if u < acc {
+                    break;
+                }
+            }
+            let a = pick.expect("a belief of two or more outcomes");
+            move_dist::as_if(g, m, &dist, a);
+            abstract_monster::create_intent(g, m);
+        }
+        clear_stale_display(g.mons.get_mut(m));
+    }
+}
+
+/// `createIntent` writes `intentDmg`, `intentMultiAmt` and `isMultiDmg` for a move with a damage
+/// number alone, so under a move with none they hold whatever intent was created last: a
+/// hidden move's, where a sample or a trigger's certain set replaced one nobody saw. No game
+/// logic reads them under such a move (`takeTurn` reads the `damage` list), and the observation
+/// shows no intent under Runic Dome: they go back to `Monster::base`'s values, an intent that
+/// never showed a number.
+fn clear_stale_display(mo: &mut Monster) {
+    if mo.move_.is_some_and(|mv| mv.base_damage <= -1) {
+        mo.intent_dmg = -1;
+        mo.intent_multi_amt = 0;
+        mo.is_multi_dmg = false;
+    }
 }
 
 /// The run-level determinizer (module docs): `Game::seed` and every stream as `loadSeeds` with
@@ -819,7 +1297,9 @@ fn redraw_hidden_reward_gold(g: &mut Game) {
 /// (`ContentMask::pool_problems`); a closed chest's pre-roll inside its size's table; a combat
 /// event's pre-drawn reward relic out of every pool and allowed, its gold roll in range; every
 /// stream equal to `new Random(seed[+floor], counter)` (`loadSeeds`' reconstruction: the `?`
-/// roll's and the event pick's duplicates are exact).
+/// roll's and the event pick's duplicates are exact); under Runic Dome, every move of an audited
+/// class that is still to execute an outcome of the player's belief about it, the history's last
+/// entry that move's ([`validate_dome`]).
 pub fn validate(g: &Game) -> Vec<String> {
     let mut v = Vec::new();
     let act = dungeon_act(g);
@@ -833,7 +1313,113 @@ pub fn validate(g: &Game) -> Vec<String> {
         validate_rolled_lists(g, act, &mut v);
     }
     validate_run(g, &mut v);
+    validate_dome(g, &mut v);
+    validate_rolls(g, &mut v);
     v
+}
+
+/// A base damage rolled at construction ([`validate`]) is one amount of its range everywhere
+/// the game holds it ([`set_rolled`]'s list): the class's field, the `damage` entry's base, the
+/// held move of that attack, the intent's copies when they are that attack's (its base, for a
+/// monster neither dying nor dead; and for a held attack whose intent is on screen the number
+/// the amount displays), the outcomes of a belief about the monster.
+fn validate_rolls(g: &Game, v: &mut Vec<String>) {
+    for mo in g.mons.list.iter().chain(&g.mons.pending) {
+        let Some(r) = monsters::rolled_damage(g, mo.id) else {
+            continue;
+        };
+        let mut ai = mo.ai.clone();
+        let Some(&mut held) = monsters::rolled_field(&mut ai) else {
+            v.push(format!("{:?}: a roll and no field for it", mo.id));
+            continue;
+        };
+        let who = format!("{:?} (monster {})", mo.id, mo.r.0);
+        if !(r.lo..=r.hi).contains(&held) {
+            v.push(format!("{who}: rolled {held} outside {}..={}", r.lo, r.hi));
+        }
+        if mo.damage[r.slot].base != held {
+            v.push(format!(
+                "{who}: rolled {held}, damage[{}].base {}",
+                r.slot, mo.damage[r.slot].base
+            ));
+        }
+        if let Some(mv) = mo.move_
+            && mv.next_move == r.mv
+            && mv.base_damage != held
+        {
+            v.push(format!(
+                "{who}: rolled {held}, the held move {}",
+                mv.base_damage
+            ));
+        }
+        // (A dying or dead monster's intent fields are no state: the canonical dump masks
+        // them, and a game read from one holds the constructor's values there.)
+        if !mo.c.is_dying && !mo.c.is_dead && mo.next_move == r.mv && mo.intent_base_dmg != held {
+            v.push(format!(
+                "{who}: rolled {held}, the intent's base {}",
+                mo.intent_base_dmg
+            ));
+        }
+        if abstract_monster::rolled_on_screen(g, mo, r)
+            && mo.intent_dmg != abstract_monster::displayed_damage(g, mo.r, held)
+        {
+            v.push(format!(
+                "{who}: rolled {held}, which displays {}; the intent's number is {}",
+                abstract_monster::displayed_damage(g, mo.r, held),
+                mo.intent_dmg
+            ));
+        }
+        for b in g.mons.beliefs.iter().filter(|b| b.m == mo.r) {
+            for o in b.dist.iter() {
+                let mut ai = o.ai.clone();
+                let of = monsters::rolled_field(&mut ai).map(|f| *f);
+                if of != Some(held) || (o.mv.next_move == r.mv && o.mv.base_damage != held) {
+                    v.push(format!(
+                        "{who}: rolled {held}, an outcome of its belief {of:?} / {}",
+                        o.mv.base_damage
+                    ));
+                }
+            }
+        }
+    }
+}
+
+/// Under Runic Dome ([`validate`]): a move set and not yet executed, of a monster whose class is
+/// audited, is an outcome of the player's belief about it (a world's sampled move as much as a
+/// real game's rolled one), and the history's last entry is that move's byte (`setMove` pushes
+/// it; [`move_dist::as_if`] replaces it).
+fn validate_dome(g: &Game, v: &mut Vec<String>) {
+    if !g.mons.hidden || !move_dist::hides_intents(g) {
+        return;
+    }
+    for b in &g.mons.beliefs {
+        if b.executed || b.dist.is_empty() || b.dist.inexact {
+            continue;
+        }
+        let Some(mo) = monster(g, b.m) else {
+            continue;
+        };
+        let Some(mv) = mo.move_ else {
+            continue;
+        };
+        if !monsters::move_dist_audited(mo.id) {
+            continue;
+        }
+        if !b.dist.find(&mv).is_some_and(|o| o.p > 0.0) {
+            v.push(format!(
+                "{}'s move {mv:?} is outside the player's belief about it",
+                mo.id.java_id()
+            ));
+        }
+        if mv.next_move != -1 && mo.move_history.last() != Some(&mv.next_move) {
+            v.push(format!(
+                "{}'s history ends with {:?}, not its set move {}",
+                mo.id.java_id(),
+                mo.move_history.last(),
+                mv.next_move
+            ));
+        }
+    }
 }
 
 /// TheEnding's lists against their records (Act 4; [`regenerate_ending_lists`]): `monsterList`

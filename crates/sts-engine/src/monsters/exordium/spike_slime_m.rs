@@ -84,6 +84,12 @@ impl MonsterClass for SpikeSlimeM {
         "ge30_after2LICK_TACKLE",
     ];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a
+    /// move (no inner draw; the bands of `num`, `lastMove`/`lastTwoMoves`); the class has no field,
+    /// and `takeTurn` always queues the roll: the default `script_after`. No trigger sets a move
+    /// (a large slime's split child rolls at its spawn, like any spawn).
+    const MOVE_DIST_AUDITED: bool = true;
+
     /// `takeTurn()` (:67-81): the `RollMoveAction` after the switch, whatever the move.
     fn take_turn(g: &mut Game, m: MonRef) {
         let me = Creature::Monster(m);

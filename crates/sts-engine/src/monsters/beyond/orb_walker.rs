@@ -101,6 +101,11 @@ impl MonsterClass for OrbWalker {
         "claw_after_two_lasers",
     ];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a
+    /// move; it draws nothing and reads `lastTwoMoves`; `takeTurn` changes no field it reads and
+    /// always queues the roll: the default `script_after`.
+    const MOVE_DIST_AUDITED: bool = true;
+
     /// `usePreBattleAction()` (:65-71): GenericStrengthUp 3 (5 from A17) for itself, named after
     /// `MOVES[0]` (display), through the three-argument ApplyPowerAction.
     fn use_pre_battle_action(g: &mut Game, m: MonRef) {

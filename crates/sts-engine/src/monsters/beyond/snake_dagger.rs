@@ -79,6 +79,21 @@ impl MonsterClass for SnakeDagger {
     /// The A0 `getMove` leaves, in source order (:80-87): the first move, then Explode forever.
     const AI_LEAVES: &'static [&'static str] = &["first_wound", "explode"];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a
+    /// move; it draws nothing and reads `firstMove` (cleared by the first roll: WOUND, then
+    /// EXPLODE). `takeTurn` changes no field it reads and queues the roll, but its EXPLODE kills
+    /// the dagger first: [`SnakeDagger::script_after`].
+    const MOVE_DIST_AUDITED: bool = true;
+
+    /// Not Java (`crate::move_dist`): EXPLODE has no successor (:62: the dagger loses its whole
+    /// HP as HP_LOSS, which nothing it can hold reduces, before its `RollMoveAction` runs);
+    /// WOUND is followed by the roll.
+    fn script_after(g: &mut Game, m: MonRef, a: &crate::monsters::EnemyMoveInfo) {
+        if a.next_move != EXPLODE {
+            crate::move_dist::then_roll(g, m);
+        }
+    }
+
     /// `takeTurn()` (:48-66). WOUND: the "ATTACK" state, a Wait, `damage.get(0)` and one Wound
     /// in the discard pile. EXPLODE: the "SUICIDE" state, a Wait, `damage.get(1)`, then
     /// `LoseHPAction(this, this, currentHealth)` (the HP read when the turn is taken). Then the

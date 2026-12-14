@@ -250,6 +250,19 @@ drawn as without Dome and ``scalars.runic_dome`` reads 0; the relic stays in the
 game (Dome's one game-logic effect is its energy), so the trajectory, the masks and every other column are unchanged. The
 determinizer still refuses a combat root under Dome (the labellers' root filters, which read ``scalars.runic_dome``, then
 meet that refusal): the option serves greedy play. Off, every observation and ``config_repr`` is the env's of before.
+``force_runic_dome`` (a fraction in ``0..=1``, **0: off**; a training and measurement rule: stage 4 of the Runic Dome chapter,
+2026-12-11, docs/research/2026-12-11-runic-dome-intent-tokens-handoff.md "how to get the network unstuck" step 1, so Dome
+fights exist on the policy's own decks without its consent; at 1.0 the chapter's gauge, "Dome forced" against the own pick;
+no schema change; `sts::mod`'s docs "Runic Dome forced"): in the episodes ``sts_env.force_dome_selected(seed, fraction)``
+selects (a function of the episode's seed alone, nested in the fraction: the same games at every fraction above), at every
+boss chest's relic choice (BOSS_RELIC: after the Act-1 and Act-2 bosses; Neow's boss swap is no such choice) that offers
+Runic Dome while the player does not hold it, the env picks Dome by itself, one auto-step recorded as an input like the gold
+claim (``events.auto_steps``; the export line replays it): the agent is not asked there, and its next row is the chest
+room's Proceed (MAP) with Dome in ``relics``. A chest without Dome is the agent's as always; a game not selected, or whose
+chests never offer Dome, is the same bit for bit. Search-pool copies and determinized worlds of a selected game force too
+(the selection is the episode's seed, which they carry). Inert in combat episodes. Never in an evaluation derived from a
+stored config: `eval.without_key_forfeit` drops the key (an explicit evaluation config may set it: the gauge). Off (absent or
+0), every observation and ``config_repr`` is the env's of before.
 ``exam`` (act only; schema 1.12; notes/design.md "The Act-2 exam"): ``{"encounters": [keys],
 "heal": "ascension"}``. ``ACT_END`` is then not terminal: the run goes through the next act's
 ``dungeonTransitionSetup`` (the heal: 75% of the missing HP from A5, all of it below; the
@@ -389,7 +402,14 @@ writes ``combat_won``/``elite_won``/``boss_won`` (or ``escaped``) at that step. 
 episodes are v2 lines (``stop``, ``node``; a Neow start a ``run`` line). ``pool_roots`` determinizes
 an out-of-combat state too (since b123, stage 3's run-level determinizer, ``sts_engine::determinize``:
 the hidden future the public history leaves open is regenerated, nothing public or
-history-determined moves); only a combat root under Runic Dome is refused.
+history-determined moves). A combat root under Runic Dome is determinized too (since 2026-12-12: each world
+holds, for every monster whose move the player cannot tell, a move drawn from the player's belief about it,
+``sts_engine::move_dist``; the observation shows no intent there, so nothing public moves); what is refused
+there, by name in the error's text, is a monster whose hidden move cannot be drawn (no recorded belief: a state
+adopted in the middle of a fight, until that monster's turn; a belief that is not exact), and every such root
+under the research-only ``dome_intents_shown``. With or without Runic Dome a world also draws again a base damage a
+monster rolled at construction and the player has not seen (a Louse's bite, a Darkling's Nip: the observation shows
+the range's midpoint for it either way).
 
 From schema 1.11: the run's history-determined counters, written at every decision of act and
 combat episodes alike: ``scalars`` 43-45 ``event_chance_monster``, ``event_chance_shop``,
@@ -409,8 +429,10 @@ waves of cloned env slots a search expands and steps in batches, for one-step lo
 Gumbel-style search over determinized states. ``pool_roots(envs, det_seeds)`` copies the
 episodes of the live envs ``envs`` (an env may appear several times) into a new wave of pool
 slots, each determinized with its seed (the hidden draw order and the RNG streams resampled;
-nothing public moves; ``det_seeds=None`` keeps the true hidden state and is for tests only; a
-state that cannot be determinized faithfully, the real game under Runic Dome, raises
+nothing public moves; under Runic Dome in combat a monster's hidden move too, drawn from the
+player's belief about it; ``det_seeds=None`` keeps the true hidden state and is for tests only; a
+state that cannot be determinized faithfully, in combat under Runic Dome a monster whose hidden
+move cannot be drawn (above),
 is marked broken and reported: ``strict=False`` returns ``(ids, failed)``, the default raises
 ``ValueError``), and returns the wave's slot ids. ``pool_expand(parents, actions, out)`` makes a
 new wave of children: child ``k`` is slot ``parents[k]`` stepped with ``actions[k]`` through the
@@ -594,7 +616,8 @@ class VecEnv:
     def pool_roots(self, envs: np.ndarray | list[int], det_seeds: np.ndarray | list[int] | None, strict: bool = True):
         """Copies the live envs' episodes into a new wave of pool slots, determinized with
         ``det_seeds`` (``None``: the true hidden state, tests only); returns their slot ids. A
-        root that cannot be determinized (Runic Dome) is a broken slot: ``strict`` raises
+        root that cannot be determinized (in combat under Runic Dome, a monster whose hidden move cannot be drawn:
+        the module docs) is a broken slot: ``strict`` raises
         ``ValueError`` naming it (the wave was added all the same; ``pool_clear`` releases it),
         else ``(ids, failed)`` is returned with the batch indices."""
         e = np.ascontiguousarray(envs, dtype=np.int64)
@@ -616,7 +639,7 @@ class VecEnv:
         (``None``: plain clones, each in its parent's world); returns their slot ids. Nothing is stepped
         and there is no output row: nothing public moves, so a parent's row and mask are its children's.
         A parent that was released, is broken or whose episode ended raises ``ValueError`` (nothing is
-        added). A child that cannot be determinized (Runic Dome in combat) is a broken slot, as a root:
+        added). A child that cannot be determinized (as a root: a monster's hidden move under Runic Dome) is a broken slot, as a root:
         ``strict`` raises ``ValueError`` naming it (the wave was added all the same), else ``(ids,
         failed)`` is returned with the batch indices. A child is the determinization of its parent's
         public state with its seed: of a root just made, ``pool_roots`` of its env with that seed. Three

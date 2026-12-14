@@ -90,6 +90,20 @@ impl MonsterClass for Spiker {
     /// The A0 `getMove` leaves, in source order (:91-99).
     const AI_LEAVES: &'static [&'static str] = &["attack_after_six_buffs", "attack", "buff"];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a
+    /// move; it draws nothing and reads `thornsCount` and `lastMove`; `takeTurn` raises
+    /// `thornsCount` on BUFF_THORNS and always queues the roll: [`Spiker::script_after`].
+    const MOVE_DIST_AUDITED: bool = true;
+
+    /// Not Java (`crate::move_dist`): BUFF_THORNS raises `thornsCount` (:83); every move is
+    /// followed by the roll.
+    fn script_after(g: &mut Game, m: MonRef, a: &crate::monsters::EnemyMoveInfo) {
+        if a.next_move == BUFF_THORNS {
+            Self::f_mut(g, m).thorns_count += 1;
+        }
+        crate::move_dist::then_roll(g, m);
+    }
+
     /// `usePreBattleAction()` (:66-72): Thorns `startingThorns` (+3 from A17), through the
     /// three-argument ApplyPowerAction (the stack amount is the power's amount).
     fn use_pre_battle_action(g: &mut Game, m: MonRef) {

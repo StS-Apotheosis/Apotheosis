@@ -1027,6 +1027,15 @@ DERIVED_TABLES = ("counts", "hashes")
 # The replay check's three exclusions (README 3.2), stated: the one new column that is not constant in an Ironclad fight,
 # and the two derived tables.
 REPLAY_EXCLUDED = ("scalars.last_card_type", "counts", "hashes")
+# Columns a later schema added to a table the check compares, which the widening (a 2.0 layout's values) leaves at 0 and
+# the replay writes: schema 2.1's four incoming-damage scalars (encoding draft 17's PLAYER numbers; a network whose INTENT
+# gate is closed, which every migrated one is, reads none of them, so no output can move by them). Left out of the
+# old-columns equality wherever the schema has them.
+LATER_SCALARS = ("incoming_exp", "incoming_max", "incoming_next_exp", "incoming_next_max")
+# The observation tables a later schema added (schema 2.1's `intents`, the INTENT tokens' rows: read by a network whose gate
+# is open alone): the widening writes them all zero (the derived tables are then computed over every table the env has),
+# and the replay check leaves them out as it leaves the columns above out.
+LATER_TABLES = ("intents",)
 # A fourth exclusion, on some rows only (the training session's call on question W1-Q1, 2026-11-23, relayed in the Mac
 # session's note 033; W1's 59895218): Toolbox's choice of a colorless card at a fight's start (J:relics/Toolbox.java:20-23,
 # the one creator of ChooseOneColorless) shows the relic as its select's opener from schema 2.0 on, where 1.26 showed
@@ -1206,6 +1215,14 @@ def migrate_state(old: dict, fresh: dict, cfg, vocab: dict[str, list[str]], new_
     effect keys and flags in column order."""
     import torch
 
+    from . import migrate_intents as MI
+    from .encoding import spec_data as S
+
+    # The switch's rules carry draft 15 to draft 16. The running encoder is draft 17 (the INTENT tokens), so the new build is
+    # first read as draft 16 had it (`migrate_intents.strip_state`), and that draft's own rule adds its part at the end
+    # (`migrate_intents.migrate_state`: the gate closed, the function the switch's).
+    full = fresh
+    fresh = MI.strip_state(full)
     rules = new_tensor_rules()
     out: dict = {}
     rows: list[tuple[str, str, str, str, str]] = []
@@ -1215,7 +1232,7 @@ def migrate_state(old: dict, fresh: dict, cfg, vocab: dict[str, list[str]], new_
     if card_diffs:
         refusals.append("the card table's buffers are not the pre-switch build's of the new spec's cards, by name (featurizer."
                         "ctype, ctarget, eff_src, eff_const, eff_flag):\n      " + "\n      ".join(card_diffs))
-    old_types, new_types = old_token_types(cfg.meta, cfg.paths, cfg.s), list(cfg.token_types())
+    old_types, new_types = old_token_types(cfg.meta, cfg.paths, cfg.s), [t for t in cfg.token_types() if t not in S.DRAFT17_TYPE_FROM]
 
     def add(name: str, rule: str, detail: str, t) -> None:
         out[name] = t
@@ -1294,6 +1311,11 @@ def migrate_state(old: dict, fresh: dict, cfg, vocab: dict[str, list[str]], new_
     if extra:
         refusals.append(f"the checkpoint has {len(extra)} tensors the new build lacks: {extra[:8]}{' ...' if len(extra) > 8 else ''}")
         rows.extend((k, "REFUSED", _shape(old[k]), "-", "the new build has no such tensor") for k in extra)
+    if not refusals:  # encoding draft 17's part, by its own rule, over the state as draft 16 has it
+        state16 = out
+        out, rows17, bad17 = MI.migrate_state(state16, full)
+        rows.extend((name, "draft 17: " + rule, _shape(state16.get(name)), _shape(full[name]), detail) for name, rule, detail in rows17)
+        refusals.extend("draft 17: " + r for r in bad17)
     return out, rows, refusals, redrawn
 
 
@@ -1476,9 +1498,16 @@ def pre_switch(ck, args: dict | None = None) -> str | None:
 
 
 def pre_switch_refusal(ck, path: str = "the checkpoint", args: dict | None = None) -> str | None:
-    """The guards' message for a pre-switch checkpoint (`pre_switch`), naming this script; None for any other file."""
+    """The guards' message for a pre-switch checkpoint (`pre_switch`), naming this script; for a checkpoint of after the
+    switch and before encoding draft 17 (the INTENT tokens: its attention blocks have no ``beta_intent``) the message of
+    that draft's own recogniser, naming its migration (`migrate_intents.pre_intents_refusal`: every loader's guard is this
+    one call); None for any other file."""
     why = pre_switch(ck, args)
-    return None if why is None else f"{path} is {REFUSAL} ({why})"
+    if why is not None:
+        return f"{path} is {REFUSAL} ({why})"
+    from .migrate_intents import pre_intents_refusal
+
+    return pre_intents_refusal(ck, path)
 
 
 def pre_switch_data(meta: dict) -> str:
@@ -1720,6 +1749,7 @@ def widen(obs: dict[str, np.ndarray], schema=None, derived: bool = False) -> dic
     for name, c in cols.items():
         wide[:, c] = schema.code("player_class", "IRONCLAD") if name == "character" else 0
     out = {"scalars": wide, "orbs": np.zeros((sc.shape[0], *schema["orbs"].shape), dtype=schema["orbs"].dtype)}
+    out.update({t: np.zeros((sc.shape[0], *schema[t].shape), dtype=schema[t].dtype) for t in LATER_TABLES if t in schema.tables})
     for t in schema.obs_tables:
         if t in out or t in DERIVED_TABLES or t not in obs:
             continue
@@ -2000,13 +2030,15 @@ def replay_differences(wide: dict[str, np.ndarray], replayed: dict[str, np.ndarr
     names = {c.offset: c.name for c in schema["scalars"].columns}
     diffs, other = [], []
     for t in schema.obs_tables:
-        if t in DERIVED_TABLES or t not in wide or t not in replayed:
+        if t in DERIVED_TABLES or t in LATER_TABLES or t not in wide or t not in replayed:
             continue
         a, b = wide[t][at], replayed[t]
         ne = (a != b).reshape(len(at), -1)
         if t == "scalars":
             ne[:, lct] = False
             ne[np.ix_(toolbox, opener)] = False
+            later = [c.offset for c in schema["scalars"].columns if c.name in LATER_SCALARS]
+            ne[:, later] = False  # (schema 2.1's columns: `LATER_SCALARS`)
         if t in corrected and corrected[t].size:
             ne &= ~corrected[t].reshape(len(at), -1)
         if t in ("cards", *CARD_ROW_TABLES) and corrected["pile_part"].size:

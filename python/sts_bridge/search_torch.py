@@ -57,12 +57,14 @@ from .search import MACRO_KINDS
 _MASK64 = (1 << 64) - 1
 
 # ``launch --search full``'s defaults, relative to the checkout's root: the directory of the final triplet's migrated torch
-# checkpoints (r2 ``runs/switch-ref/migrated/{pi3c10,Wp3c10,vp_c10}.pt``) with the recipe beside them (the 97.12% arm's
+# checkpoints (r2 ``runs/intents-ref/migrated/{pi3c10,Wp3c10,vp_c10}.pt``: encoder draft 17, their INTENT gate closed, the
+# function of the switch's files in ``runs/switch-ref/migrated/``, which the trainer's loaders refuse since that draft:
+# `sts_train.migrate_intents`; a checkout that holds those pulls these in their place) with the recipe beside them (the 97.12% arm's
 # ``kw_final_pw_staged.json``; its network paths are replaced by the directory's files, `full_job`), and the interpreter
 # that has torch (its own environment, never the checkout's main ``.venv``: ``UV_PROJECT_ENVIRONMENT=.venv-torch uv sync
 # --group bridge-torch``).
 TORCH_DIR = "models/torch"
-TORCH_DIR_R2 = "r2:xxxxxx/runs/switch-ref/migrated"
+TORCH_DIR_R2 = "r2:xxxxxx/runs/intents-ref/migrated"
 RECIPE = "recipe_full.json"
 FILES = {"ckpt": "pi3c10.pt", "macro_w_net": "Wp3c10.pt", "combat_w_net": "Wp3c10.pt", "combat_v_net": "vp_c10.pt"}
 PYTHON = ".venv-torch/bin/python"
@@ -90,6 +92,17 @@ def full_job(root, torch_dir=None, recipe=None, device: str = "auto") -> dict:
                          f"from the repository's Releases page into {d} (README.md, 'Playing with the search')")
     return {"search": "full", "search_ckpt": str(d / FILES["ckpt"]), "search_recipe": str(rec), "search_device": device,
             "search_nets": {k: str(d / FILES[k]) for k in ("combat_v_net", "combat_w_net", "macro_w_net")}}
+
+
+def stale_refusal(why: str, ckpt) -> str | None:
+    """What the player says when the trainer's loaders refuse one of the search's checkpoints (the policy's, or the W's or
+    V's the search loads as it is built) as a file of before a migration (``why``, their message, names
+    `sts_train.migrate_switch` or `sts_train.migrate_intents`): the search's files are pulled already migrated, never
+    migrated in place. ``ckpt``: the policy's path (the three sit in one directory). None for any other refusal."""
+    if "sts_train.migrate_" not in why:
+        return None
+    return (f"{why}. --search full: the checkpoints in {Path(ckpt).parent} are of before that change: get "
+            f"{', '.join(sorted(set(FILES.values())))} again (move these aside: the launch then says where they come from)")
 
 
 def from_job(job: dict, cfg: dict, log=None) -> "TorchPlayer":
@@ -200,7 +213,13 @@ class TorchPlayer:
             torch.set_num_threads(int(torch_threads))
         if self.device.type == "mps":
             mps_float32()
-        self.agent, self.tables, _, ck = load_checkpoint(str(ckpt), self.device)
+        try:
+            self.agent, self.tables, _, ck = load_checkpoint(str(ckpt), self.device)
+        except SystemExit as e:  # (the loaders' refusal of a file of before a migration: `stale_refusal`)
+            why = stale_refusal(str(e), ckpt)
+            if why is None:
+                raise
+            raise ValueError(why) from None
         if hasattr(self.agent, "amp"):
             self.agent.amp = False
         self.agent.eval()
@@ -215,7 +234,13 @@ class TorchPlayer:
         self.schema = self.env.schema()
         self.ring = self.env.alloc_ring(2)
         self.env.reset(0)
-        self.la = Lookahead(self.env, self.agent, self.tables, self.device, pin=self.device.type == "cuda", **kw)
+        try:  # (the search loads its W and V networks as it is built: a file of before a migration beside a migrated policy)
+            self.la = Lookahead(self.env, self.agent, self.tables, self.device, pin=self.device.type == "cuda", **kw)
+        except ValueError as e:
+            why = stale_refusal(str(e), ckpt)
+            if why is None:
+                raise
+            raise ValueError(why) from None
         if self.la.exit_snap is not None or self.la.charges is not None:
             raise ValueError("the combat exit term and the combat charges read trackers of every step of the episode, which "
                              "this backend does not rebuild at a decision: a recipe with combat_exit 'w' and no charges")

@@ -35,6 +35,20 @@
 //!
 //!   A card taken out of the draw pile by identity (Secret Weapon's and Secret Technique's picks)
 //!   reads no order. The guard is off in every real game: one predictable branch per draw.
+//! - under Runic Dome, every read of a monster's current move while the player's belief about it
+//!   has more than one outcome ([`HiddenRead::MonsterMove`]; the determinizer samples such a
+//!   move per world, `crate::determinize`), or while the game holds no belief about it (a
+//!   state read in the middle of a fight): noted where the world signature marks the read
+//!   (`crate::world::mark_move_read`: a monster's turn, the cards that read the target's intent,
+//!   the Shield Gremlin's block, a large slime's split trigger and Darkling's `damage`). The one
+//!   read that is not noted is a roll's own (Writhing Mass's Reactive reads `lastMove` of the
+//!   move it replaces): it re-picks the intent alone, as the `aiRng` draw beside it (next
+//!   paragraph), and that draw sets [`Guard::ai_before_kill`].
+//! - the hit of an attack whose base damage the monster rolled at construction and the player
+//!   has not seen ([`HiddenRead::RolledDamage`]: a Louse's bite, a Darkling's Nip; the
+//!   determinizer draws such an amount again per world): noted where the monster's turn
+//!   executes the attack (`crate::world::mark_roll_hit`). The number such an intent puts on
+//!   screen is no read here (the intent alone, as a re-picked move).
 //!
 //! **`aiRng` is not a hidden read** (the user, 2026-10-07): a monster's move re-pick mid-play
 //! (Writhing Mass's Reactive re-rolls its intent on every hit) changes its intent alone, never HP
@@ -94,6 +108,12 @@ pub enum HiddenRead {
     /// A card left the top of the draw pile from a position the player had not seen (a draw, or
     /// PlayTopCardAction).
     DrawTop,
+    /// Under Runic Dome, a monster's current move was read while the player could not tell it:
+    /// an open belief, or none recorded (`crate::world::mark_move_read`).
+    MonsterMove,
+    /// A monster executed the attack whose base damage it rolled at construction while the
+    /// player had not seen the amount (`crate::world::mark_roll_hit`).
+    RolledDamage,
 }
 
 /// The hidden-read guard of one game (module docs). Off (`Default`) in every real game.

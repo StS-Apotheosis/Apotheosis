@@ -174,6 +174,31 @@ impl MonsterClass for TheCollector {
         "fireball_after_buff",
     ];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a
+    /// move; it draws nothing inside, writes no field and reads the history, `initialSpawn`,
+    /// `turnsTaken`, `ultUsed` and its slots' Torch Heads (`isMinionDead`: one of them dying).
+    /// `takeTurn` moves the three fields and always queues the roll:
+    /// [`TheCollector::script_after`]. Its summons need no hint: SPAWN fills slots that were
+    /// empty (no minion dead before, none after), and REVIVE's refill is read by no branch,
+    /// since the only one that reads the slots is closed by `lastMove(REVIVE)`. The move after
+    /// the current one is a forecast in one respect: the slots are read as they stand, and the
+    /// player can kill a Torch Head before the roll.
+    const MOVE_DIST_AUDITED: bool = true;
+
+    /// Not Java (`crate::move_dist`): what `takeTurn()` (:112-175) changes for the script: SPAWN
+    /// clears `initialSpawn` (:122), MEGA_DEBUFF sets `ultUsed` (:157), and every move counts
+    /// `turnsTaken` up (:173) before the roll.
+    fn script_after(g: &mut Game, m: MonRef, a: &crate::monsters::EnemyMoveInfo) {
+        let f = Self::f_mut(g, m);
+        match a.next_move {
+            SPAWN => f.initial_spawn = false,
+            MEGA_DEBUFF => f.ult_used = true,
+            _ => {}
+        }
+        f.turns_taken += 1;
+        crate::move_dist::then_roll(g, m);
+    }
+
     /// `takeTurn()` (:112-175). SPAWN: for slots 1 and 2, a Torch Head built now (its two
     /// `monsterHpRng` draws), a SFXAction, its minion SpawnMonsterAction, then the slot's `put`;
     /// `initialSpawn` false. FIREBALL: the DamageAction with `damage.get(0)`. BUFF: Block

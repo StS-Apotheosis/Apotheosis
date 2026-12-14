@@ -30,9 +30,9 @@ use crate::buffers::ObsRow;
 use crate::layout::{ACTION_COUNT, CARD_ROWS, MAX_MONSTERS, MAX_POTIONS, OPTION_ROWS};
 use crate::schema::{
     ACT_DECK_COLS, ACT_DECK_ROWS, BAG_COLS, BAG_ROWS, CARD_COLS, DecisionKind, DeckChange,
-    E_ROOM_SYMBOL, HASH_COLS, HASHED_TABLES, Loc, MAP_COLS, MAP_ROWS, MONSTER_COLS, OPTION_COLS,
-    ORB_COLS, ORB_ROWS, POTION_COLS, POWER_COLS, POWER_ROWS, RELIC_COLS, RELIC_ROWS, ad, bg, cc,
-    cn, hs, mc, mp, ob, oc, pc, po, rc, sc,
+    E_ROOM_SYMBOL, HASH_COLS, HASHED_TABLES, INTENT_COLS, INTENT_ROWS, Loc, MAP_COLS, MAP_ROWS,
+    MONSTER_COLS, OPTION_COLS, ORB_COLS, ORB_ROWS, POTION_COLS, POWER_COLS, POWER_ROWS, RELIC_COLS,
+    RELIC_ROWS, ad, bg, cc, cn, hs, ic, mc, mp, ob, oc, pc, po, rc, sc,
 };
 
 /// `E_ROOM_SYMBOL`'s BOSS code (`scalars.room_kind` in a boss room).
@@ -252,6 +252,8 @@ pub fn write_counts(obs: &mut ObsRow<'_>) {
     n[cn::ACTION] = n_legal;
     // Schema 2.0: the orb slots (the empty ones included; zero out of combat).
     n[cn::ORB] = rows_with::<ORB_COLS, _>(obs.orbs, ORB_ROWS, ob::ORB_ID);
+    // Schema 2.1: the monsters' intent rows (zero out of combat, so `xtok` leaves them out).
+    n[cn::INTENT] = rows_with::<INTENT_COLS, _>(obs.intents, INTENT_ROWS, ic::MOVE_ID);
 
     // The block's bounds (`xattn.candidates`): the act-deck rows of legal actions.
     let ooc = obs.scalars[sc::TURN] == 0;
@@ -570,6 +572,8 @@ pub fn write_hashes(obs: &mut ObsRow<'_>) {
     h[11] = scalars.beside(&*o.paths, 11);
     h[16] = scalars.beside(&*o.orbs, 16);
     h[0] = scalars.finish();
+    // Schema 2.1's table, alone (about three quarters of the cards' chunks).
+    h[17] = Lead::new(&*o.intents, 17).finish();
     obs.hashes.fill(0);
     for (i, x) in h.iter().enumerate() {
         obs.hashes[i * HASH_COLS + hs::LO] = *x as u32 as i32;
@@ -649,7 +653,7 @@ mod tests {
             }
             fill16!(
                 cards, hand_dmg, monsters, powers, potions, options, relics, bags, cards_draw,
-                next_hand, act_deck, orbs
+                next_hand, act_deck, orbs, intents
             );
             for v in store
                 .cards_b
@@ -681,6 +685,7 @@ mod tests {
                 row_hash(row.next_hand, 14),
                 row_hash(row.act_deck, 15),
                 row_hash(row.orbs, 16),
+                row_hash(row.intents, 17),
             ];
             assert_eq!(want.len(), HASHED_TABLES);
             for (i, &w) in want.iter().enumerate() {

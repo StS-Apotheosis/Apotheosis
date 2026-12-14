@@ -98,6 +98,13 @@ impl MonsterClass for SnakePlant {
         "ge65_spores",
     ];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a
+    /// move; it draws nothing inside, writes no field and reads the history (`lastTwoMoves`,
+    /// `lastMove`, at A17 `lastMoveBefore`: every entry it reads was executed, since nothing
+    /// sets a move of this class but the roll after its turn). `takeTurn` always queues the
+    /// roll: the default `script_after`.
+    const MOVE_DIST_AUDITED: bool = true;
+
     /// `usePreBattleAction()` (:65-67): Malleable (3) for itself, the three-argument form (stack
     /// amount = the power's 3).
     fn use_pre_battle_action(g: &mut Game, m: MonRef) {

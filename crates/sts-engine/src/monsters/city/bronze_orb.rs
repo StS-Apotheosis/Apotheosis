@@ -108,6 +108,14 @@ impl MonsterClass for BronzeOrb {
         "support_beam_after_two_beams",
     ];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a
+    /// move; it draws nothing inside and reads the history and `usedStasis`, which only it
+    /// writes, on the STASIS path alone. `takeTurn` changes no field it reads and always queues
+    /// the roll: the default `script_after`. Under Runic Dome a belief's STASIS outcome holds
+    /// `usedStasis` and the others do not, which `move_dist::as_if` swaps whole: right here,
+    /// since nothing else writes the class's fields.
+    const MOVE_DIST_AUDITED: bool = true;
+
     /// `takeTurn()` (:62-79). BEAM: a SFXAction, the border flash and the laser (VFX), the
     /// DamageAction with `damage.get(0)`. SUPPORT_BEAM: 12 Block for the group's first Bronze
     /// Automaton, from this orb. STASIS: ApplyStasisAction (with StasisPower's constructor).

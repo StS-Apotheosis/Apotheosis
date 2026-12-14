@@ -19,7 +19,9 @@ inside the attention kernel (`relation_score_mod`) instead of materializing ``[B
 - `relation_score_mod`: ``score + bias`` with the bias of `model.relations` and `model.Block`
   (two different tokens of one creature, an action and its source row, two different actions of
   one source row), summed in the same order; in bfloat16 the bias is rounded to bfloat16 first,
-  as the padded layout's ``attn_mask`` is.
+  as the padded layout's ``attn_mask`` is. With ``beta_intent`` (encoding draft 17, a network whose INTENT gate is open:
+  `model.Block`) a fourth term, where the key is an INTENT token and the query is not, read from the source ids (an INTENT
+  token's is the reserved `spec_data.INTENT_SRC`); without it (None: a closed network) the function of before, term for term.
 - `attend`'s ``kernel`` (`KERNELS`; `TransformerAgent.use_kernels`, the trainer's ``--attn-kernel``): the inference
   passes' kernel; "flex_tuned" reads the three relations from one packed int32 per token (`pack_attr`,
   `packed_score_mod`) over the 16-token block mask at the tiles measured on a B200 (`TUNED_OPTIONS`). The learner's
@@ -37,13 +39,16 @@ from dataclasses import dataclass
 import torch
 from torch.nn.attention.flex_attention import BlockMask, flex_attention
 
+from . import spec_data as S
 from .featurizer import cumsum1d
 
 # The mask's block (and the kernel's tile): a sample is about 30 tokens, so a smaller block wastes
 # fewer scores; 64 is the smallest whose backward tiles the kernel accepts.
 BLOCK = 64
 # Key blocks per query block in the mask's index arrays: a sample has at most 616 tokens (every
-# table full), so the samples a block touches span at most 616 + BLOCK + 616 tokens.
+# table full), so the samples a block touches span at most 616 + BLOCK + 616 tokens. (The count is of before draft 16's
+# 10 orb rows and draft 17's 60 intent rows, and it includes the 106 map rows, of which draft 11 makes no token: under
+# the kept networks' switches a sample is at most 3 + 6 + 60 + 96 + 64 + 48 + 5 + 10 + 32 + 1 + 256 = 581 tokens.)
 WIDTH = 2 + -(-(616 * 2) // BLOCK)
 # Float32 dot products as three TF32 products ("tf32x3", about float32's accuracy on tensor cores,
 # as the padded layout's SDPA kernel computes them); the tiles of the forward and backward kernels.
@@ -151,15 +156,19 @@ def block_mask(tok_start: torch.Tensor, tok_end: torch.Tensor, total: int, block
     return n[None, None], idx[None, None]
 
 
-def relation_score_mod(j: Jagged, beta_same: torch.Tensor, beta_src: torch.Tensor, beta_sib: torch.Tensor | None, round_bf16: bool):
+def relation_score_mod(j: Jagged, beta_same: torch.Tensor, beta_src: torch.Tensor, beta_sib: torch.Tensor | None, round_bf16: bool,
+                       beta_intent: torch.Tensor | None = None):
     """``score + bias`` (module docs). The betas are read through one row per key token (``[T, H]``,
     expanded): FlexAttention's backward accumulates a captured tensor's gradient with atomic adds
     in its key-block programs, and into the ``H`` entries of a bare beta every pair of the batch
-    would add (about 40 ms per update step at 16k samples; by query row about 30)."""
+    would add (about 40 ms per update step at 16k samples; by query row about 30). ``beta_intent``: draft 17's gate term
+    (module docs), last in the sum; None: no term."""
     c, s, a = j.creature, j.src, j.act
     T = c.shape[0]
     rows = lambda t: t[None, :].expand(T, t.shape[0]).contiguous()  # noqa: E731
     bs, bsrc, bsib = rows(beta_same), rows(beta_src), None if beta_sib is None else rows(beta_sib)
+    bint = None if beta_intent is None else rows(beta_intent)
+    isrc = S.INTENT_SRC
 
     def score_mod(score, b, h, qi, ki):
         same = (c[qi] == c[ki]) & (c[qi] > 0) & (qi != ki)
@@ -167,6 +176,8 @@ def relation_score_mod(j: Jagged, beta_same: torch.Tensor, beta_src: torch.Tenso
         bias = torch.where(same, bs[ki, h], 0.0) + torch.where(shared & (a[qi] != a[ki]), bsrc[ki, h], 0.0)
         if bsib is not None:
             bias = bias + torch.where(shared & a[qi] & a[ki] & (qi != ki), bsib[ki, h], 0.0)
+        if bint is not None:  # (draft 17: the key an INTENT token, the query not one)
+            bias = bias + torch.where((s[ki] == isrc) & (s[qi] != isrc), bint[ki, h], 0.0)
         if round_bf16:
             bias = bias.to(torch.bfloat16).to(torch.float32)
         return score + bias
@@ -180,9 +191,12 @@ def pack_attr(creature: torch.Tensor, src: torch.Tensor, act: torch.Tensor) -> t
     return (creature | (src << 8) | (act.to(torch.long) << 24)).to(torch.int32)
 
 
-def packed_score_mod(attr: torch.Tensor, beta_same: torch.Tensor, beta_src: torch.Tensor, beta_sib: torch.Tensor | None, round_bf16: bool):
+def packed_score_mod(attr: torch.Tensor, beta_same: torch.Tensor, beta_src: torch.Tensor, beta_sib: torch.Tensor | None, round_bf16: bool,
+                     beta_intent: torch.Tensor | None = None):
     """`relation_score_mod` over `pack_attr`'s one int32 per token, the betas read as ``[H]`` (an inference kernel: no
-    gradient reaches a beta here, so the backward's row layout is not needed). The same three terms in the same order."""
+    gradient reaches a beta here, so the backward's row layout is not needed). The same terms in the same order
+    (``beta_intent``: draft 17's gate term, from the packed source ids; None: the three of before)."""
+    isrc = S.INTENT_SRC
 
     def score_mod(score, b, h, qi, ki):
         aq, ak = attr[qi], attr[ki]
@@ -194,6 +208,8 @@ def packed_score_mod(attr: torch.Tensor, beta_same: torch.Tensor, beta_src: torc
         bias = torch.where(same, beta_same[h], 0.0) + torch.where(shared & (tq != tk), beta_src[h], 0.0)
         if beta_sib is not None:
             bias = bias + torch.where(shared & (tq == 1) & (tk == 1) & (qi != ki), beta_sib[h], 0.0)
+        if beta_intent is not None:  # (draft 17: the key an INTENT token, the query not one)
+            bias = bias + torch.where((sk == isrc) & (sq != isrc), beta_intent[h], 0.0)
         if round_bf16:
             bias = bias.to(torch.bfloat16).to(torch.float32)
         return score + bias
@@ -213,16 +229,18 @@ def mask(j: Jagged) -> BlockMask:
     )
 
 
-def attend(q, k, v, j: Jagged, bm: BlockMask, beta_same, beta_src, beta_sib, kernel: str = "flex") -> torch.Tensor:
+def attend(q, k, v, j: Jagged, bm: BlockMask, beta_same, beta_src, beta_sib, kernel: str = "flex", beta_intent=None) -> torch.Tensor:
     """Attention of ``q, k, v [1, H, T, Dh]`` within each sample, with the relation bias; ``kernel`` one of `KERNELS`
-    (`kernel_in_use`: the tuned one with gradients off alone; its mask is ``j``'s, packed at `block_of`'s block)."""
+    (`kernel_in_use`: the tuned one with gradients off alone; its mask is ``j``'s, packed at `block_of`'s block).
+    ``beta_intent`` ``[H]``: draft 17's gate term (a block whose gate is open: `model.Block.forward_jagged`); None, the
+    kernels of before."""
     if kernel_in_use(kernel) == "flex_tuned":
         if j.block != TUNED_BLOCK:
             raise ValueError(f"the tuned kernel's block mask is at {TUNED_BLOCK} tokens: pack with block_of(kernel), not {j.block}")
         attr = j.attr if j.attr is not None else pack_attr(j.creature, j.src, j.act)
-        mod = packed_score_mod(attr, beta_same, beta_src, beta_sib, q.dtype == torch.bfloat16)
+        mod = packed_score_mod(attr, beta_same, beta_src, beta_sib, q.dtype == torch.bfloat16, beta_intent)
         return flex_attention(q, k, v, score_mod=mod, block_mask=bm, kernel_options=TUNED_OPTIONS)
-    mod = relation_score_mod(j, beta_same, beta_src, beta_sib, q.dtype == torch.bfloat16)
+    mod = relation_score_mod(j, beta_same, beta_src, beta_sib, q.dtype == torch.bfloat16, beta_intent)
     return flex_attention(q, k, v, score_mod=mod, block_mask=bm, kernel_options=FLEX_OPTIONS)
 
 

@@ -78,6 +78,11 @@ impl MonsterClass for Repulsor {
     /// The A0 `getMove` leaves, in source order (:71-77).
     const AI_LEAVES: &'static [&'static str] = &["attack", "daze"];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a
+    /// move; it draws nothing and reads `lastMove`; `takeTurn` changes no field it reads and
+    /// always queues the roll: the default `script_after`.
+    const MOVE_DIST_AUDITED: bool = true;
+
     /// `takeTurn()` (:56-68). DAZE: `dazeAmt` Dazed shuffled into the draw pile
     /// (`new MakeTempCardInDrawPileAction(new Dazed(), dazeAmt, true, true)`: random spot,
     /// auto position; the template built here). ATTACK: the slow-attack animation and a

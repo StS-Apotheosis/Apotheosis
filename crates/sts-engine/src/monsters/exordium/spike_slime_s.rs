@@ -60,6 +60,11 @@ impl MonsterClass for SpikeSlimeS {
     /// The A0 getMove leaves `cov_leaf!` indexes (M1 plan Decision 16): the one `setMove` (:68).
     const AI_LEAVES: &'static [&'static str] = &["TACKLE"];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a
+    /// move (always TACKLE, no draw but the roll's); `takeTurn` queues the roll after it: the
+    /// default `script_after`.
+    const MOVE_DIST_AUDITED: bool = true;
+
     /// `takeTurn()` (:56-64): a fast attack placeholder (not the slow one of the other slimes).
     fn take_turn(g: &mut Game, m: MonRef) {
         if g.mons.get(m).next_move == TACKLE {

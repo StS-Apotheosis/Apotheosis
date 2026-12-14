@@ -227,15 +227,17 @@ unsafe fn obs_block_held<'a, 'b>(buf: impl Fn(usize) -> Option<&'b Buf>) -> ObsB
             next_hand: held(buf(14)),
             act_deck: held(buf(15)),
             orbs: held(buf(16)),
-            counts: held(buf(17)),
-            hashes: held(buf(18)),
+            intents: held(buf(17)),
+            counts: held(buf(18)),
+            hashes: held(buf(19)),
         }
     }
 }
-// The indices above are `OBS_TABLES`' (schema 2.0: `orbs` at 16, the derived tables after it).
+// The indices above are `OBS_TABLES`' (schema 2.0: `orbs` at 16; 2.1: `intents` at 17; the
+// derived tables after them).
 const _: () = {
-    assert!(OBS_TABLES.len() == 19);
-    assert!(sts_env::schema::HASHED_TABLES == 17);
+    assert!(OBS_TABLES.len() == 20);
+    assert!(sts_env::schema::HASHED_TABLES == 18);
 };
 
 /// The bound ring: obs tables then the ring-only buffers, in schema order.
@@ -389,6 +391,7 @@ const STS_KEYS: &[&str] = &[
     "run_ends_at_kill",
     "secret_portal_decline",
     "dome_intents_shown",
+    "force_runic_dome",
     "deck_extra",
     "relics_extra",
     "potions",
@@ -674,6 +677,13 @@ fn parse_config(cfg: Option<&Bound<'_, PyDict>>) -> PyResult<(EnvConfig, GameCon
             // drawn as without Dome and `scalars.runic_dome` 0. `StsConfig::dome_intents_shown`.
             if let Some(v) = get(&t, "dome_intents_shown")? {
                 sts.dome_intents_shown = v;
+            }
+            // Runic Dome forced (a training and measurement rule: stage 4 of the Runic Dome
+            // chapter, 2026-12-11; a fraction in 0..=1, 0 by default: off; no schema change): in
+            // the episodes `force_dome_selected` picks by seed, the env takes Runic Dome at
+            // every boss chest that offers it. `StsConfig::force_runic_dome`.
+            if let Some(v) = get::<f64>(&t, "force_runic_dome")? {
+                sts.force_runic_dome = v;
             }
             if let Some(v) = get::<Vec<String>>(&t, "encounters")? {
                 sts.encounters = v
@@ -1449,6 +1459,22 @@ fn splitmix64(x: u64) -> u64 {
     seed::splitmix64(x)
 }
 
+/// Whether `"sts": {"force_runic_dome": fraction}` selects the episode of `seed`: the env's own
+/// function (`sts_env::sts::force_dome_selected`; `StsConfig::force_runic_dome`), so a reader of
+/// a run's games can tell which of them forced Runic Dome at a boss chest that offered it without
+/// re-deriving the hash. `0.0` selects none, `1.0` every seed, and a seed selected at a fraction
+/// is selected at every larger one. Raises `ValueError` for a fraction outside `0..=1` (the
+/// config refuses it too).
+#[pyfunction]
+fn force_dome_selected(seed: u64, fraction: f64) -> PyResult<bool> {
+    if !(0.0..=1.0).contains(&fraction) {
+        return Err(PyValueError::new_err(format!(
+            "force_runic_dome {fraction} not in 0..=1"
+        )));
+    }
+    Ok(sts_env::sts::force_dome_selected(seed, fraction))
+}
+
 /// The export line v1 (docs/contracts/export_line.md, `origin: "env"`) of the episode that
 /// `seed` plays when the agent takes `actions` (one flat action per agent decision) under
 /// `config` (the `VecEnv` config; the real game only). Its `inputs` are every engine input,
@@ -1863,6 +1889,7 @@ fn derive_row<'py>(py: Python<'py>, obs: &Bound<'py, PyDict>) -> PyResult<Bound<
     fill(obs, "next_hand", &mut store.next_hand)?;
     fill(obs, "act_deck", &mut store.act_deck)?;
     fill(obs, "orbs", &mut store.orbs)?;
+    fill(obs, "intents", &mut store.intents)?;
     sts_env::derive::write(&mut store.block().row(0));
     let d = PyDict::new(py);
     d.set_item("counts", PyArray1::from_vec(py, store.counts))?;
@@ -2077,6 +2104,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(eval_seed, m)?)?;
     m.add_function(wrap_pyfunction!(eval_seeds, m)?)?;
     m.add_function(wrap_pyfunction!(splitmix64, m)?)?;
+    m.add_function(wrap_pyfunction!(force_dome_selected, m)?)?;
     m.add_function(wrap_pyfunction!(vocab_names, m)?)?;
     m.add_function(wrap_pyfunction!(export_episode, m)?)?;
     m.add_function(wrap_pyfunction!(canonical_fields_json, m)?)?;

@@ -92,6 +92,22 @@ impl MonsterClass for Donu {
     /// circle (the flag flips in `takeTurn`).
     const AI_LEAVES: &'static [&'static str] = &["beam", "circle"];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a
+    /// move; it draws nothing and reads `isAttacking`, which `takeTurn` flips before it queues
+    /// the roll: [`Donu::script_after`].
+    const MOVE_DIST_AUDITED: bool = true;
+
+    /// Not Java (`crate::move_dist`): BEAM clears `isAttacking` (:105), CIRCLE_OF_PROTECTION
+    /// sets it (:113); every move is followed by the roll.
+    fn script_after(g: &mut Game, m: MonRef, a: &crate::monsters::EnemyMoveInfo) {
+        match a.next_move {
+            BEAM => Self::f_mut(g, m).is_attacking = false,
+            CIRCLE_OF_PROTECTION => Self::f_mut(g, m).is_attacking = true,
+            _ => {}
+        }
+        crate::move_dist::then_roll(g, m);
+    }
+
     /// `changeState(stateName)` (:68-74): "ATTACK" plays an animation only.
     fn change_state(_g: &mut Game, _m: MonRef, _state_name: &'static str) {}
 

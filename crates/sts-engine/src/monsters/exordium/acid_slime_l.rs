@@ -354,11 +354,12 @@ pub fn split(g: &mut Game, m: MonRef, child: impl Fn(&mut Game, usize, i32) -> M
 /// `splitTriggered`; pass `false` for a class without the flag).
 pub fn split_trigger(g: &mut Game, m: MonRef, split: i8, split_triggered: bool) -> bool {
     let mo = g.mons.get(m);
-    if !mo.c.is_dying
-        && (mo.c.hp as f32) <= (mo.c.max_hp as f32) / 2.0
-        && mo.next_move != split
-        && !split_triggered
-    {
+    let at_half = !mo.c.is_dying && (mo.c.hp as f32) <= (mo.c.max_hp as f32) / 2.0;
+    if at_half {
+        // Not Java (`crate::world`): `nextMove` is read below, which a world may have sampled.
+        crate::world::mark_move_read(g, m);
+    }
+    if at_half && g.mons.get(m).next_move != split && !split_triggered {
         abstract_monster::set_move_named(g, m, split, Intent::Unknown);
         abstract_monster::create_intent(g, m);
         add_to_bottom(g, Action::cosmetic(CosmeticClass::TextAboveCreature));

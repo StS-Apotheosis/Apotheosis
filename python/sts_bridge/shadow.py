@@ -112,7 +112,9 @@ def env_config(ascension: int, base: dict | None = None, stop: str = "act_end", 
     the shadow TRUNCATED, a loss, which the user chose over a bridge-only exception (the run is
     then abandoned in the game; notes/communication-mod-notes.md "The decision cap"). The key
     forfeit (``sts.key_forfeit``, schema 1.25, a training rule) is always off: the real game plays a
-    run on whether or not its keys can still be held, and the evaluation never forfeits either. The
+    run on whether or not its keys can still be held, and the evaluation never forfeits either. So is
+    Runic Dome forced (``sts.force_runic_dome``, a training rule): the real game's boss chests are the
+    network's to choose at. The
     rules of play are ``base``'s, its keys or their absence kept as they are: a key left out plays the
     env's default, on for all four since 2026-11-01 (Match and Keep by rule since 2026-10-31), as in
     every other component, and only an explicit ``false`` turns a rule off. The reward-potion convention
@@ -141,6 +143,7 @@ def env_config(ascension: int, base: dict | None = None, stop: str = "act_end", 
     if free_kill is not None:
         sts["free_kill"] = bool(free_kill)
     sts.pop("key_forfeit", None)  # a training rule: the real game never forfeits (module docs)
+    sts.pop("force_runic_dome", None)  # a training rule: the real game's chests are the player's (module docs)
     return cfg
 
 

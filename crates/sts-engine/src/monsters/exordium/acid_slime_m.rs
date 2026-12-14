@@ -101,6 +101,12 @@ impl MonsterClass for AcidSlimeM {
         "ge70_after2LICK_notp40_NORMAL",
     ];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a
+    /// move (inner `randomBoolean` draws, `lastMove`/`lastTwoMoves`); the class has no field, and
+    /// `takeTurn` queues the roll after each of its three moves: the default `script_after`. No
+    /// trigger sets a move (a large slime's split child rolls at its spawn, like any spawn).
+    const MOVE_DIST_AUDITED: bool = true;
+
     /// `takeTurn()` (:75-97). Case 2 falls through into `case 3: default: break`, adding nothing
     /// more; an unknown move queues nothing at all (no `RollMoveAction`).
     fn take_turn(g: &mut Game, m: MonRef) {

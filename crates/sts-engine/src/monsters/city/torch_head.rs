@@ -75,6 +75,19 @@ impl MonsterClass for TorchHead {
     /// The A0 `getMove` leaves, in source order (:77-79): always TACKLE.
     const AI_LEAVES: &'static [&'static str] = &["tackle"];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): one move. The constructor sets it (a set
+    /// the player sees: the Torch Head appears), the spawn's roll sets it again, and `takeTurn`
+    /// sets it by a `SetMoveAction` (no roll, no draw): [`TorchHead::script_after`].
+    const MOVE_DIST_AUDITED: bool = true;
+
+    /// Not Java (`crate::move_dist`): `takeTurn()`'s set (:54), inside its TACKLE case as there:
+    /// TACKLE again, the literal 7.
+    fn script_after(g: &mut Game, m: MonRef, a: &crate::monsters::EnemyMoveInfo) {
+        if a.next_move == TACKLE {
+            abstract_monster::set_move_dmg(g, m, TACKLE, Intent::Attack, 7);
+        }
+    }
+
     /// `takeTurn()` (:48-56). TACKLE: the slow-attack animation, the DamageAction with
     /// `damage.get(0)`, then `SetMoveAction(this, 1, ATTACK, 7)`.
     fn take_turn(g: &mut Game, m: MonRef) {

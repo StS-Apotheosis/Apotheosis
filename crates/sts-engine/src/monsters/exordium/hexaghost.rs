@@ -195,6 +195,46 @@ impl MonsterClass for Hexaghost {
         "orb6_INFERNO",
     ];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` draws nothing and reads
+    /// `activated` (set on every path of the first call) and `orbActiveCount`, which the
+    /// `ChangeStateAction`s `takeTurn` queues before its roll move; ACTIVATE sets DIVIDER itself
+    /// (its damage from the player's HP then): [`Hexaghost::script_after`]. The trigger is public
+    /// and deterministic: "Activate Orb" reaching six sets INFERNO at once (the lit orbs are on
+    /// screen), and the roll behind it sets INFERNO again.
+    const MOVE_DIST_AUDITED: bool = true;
+
+    /// Not Java (`crate::move_dist`): what `takeTurn()` (:133-214) and the `ChangeStateAction`
+    /// it queues before the roll (:248-286) change, and its sets, in the game's order. ACTIVATE:
+    /// "Activate" (six orbs), DIVIDER set at once with `player.currentHealth / 12 + 1` per hit
+    /// (the base the game writes to `damage[2]`; the player's HP as it stands when asked), no
+    /// roll. DIVIDER, INFERNO: "Deactivate" (no orb; INFERNO also upgrades the Burns), the roll.
+    /// TACKLE, INFLAME, SEAR: "Activate Orb" (one more orb; at six INFERNO at once), the roll.
+    fn script_after(g: &mut Game, m: MonRef, a: &crate::monsters::EnemyMoveInfo) {
+        match a.next_move {
+            ACTIVATE => {
+                Self::f_mut(g, m).orb_active_count = 6;
+                let d = g.player.c.hp / 12 + 1;
+                abstract_monster::set_move(g, m, DIVIDER, Intent::Attack, d, 6, true);
+                return;
+            }
+            DIVIDER => Self::f_mut(g, m).orb_active_count = 0,
+            INFERNO => {
+                let f = Self::f_mut(g, m);
+                f.burn_upgraded = true;
+                f.orb_active_count = 0;
+            }
+            TACKLE | INFLAME | SEAR => {
+                let f = Self::f_mut(g, m);
+                f.orb_active_count += 1;
+                if f.orb_active_count == 6 {
+                    set_inferno(g, m);
+                }
+            }
+            _ => return,
+        }
+        crate::move_dist::then_roll(g, m);
+    }
+
     /// `takeTurn()` (:133-214).
     fn take_turn(g: &mut Game, m: MonRef) {
         let me = Creature::Monster(m);

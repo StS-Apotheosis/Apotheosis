@@ -46,9 +46,9 @@ def enum_code(name: str, value: str) -> int:
 
 #: The world stride of the determinization seeds (the golden ratio, odd; the search's ``WORLD_STRIDE``).
 GOLDEN = np.uint64(0x9E3779B97F4A7C15)
-#: The tables the row hash covers (``schema.rs``: ``HASHED_TABLES``; 16 from schema 1.23, 17 since 2.0, whose
-#: ``orbs`` is the last of them; ``test_preview.py`` checks it against the schema's table list).
-HASHED_TABLES = 17
+#: The tables the row hash covers (``schema.rs``: ``HASHED_TABLES``; 16 from schema 1.23, 17 since 2.0 (``orbs``), 18
+#: since 2.1, whose ``intents`` is the last of them; ``test_preview.py`` checks it against the schema's table list).
+HASHED_TABLES = 18
 
 
 def splitmix64(x: np.ndarray) -> np.ndarray:

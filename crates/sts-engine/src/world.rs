@@ -15,8 +15,12 @@
 //! build before their fight); a combat event's pre-drawn reward relics and gold; Colosseum's
 //! hidden potion roll (`know.potion_roll`, its part of `blizzardPotionMod`); the hidden card
 //! rarities' part of `cardBlizzRandomizer` (the counter itself while `know.card_roll` holds a
-//! record); in combat the order of the draw pile's unknown positions. Everything else is the
-//! same in every world.
+//! record); in combat the order of the draw pile's unknown positions, and under Runic Dome the
+//! current move of each monster the player's belief leaves open (`crate::move_dist`'s
+//! `P(now)` with more than one outcome: the move, the history's last entry and the intent's
+//! copies, sampled per world), and with or without it the base damage a monster rolled at
+//! construction while the player has not seen it (a Louse's bite, a Darkling's Nip:
+//! `crate::determinize::unseen_roll`). Everything else is the same in every world.
 //!
 //! **The signature** has two halves, either of which changing says "this line may depend on the
 //! world":
@@ -33,6 +37,40 @@
 //!   action may read the draw pile) or holds an event with private pre-rolled state, and at a
 //!   step of a game the engine has stopped (`Game::error`: a regeneration that fails stops one
 //!   world's game alone).
+//!
+//! **A sampled move's readers** ([`WorldRead::MonsterMove`], [`mark_move_read`]). Under Runic
+//! Dome the observation shows no intent (its one read of an intent there, `gold_at_risk`'s
+//! `intent == ESCAPE`, is of a move that is certain in every belief: a thief's ESCAPE follows
+//! its Smoke Bomb); game logic reads a monster's current move at these sites, each
+//! marked while the move is one the determinizer samples
+//! ([`crate::determinize::samples_move`]: a public test, the same in every world): the
+//! dispatcher of `takeTurn` (`monsters::take_turn`: every class switches on `nextMove`; the
+//! action manager's read of `intent` for the move's name sits right before it), a roll that
+//! replaces a move never executed (`abstract_monster::roll_move`: the script's `lastMove` reads
+//! the history's last entry; Writhing Mass's Reactive), the three cards that read the target's
+//! intent (Spot Weakness, Go for the Eyes, Fear No Evil), `GainBlockRandomMonsterAction` (the
+//! Shield Gremlin's: the other monsters' `intent != ESCAPE`), the large slimes' split trigger
+//! and Darkling's `damage` (`nextMove != SPLIT`, `!= COUNT`). One read is left unmarked:
+//! `AbstractMonster.applyPowers` recomputes `intentDmg` from the move's base damage, a field of
+//! the sampled intent itself that no game logic reads (`takeTurn` reads the `damage` list). A
+//! test scans the sources for the fields' names (`tests/it/dome_worlds.rs`). In a fight every
+//! pass is marked anyway ([`WorldRead::Combat`]); this mark says which lines passed a monster's
+//! turn, and it is where the free-kill guard notes a hidden read (`crate::free_kill`).
+//!
+//! **An unseen rolled amount's readers** ([`WorldRead::RolledDamage`], [`mark_roll_read`]).
+//! The base damage a Louse or a Darkling rolled at construction sits in the class's field, in
+//! one entry of the monster's `damage` list and in every move of that attack the script set;
+//! until the player has seen it (`monsters::MonsterKnow::rolled_seen`) a world holds a value
+//! drawn again. Two places make it count, each marked while it is unseen: the dispatcher of
+//! `takeTurn` when the executed move is that attack (the `DamageAction` it queues reads the
+//! entry's `output`: the hit; a hidden read for the free-kill guard too), and the intent's
+//! number computed while intents are drawn (`abstract_monster::rolled_shown`, from
+//! `createIntent` and `applyPowers`: the number goes on screen, which changes what a line
+//! shows and nothing a play does, so it is a mark and no hidden read, as a re-picked intent).
+//! The copies are not reads: a script's `setMove` with the entry's base, `applyPowers`'
+//! recomputation of the entry's `output`, and under Runic Dome `createIntent`'s number, which
+//! nothing shows. No file but the class's own names the field (a test scans the sources,
+//! `tests/it/determinize.rs`), so the class's script and turn are the amount's only readers.
 //!
 //! The marks never decrease in play and are copied by `clone`; the determinizer puts them back
 //! as it found them (its regeneration runs the game's own generators, whose draws and pops are
@@ -88,6 +126,12 @@ pub enum WorldRead {
     /// A pass of the engine that began or ended with the room in COMBAT: any action may read the
     /// draw pile's order.
     Combat,
+    /// A monster's current move read while it is one the determinizer samples (Runic Dome, a
+    /// belief of more than one outcome, the move not yet executed; module docs).
+    MonsterMove,
+    /// A base damage rolled at a monster's construction read while the player has not seen it
+    /// (the attack's hit, its intent's number put on screen; module docs).
+    RolledDamage,
     /// A step of a game whose `error` is set (`settle` returns it before any pass): the episode
     /// the engine stopped. A determinization's own regeneration can stop one world's game (a
     /// list's roll that fails under a content mask), which no other world's line then shares.
@@ -95,7 +139,7 @@ pub enum WorldRead {
 }
 
 /// The kinds of read ([`WorldRead`]'s variants).
-pub const WORLD_READS: usize = 14;
+pub const WORLD_READS: usize = 16;
 
 impl WorldRead {
     pub const ALL: [WorldRead; WORLD_READS] = [
@@ -112,6 +156,8 @@ impl WorldRead {
         WorldRead::Colorless,
         WorldRead::HiddenReward,
         WorldRead::Combat,
+        WorldRead::MonsterMove,
+        WorldRead::RolledDamage,
         WorldRead::Error,
     ];
 
@@ -131,6 +177,8 @@ impl WorldRead {
             WorldRead::Colorless => "mark_colorless",
             WorldRead::HiddenReward => "mark_hidden_reward",
             WorldRead::Combat => "mark_combat",
+            WorldRead::MonsterMove => "mark_monster_move",
+            WorldRead::RolledDamage => "mark_rolled_damage",
             WorldRead::Error => "mark_error",
         }
     }
@@ -170,9 +218,47 @@ pub fn mark(g: &mut Game, r: WorldRead) {
     g.world.mark(r);
 }
 
+/// A read of monster `m`'s current move by game logic (module docs, "A sampled move's readers"):
+/// marked when the move is one the determinizer samples, and then a hidden read for the
+/// free-kill guard too (`crate::free_kill`: a play that reads it before its kill is not free).
+/// The guard notes a read of a move with no recorded belief as well
+/// ([`crate::determinize::unseen_move`]: a state read in the middle of a fight; no world samples
+/// it, so it is no mark, but the player never saw it either). One flag test in a game without
+/// Runic Dome.
+#[inline]
+pub fn mark_move_read(g: &mut Game, m: crate::monsters::MonRef) {
+    if g.mons.hidden {
+        if crate::determinize::samples_move(g, m) {
+            mark(g, WorldRead::MonsterMove);
+            if g.fk.on {
+                crate::free_kill::note_read(g, crate::free_kill::HiddenRead::MonsterMove);
+            }
+        } else if g.fk.on && crate::determinize::unseen_move(g, m) {
+            crate::free_kill::note_read(g, crate::free_kill::HiddenRead::MonsterMove);
+        }
+    }
+}
+
+/// A read of a base damage rolled at construction that the player has not seen (module docs,
+/// "An unseen rolled amount's readers"; the callers test `rolled_seen`): the number its
+/// intent puts on screen.
+#[inline]
+pub fn mark_roll_read(g: &mut Game) {
+    mark(g, WorldRead::RolledDamage);
+}
+
+/// [`mark_roll_read`] at the attack's hit: a hidden read for the free-kill guard too.
+#[inline]
+pub fn mark_roll_hit(g: &mut Game) {
+    mark(g, WorldRead::RolledDamage);
+    if g.fk.on {
+        crate::free_kill::note_read(g, crate::free_kill::HiddenRead::RolledDamage);
+    }
+}
+
 /// The digest columns of [`world_detail`]: the seed, the 13 streams (in [`Stream::ALL`]'s
 /// order), R-COURIER's stream, `NeowEvent.rng`, then the structures.
-pub const WORLD_DIGESTS: usize = 26;
+pub const WORLD_DIGESTS: usize = 28;
 /// The columns of [`world_detail`]: the digests, then one count per [`WorldRead`].
 pub const WORLD_DETAIL: usize = WORLD_DIGESTS + WORLD_READS;
 
@@ -190,6 +276,8 @@ const D_POTION: usize = 22;
 const D_CARD: usize = 23;
 const D_REWARDS: usize = 24;
 const D_DRAW: usize = 25;
+const D_MOVES: usize = 26;
+const D_ROLLS: usize = 27;
 
 /// The names of [`world_detail`]'s columns.
 pub const WORLD_DETAIL_NAMES: [&str; WORLD_DETAIL] = [
@@ -219,6 +307,8 @@ pub const WORLD_DETAIL_NAMES: [&str; WORLD_DETAIL] = [
     "card_roll",
     "hidden_rewards",
     "draw_pile",
+    "monster_moves",
+    "rolled_damage",
     "mark_draw",
     "mark_seed",
     "mark_encounter_list",
@@ -232,6 +322,8 @@ pub const WORLD_DETAIL_NAMES: [&str; WORLD_DETAIL] = [
     "mark_colorless",
     "mark_hidden_reward",
     "mark_combat",
+    "mark_monster_move",
+    "mark_rolled_damage",
     "mark_error",
 ];
 
@@ -383,6 +475,35 @@ pub fn world_detail(g: &Game) -> [u64; WORLD_DETAIL] {
         h = fold(h, c.0 as u64);
     }
     d[D_DRAW] = h;
+    // The monsters' current moves the determinizer samples (Runic Dome: 0 without it, and when
+    // every belief is certain), in the beliefs' order (the order of the sets: public).
+    if g.mons.hidden {
+        let mut h = 0u64;
+        for b in &g.mons.beliefs {
+            if !crate::determinize::samples_move(g, b.m) {
+                continue;
+            }
+            h = fold(h ^ 15, b.m.0 as u64);
+            if let Some(mv) = crate::determinize::monster(g, b.m).and_then(|mo| mo.move_) {
+                h = fold(h, mv.next_move as u8 as u64);
+                h = fold(h, mv.intent as u64);
+                h = fold(h, mv.base_damage as u32 as u64);
+                h = fold(h, mv.multiplier as u32 as u64);
+                h = fold(h, mv.is_multi_damage as u64);
+            }
+        }
+        d[D_MOVES] = h;
+    }
+    // The base damages rolled at construction that a world draws again (0 with none unseen),
+    // in the group's order, the monsters a queued spawn holds after it.
+    let mut h = 0u64;
+    for mo in g.mons.list.iter().chain(&g.mons.pending) {
+        if let Some((r, _)) = crate::determinize::unseen_roll(g, mo) {
+            h = fold(h ^ 16, mo.r.0 as u64);
+            h = fold(h, mo.damage[r.slot].base as u32 as u64);
+        }
+    }
+    d[D_ROLLS] = h;
     d[WORLD_DIGESTS..].copy_from_slice(&g.world.n);
     d
 }

@@ -208,6 +208,7 @@ impl PyEnvEpisode {
         table(py, &d, &schema::T_NEXT_HAND, &o.next_hand)?;
         table(py, &d, &schema::T_ACT_DECK, &o.act_deck)?;
         table(py, &d, &schema::T_ORBS, &o.orbs)?;
+        table(py, &d, &schema::T_INTENTS, &o.intents)?;
         table(py, &d, &schema::T_COUNTS, &o.counts)?;
         table(py, &d, &schema::T_HASHES, &o.hashes)?;
         Ok(d)

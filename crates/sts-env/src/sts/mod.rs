@@ -242,6 +242,24 @@
 //!   never meets the portal is the same bit for bit under either setting; one that meets it
 //!   differs only from that choice on. The potion verbs (legal at the page as at every
 //!   decision) wait for the next decision, as at a single-legal step.
+//! - **Runic Dome forced** ([`StsConfig::force_runic_dome`], a training and measurement rule of
+//!   the Runic Dome chapter, 2026-12-11, docs/research/2026-12-11-runic-dome-intent-tokens-handoff.md
+//!   "how to get the network unstuck" step 1; a fraction, **default 0: off**; no schema change):
+//!   in an episode [`force_dome_selected`] selects (a function of the episode's seed, as the env
+//!   keeps it in its spec, and the fraction alone: nested in the fraction), at every boss chest's
+//!   relic choice (a BOSS_RELIC decision: after the Act-1 and Act-2 bosses; Neow's boss swap is
+//!   no such decision, its relic a draw at the click, J:neow/NeowReward.java:264-268) that
+//!   offers Runic Dome as a legal option while the player does not hold it,
+//!   [`EnvGame::forced_action`] picks Dome ([`StsGame::forced_dome_pick`]): one auto-step, an
+//!   input of the episode's log like the gold claim (the export replays it), so the agent is not
+//!   asked at that decision and its next row is the chest room's Proceed (a MAP decision) with
+//!   Dome held. Nothing else changes: a chest without Dome is the agent's as always, and an
+//!   episode the rule does not select, or one that never meets a chest offering Dome, is the
+//!   same bit for bit. A search-pool copy and a determinized world carry the selection (the
+//!   spec's seed is copied with the episode, and the determinizer reseeds the engine's
+//!   `Game::seed`, not the spec's). Inert in combat episodes (no chest). Never inherited by an
+//!   evaluation: python/sts_train/eval.py's `without_key_forfeit`, the derivation of every
+//!   evaluation-side config from a stored one, drops the key.
 //!
 //! **Allocation.** A step that does not start an episode allocates nothing fresh: the engine's
 //! decision path reuses its buffers (its own gate, `sts-engine/tests/it/alloc.rs`), and so do the
@@ -261,6 +279,7 @@ pub mod exam;
 pub mod export;
 pub mod forfeit;
 pub mod guard;
+pub mod intents;
 pub mod mask;
 pub mod meta;
 pub mod paths;
@@ -511,6 +530,22 @@ pub struct StsConfig {
     /// and export line is the env's of before, bit for bit, and the config's `Debug`
     /// (`config_repr`, a crash repro's `game_config`) leaves the field out.
     pub dome_intents_shown: bool,
+    /// Runic Dome forced (a **training and measurement rule**: stage 4 of the Runic Dome chapter,
+    /// 2026-12-11, docs/research/2026-12-11-runic-dome-intent-tokens-handoff.md "how to get the
+    /// network unstuck" step 1, so that Dome fights exist on the policy's own decks without its
+    /// consent; at 1.0 the chapter's gauge, "Dome forced" against the policy's own pick; module
+    /// docs "Runic Dome forced"; `0.0..=1.0`, **default 0.0: off**): the fraction of the episodes
+    /// the rule selects, by [`force_dome_selected`] on the episode's seed (a seed selected at a
+    /// fraction is selected at every larger one). In a selected episode, at every BOSS_RELIC
+    /// decision whose legal options hold Runic Dome while the player does not,
+    /// [`EnvGame::forced_action`] picks it ([`StsGame::forced_dome_pick`]): an auto-step, an
+    /// engine input of the episode's log like the gold claim. No schema change: off (or an
+    /// episode not selected, or one whose chests never offer Dome) every episode, observation,
+    /// hash and export line is the env's of before, bit for bit, and the config's `Debug`
+    /// (`config_repr`, a crash repro's `game_config`) leaves the field out while it is 0. Inert in
+    /// combat episodes (no chest). Never in an evaluation derived from a stored config
+    /// (python/sts_train/eval.py's `without_key_forfeit` drops it); an explicit config may set it.
+    pub force_runic_dome: f64,
     /// Cards added to every episode's deck after the starter's cards (the Ironclad's ten; the
     /// class's, [`starter_deck_len`]), in this order
     /// (every sampler; default none). A curriculum and test knob: [`StsConfig::with_selects`]
@@ -602,6 +637,7 @@ impl Default for StsConfig {
             run_ends_at_kill: true,
             secret_portal_decline: true,
             dome_intents_shown: false,
+            force_runic_dome: 0.0,
             deck_extra: Vec::new(),
             relics_extra: Vec::new(),
             potions: Vec::new(),
@@ -616,10 +652,10 @@ impl Default for StsConfig {
 }
 
 /// The derived `Debug`'s text, field by field in declaration order, with `character` written
-/// (first) only for another class than the Ironclad and `dome_intents_shown` (in its place) only
-/// when on: `config_repr` and a crash repro's `game_config` of every config that sets neither
-/// keep their bytes. The destructuring names every field without `..`, so a field added to the
-/// struct and not here fails to compile.
+/// (first) only for another class than the Ironclad, `dome_intents_shown` (in its place) only
+/// when on and `force_runic_dome` (after it) only when nonzero: `config_repr` and a crash repro's
+/// `game_config` of every config that sets none of them keep their bytes. The destructuring
+/// names every field without `..`, so a field added to the struct and not here fails to compile.
 impl fmt::Debug for StsConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let StsConfig {
@@ -643,6 +679,7 @@ impl fmt::Debug for StsConfig {
             run_ends_at_kill,
             secret_portal_decline,
             dome_intents_shown,
+            force_runic_dome,
             deck_extra,
             relics_extra,
             potions,
@@ -680,6 +717,9 @@ impl fmt::Debug for StsConfig {
             .field("secret_portal_decline", secret_portal_decline);
         if *dome_intents_shown {
             d.field("dome_intents_shown", dome_intents_shown);
+        }
+        if *force_runic_dome != 0.0 {
+            d.field("force_runic_dome", force_runic_dome);
         }
         d.field("deck_extra", deck_extra)
             .field("relics_extra", relics_extra)
@@ -1248,6 +1288,14 @@ impl StsConfig {
                     .into(),
             );
         }
+        // (Inert in combat episodes, as the out-of-combat rules are: not refused there.)
+        if !(0.0..=1.0).contains(&self.force_runic_dome) {
+            return Err(format!(
+                "force_runic_dome {} not in 0..=1 (the fraction of the episodes whose boss chests \
+                 pick Runic Dome)",
+                self.force_runic_dome
+            ));
+        }
         if self.final_act == Some(true) && !self.episode.plays_on() {
             return Err(
                 "final_act applies to act and run episodes (episode = \"act\" or \"run\")".into(),
@@ -1773,6 +1821,29 @@ pub fn match_game_pick(face_down: &[bool]) -> Option<usize> {
 /// under [`StsConfig::secret_portal_decline`].
 pub const SECRET_PORTAL_LEAVE: u8 = 1;
 
+/// Salt of [`force_dome_selected`]'s draw (a stream of the env's own, separate from every game
+/// stream and from the samplers', the potions' and the Neow start's).
+pub const FORCE_DOME_SALT: u64 = 0x6672_635f_646f_6d65; // "frc_dome"
+
+/// Whether [`StsConfig::force_runic_dome`] at `fraction` selects the episode of `seed` (module
+/// docs "Runic Dome forced"): a uniform draw in `[0, 1)` from the seed, 53 bits of
+/// `SplitMix(splitmix64(seed ^ FORCE_DOME_SALT)).next_u64()` (the construction of
+/// [`act::neow_start`], with a salt of its own), is below `fraction`. So `0.0` selects no
+/// episode, `1.0` every one, and the selections are nested: a seed selected at a fraction is
+/// selected at every larger one (runs at different fractions agree on their common games). A
+/// function of the seed alone, as the env keeps it in the episode's spec (`CombatSpec::seed`,
+/// the `u64` episode seed as `i64`), so a game is the same game wherever and whenever it is
+/// played, resumed, copied or determinized. `sts_env.force_dome_selected` in Python.
+pub fn force_dome_selected(seed: u64, fraction: f64) -> bool {
+    if fraction.is_nan() || fraction <= 0.0 {
+        return false;
+    }
+    let x = crate::seed::SplitMix(crate::seed::splitmix64(seed ^ FORCE_DOME_SALT)).next_u64();
+    // 53 random bits as a double in [0, 1): exact, and below 1.0 always.
+    let u = (x >> 11) as f64 / (1u64 << 53) as f64;
+    u < fraction
+}
+
 impl Phase {
     fn live(self) -> bool {
         matches!(self, Phase::At(_))
@@ -2199,6 +2270,10 @@ pub struct StsGame {
     /// FORFEIT end, 0 before it or without one.
     forfeit_keys: u8,
     enc: EncodeScratch,
+    /// Each monster's `P(next)` behind the `intents` table (schema 2.1, [`intents`]): the
+    /// episode's, cleared at its start and copied with it; a search-pool slot's is its worker
+    /// thread's table.
+    intents: Box<intents::IntentsCache>,
     /// The refreshed card values of the current observation ([`refresh`]): per `encode`, never
     /// copied with the episode.
     fresh: refresh::Refreshed,
@@ -2294,6 +2369,12 @@ impl StsGame {
     /// [`PublicView`].
     pub fn game(&self) -> &Game {
         &self.g
+    }
+
+    /// The intents cache's lookups so far: `(answered from the cache, computed)` (schema 2.1,
+    /// [`intents::IntentsCache`]; for tests and cost reports).
+    pub fn intents_lookups(&self) -> (u64, u64) {
+        (self.intents.hits, self.intents.misses)
     }
 
     /// Mutable engine game, for tests that perturb hidden state.
@@ -2528,6 +2609,8 @@ impl StsGame {
         self.forfeit_keys = 0;
         // The bags' cache names its lists' contents within one game only.
         self.enc.clear_bags();
+        // The intents' cache its monsters likewise.
+        self.intents.clear();
         let d = run_until_decision(&mut self.g);
         let mut scratch = [0i32; crate::schema::EVENTS];
         self.settled(d, &mut scratch);
@@ -3191,6 +3274,32 @@ impl StsGame {
             })
     }
 
+    /// Runic Dome's pick under [`StsConfig::force_runic_dome`] (module docs "Runic Dome forced"):
+    /// at a BOSS_RELIC decision of an episode the rule selects ([`force_dome_selected`] on the
+    /// spec's seed, the episode's: never the engine's `Game::seed`, which a determinized world
+    /// reseeds), with the player not holding Dome, the CHOOSE_OPTION of the screen's Runic Dome
+    /// (the engine's `opt i`, relic `i` of the boss relic screen, J:screens/select/
+    /// BossRelicSelectScreen.java:372-407) when that option is legal; `None` otherwise (the rule
+    /// off, the episode not selected, another decision, no Dome on the screen). Reads the
+    /// decision's mask (refreshed here when stale).
+    pub fn forced_dome_pick(&mut self) -> Option<Action> {
+        if self.phase != Phase::At(DecisionKind::BossRelic)
+            || !force_dome_selected(self.spec.seed as u64, self.cfg.force_runic_dome)
+            || sts_engine::characters::abstract_player::has_relic(&self.g, RelicId::RunicDome)
+        {
+            return None;
+        }
+        let i = self
+            .g
+            .ui
+            .boss_relic
+            .relics
+            .iter()
+            .position(|r| r.id == RelicId::RunicDome)?;
+        self.refresh_legal();
+        (i < OPTION_ROWS && self.option_enabled[i]).then_some(Action::ChooseOption { row: i as u8 })
+    }
+
     /// Every potion slot full and no Sozu: a potion offered now can only be dropped
     /// (`obtainPotion` fails with no `PotionSlot` left, J:characters/AbstractPlayer.java:2434-2455;
     /// under Sozu a reward's claim and a shop's purchase only flash the relic,
@@ -3469,6 +3578,10 @@ impl EnvGame for StsGame {
     /// same either way.
     fn mark_pool_slot(&mut self) {
         self.enc.use_thread_paths();
+        // Likewise each monster's `P(next)` behind the `intents` table (schema 2.1): a leaf
+        // past END TURN holds monster states its root never held, and a worker thread's other
+        // leaves mostly hold the same few ([`intents::IntentsCache::use_thread_table`]).
+        self.intents.use_thread_table();
     }
 
     fn free_kill_probe(&mut self, policy: i32, audit: bool, out: &mut [i32]) {
@@ -3543,6 +3656,7 @@ impl EnvGame for StsGame {
             exam_max_hp: 0,
             forfeit_keys: 0,
             enc: EncodeScratch::new(),
+            intents: Box::default(),
             fresh: refresh::Refreshed::default(),
             guard: HandDmgGuard::new(),
             fk: cfg.free_kill.then(|| Box::new(free_kill::Detector::new())),
@@ -3555,6 +3669,8 @@ impl EnvGame for StsGame {
         let mut lap = Lap::start();
         // The bags' cache names its lists' contents within an episode only (schema 1.19).
         self.enc.clear_bags();
+        // So does the intents' cache its monsters (schema 2.1).
+        self.intents.clear();
         self.scenario = Self::fill_spec(
             &self.cfg,
             &self.sampler,
@@ -3669,17 +3785,35 @@ impl EnvGame for StsGame {
         self.forfeit_keys = src.forfeit_keys;
         // The bags' cache is the episode's (schema 1.19): a leaf starts from its root's bags.
         self.enc.copy_bags_from(&src.enc);
+        // So is the intents' cache (schema 2.1; a search-pool slot takes none: its worker
+        // thread's table answers).
+        self.intents.copy_from(&src.intents);
     }
 
     /// [`sts_engine::determinize::determinize`] on the engine game, at any decision of a
     /// combat, act or run episode in Acts 1-4 (the run-level determinizer,
     /// docs/research/2026-10-04-stage3-design.md §2; Acts 2-3 since M5, Act 4 under the final act
-    /// since A4-E). Refused in combat under
-    /// Runic Dome: the monsters' rolled moves are hidden there and
-    /// the determinizer does not re-roll them yet, so a search from such a state would play
-    /// against the true moves; out of combat no move is rolled, and the next fight's are rolled
-    /// on the determinized streams. Refused whatever [`StsConfig::dome_intents_shown`] says (the
-    /// option changes the observation alone).
+    /// since A4-E). In combat under Runic Dome the monsters' rolled moves are hidden, and a
+    /// world holds, for each monster whose move the player cannot tell, a move drawn from the
+    /// player's belief about it (`sts_engine::move_dist`'s `P(now)`; the determinizer's module
+    /// docs, "Under Runic Dome"), so a search from such a state plays against the moves' odds,
+    /// never the true ones. The observation is the root's in every world (the intent columns
+    /// show HIDDEN there). Refused where a monster's move cannot be drawn soundly
+    /// ([`sts_engine::determinize::dome_refusal`], whose reason the error carries): a monster
+    /// with no recorded belief (a state adopted or given Runic Dome in the middle of a fight), a
+    /// class whose move distributions are not audited yet, a belief that is not exact. Out of
+    /// combat no move is rolled, and the next fight's are rolled on the determinized streams.
+    /// Under the research-only [`StsConfig::dome_intents_shown`] every combat root under Runic
+    /// Dome is refused, as before the worlds sampled moves: the option draws the true intents,
+    /// which a world's sampled move would contradict (the option changes the observation
+    /// alone). The `aux0`/`aux1` columns of a field a hidden roll writes (Champ's `forgeTimes`,
+    /// the Bronze Orb's `usedStasis`) show the value as of the last executed move
+    /// ([`view::PublicView::public_aux`]), the same in every world, so such a root is taken
+    /// as any other (until schema 2.1 it was refused). With or without Runic Dome a world also
+    /// holds, for a base damage a monster rolled at construction and the player has not seen
+    /// (a Louse's bite, a Darkling's Nip), an amount drawn again
+    /// (`sts_engine::determinize::unseen_roll`); the observation shows the range's midpoint
+    /// for it either way.
     fn determinize(&mut self, seed: u64) -> Result<(), String> {
         if !sts_engine::determinize::supports(&self.g) {
             return Err(format!(
@@ -3687,12 +3821,19 @@ impl EnvGame for StsGame {
                 self.g.act_num
             ));
         }
-        if self.g.room.phase == RoomPhase::Combat
+        if let Some(why) = sts_engine::determinize::dome_refusal(&self.g) {
+            return Err(format!(
+                "Runic Dome hides the monsters' rolled moves, and {why}: no search from this \
+                 state"
+            ));
+        }
+        if self.cfg.dome_intents_shown
+            && self.g.room.phase == RoomPhase::Combat
             && sts_engine::characters::abstract_player::has_relic(&self.g, RelicId::RunicDome)
         {
             return Err(
-                "Runic Dome hides the monsters' rolled moves, which the determinizer does not \
-                 re-roll yet: no search from this state"
+                "Runic Dome hides the monsters' rolled moves, and `sts.dome_intents_shown` \
+                 draws them: a world's sampled move would show: no search from this state"
                     .into(),
             );
         }
@@ -3818,6 +3959,19 @@ impl EnvGame for StsGame {
             &mut self.enc,
             obs,
         );
+        // The monsters' intents as distributions (schema 2.1, [`intents`]): from the engine game
+        // itself (`P(next)` runs the scripts on the monsters and puts them back), a function of
+        // the public state alone (the non-interference tests, `tests/it/sts_intents.rs`).
+        {
+            let mut lap = Lap::start();
+            intents::write(
+                &mut self.g,
+                self.cfg.dome_intents_shown,
+                &mut self.intents,
+                obs,
+            );
+            lap.mark(Sec::EncIntents);
+        }
         // The free-kill export (schema 1.17, behind `free_kill`): computed from the engine game
         // itself, not through `PublicView` (the clones settle real plays), yet a function of the
         // public state alone (the hidden-read guard; the leak test, `sts_engine::free_kill`).
@@ -3895,9 +4049,15 @@ impl EnvGame for StsGame {
     ///   Keep by rule");
     /// - with [`StsConfig::secret_portal_decline`] (on by default), at the Secret Portal's first
     ///   page the leave button ([`SECRET_PORTAL_LEAVE`]: the rule of module docs "The Secret
-    ///   Portal by rule"; [`StsGame::at_secret_portal_choice`]).
+    ///   Portal by rule"; [`StsGame::at_secret_portal_choice`]);
+    /// - with [`StsConfig::force_runic_dome`] (0 by default: off), at a BOSS_RELIC decision of an
+    ///   episode the rule selects, Runic Dome when the screen offers it ([`StsGame::forced_dome_pick`]:
+    ///   the rule of module docs "Runic Dome forced").
     fn forced_action(&mut self) -> Option<Action> {
         match self.phase {
+            Phase::At(DecisionKind::BossRelic) if self.cfg.force_runic_dome > 0.0 => {
+                self.forced_dome_pick()
+            }
             Phase::At(DecisionKind::Event)
                 if self.cfg.secret_portal_decline && self.at_secret_portal_choice() =>
             {

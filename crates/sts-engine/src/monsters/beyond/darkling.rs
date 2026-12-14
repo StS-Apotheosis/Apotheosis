@@ -75,6 +75,10 @@ const LEAF_NIP_AFTER_HARDEN: usize = 6;
 const LEAF_NIP: usize = 7;
 const LEAF_NIP_REROLL: usize = 8;
 
+/// `nipDmg`'s roll (:71-76): `monsterHpRng.random(7, 11)`, from A2 `random(9, 13)`.
+const NIP_ROLL: (i32, i32) = (7, 11);
+const NIP_ROLL_A2: (i32, i32) = (9, 13);
+
 /// `new Darkling(x, y)` (:58-81); the monster joins the current group. `firstMove`'s initialiser
 /// (true) runs after `super(…)`. Two `monsterHpRng` draws: `setHp`, then `nipDmg`'s
 /// `random(7, 11)` (`random(9, 13)` from A2).
@@ -95,14 +99,14 @@ pub fn new(g: &mut Game, x: f32, _y: f32) -> MonRef {
     let (chomp_dmg, nip_dmg) = if g.ascension_level >= 2 {
         let nip = rng!(
             g,
-            MonsterHpRng.random_range(9, 13),
+            MonsterHpRng.random_range(NIP_ROLL_A2.0, NIP_ROLL_A2.1),
             site!("Darkling#<init>")
         );
         (9, nip)
     } else {
         let nip = rng!(
             g,
-            MonsterHpRng.random_range(7, 11),
+            MonsterHpRng.random_range(NIP_ROLL.0, NIP_ROLL.1),
             site!("Darkling#<init>")
         );
         (8, nip)
@@ -142,6 +146,26 @@ impl MonsterClass for Darkling {
     const PORTED: bool = true;
     type Fields = Fields;
 
+    /// Not Java: NIP's base damage is `nipDmg`, rolled in the constructor (:71-76) and shown
+    /// only by NIP's intent or hit (CHOMP's is the ascension's).
+    fn rolled_damage(g: &Game) -> Option<crate::monsters::RolledDamage> {
+        let (lo, hi) = if g.ascension_level >= 2 {
+            NIP_ROLL_A2
+        } else {
+            NIP_ROLL
+        };
+        Some(crate::monsters::RolledDamage {
+            mv: NIP,
+            lo,
+            hi,
+            slot: 1,
+        })
+    }
+
+    fn rolled_field(f: &mut Fields) -> Option<&mut i32> {
+        Some(&mut f.nip_dmg)
+    }
+
     /// The class's move constants by Java name (checked against
     /// `generated::monsters::MOVES` by a test).
     const MOVE_CONSTS: &'static [(&'static str, i8)] = &[
@@ -166,6 +190,32 @@ impl MonsterClass for Darkling {
         "nip",
         "nip_reroll",
     ];
+
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` draws nothing but its rerolls
+    /// (the helpers) and reads `halfDead`, `firstMove` (cleared by the first roll),
+    /// `lastMove`/`lastTwoMoves` and its list position (the screen's order). `takeTurn` changes
+    /// no field it reads and always queues the roll, but REINCARNATE's "REVIVE" clears
+    /// `halfDead` before that roll: [`Darkling::script_after`]. The one trigger is public: the
+    /// hit that brings it to 0 HP (`damage`) sets COUNT with its intent at once and again by a
+    /// `SetMoveAction` (two history entries, which no `lastMove`/`lastTwoMoves` of the script
+    /// can match). **A half-dead Darkling is live for the distributions** (the game still
+    /// draws its intent): COUNT, then the roll's REINCARNATE (`halfDead`), then the script
+    /// again. A Darkling brought to 0 HP in its own turn (thorns) rolls REINCARNATE behind its
+    /// attack and is set back to COUNT by the queued `SetMoveAction`: a roll and a trigger, in
+    /// the game's order. Hidden input: `nipDmg` is rolled at construction (`monsterHpRng`), and
+    /// a NIP outcome carries it as `base_damage`; the odds do not read it.
+    const MOVE_DIST_AUDITED: bool = true;
+
+    /// Not Java (`crate::move_dist`): REINCARNATE queues `ChangeStateAction(this, "REVIVE")`
+    /// (:122; `halfDead` cleared, :181-182) ahead of its `RollMoveAction`, so the roll behind it
+    /// runs the script of a live Darkling: the probe's hint says so to `getMove`. Every move is
+    /// followed by the roll (after COUNT: REINCARNATE, the Darkling still half dead).
+    fn script_after(g: &mut Game, m: MonRef, a: &crate::monsters::EnemyMoveInfo) {
+        if a.next_move == REINCARNATE {
+            crate::move_dist::set_hint(g, 1);
+        }
+        crate::move_dist::then_roll(g, m);
+    }
 
     /// `usePreBattleAction()` (:84-87): the room's `cannotLose` set at once (not an action), then
     /// Regrow for itself (the three-argument ApplyPowerAction: the stack amount is the power's
@@ -250,7 +300,9 @@ impl MonsterClass for Darkling {
     /// with `aiRng.random(0, 99)`. `lastIndexOf(this)` is its list position (the object is listed
     /// once).
     fn get_move(g: &mut Game, m: MonRef, num: i32) {
-        if g.mons.get(m).c.half_dead {
+        // Not Java: `&& hint == 0`, a hypothetical REINCARNATE's "REVIVE" before this roll
+        // (`crate::move_dist`; 0 in every real call).
+        if g.mons.get(m).c.half_dead && crate::move_dist::hint(g) == 0 {
             cov_leaf!(g, ID, LEAF_REINCARNATE);
             abstract_monster::set_move_named(g, m, REINCARNATE, Intent::Buff);
         } else if Self::f(g, m).first_move {
@@ -329,6 +381,9 @@ impl MonsterClass for Darkling {
             // logger.info: not modelled
             let all_dead = !g.mons.list.iter().any(|o| o.id == ID && !o.c.half_dead);
             if !all_dead {
+                // Not Java (`crate::world`): `nextMove` is read here, which a world may have
+                // sampled.
+                crate::world::mark_move_read(g, m);
                 if g.mons.get(m).next_move != COUNT {
                     abstract_monster::set_move_named(g, m, COUNT, Intent::Unknown);
                     abstract_monster::create_intent(g, m);

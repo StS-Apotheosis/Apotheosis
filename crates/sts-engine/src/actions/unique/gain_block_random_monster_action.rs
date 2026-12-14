@@ -54,6 +54,17 @@ impl ActionClass for GainBlockRandomMonsterAction {
     fn update(&mut self, g: &mut Game) {
         if self.base.duration == DURATION {
             let source = self.base.source;
+            // Not Java (`crate::world`): the other monsters' intents read below, where a world
+            // may have sampled one (a group that records beliefs: under Runic Dome).
+            if g.mons.hidden {
+                let mut mi = 0;
+                while let Some(m) = g.mons.ref_at(mi) {
+                    mi += 1;
+                    if Some(Creature::Monster(m)) != source {
+                        crate::world::mark_move_read(g, m);
+                    }
+                }
+            }
             let valid = |m: &crate::monsters::Monster| {
                 Some(Creature::Monster(m.r)) != source
                     && m.intent != Intent::Escape

@@ -4,7 +4,8 @@ holds, in numpy, instead of a compiled set-up on the device and one host sync pe
 _from_host`; docs/research/2026-10-17-graph-keys.md §4).
 
 **The sizes** (`HostSizes`): the token counts per variable type are the env's columns (the featurizer's `exists`
-rules, which the env applies row by row: ``monster``, ``card``, ``power``, ``relic``, ``potion``, ``orb`` (schema 2.0), ``option``,
+rules, which the env applies row by row: ``monster``, ``intent`` (schema 2.1; read for a network whose INTENT gate is open alone),
+``card``, ``power``, ``relic``, ``potion``, ``orb`` (schema 2.0), ``option``,
 ``room`` or ``mapnode``/``mapnode_map`` by the encoding's switches, ``action``), a row's tokens their sum plus the fixed types; the
 per-option cross-attention block's counts (``--xattn``, `xattn.counts`) come from the env's per-row bounds tightened
 by the block's kinds (``xrows`` anded with ``scalars.decision_kind`` in the list; every other bound is 0 off a
@@ -39,8 +40,8 @@ K3 = np.uint64(0x94D049BB133111EB)
 LANES, CHUNK = 4, 32
 # The counts table's columns (schema 1.23, `cn` in schema.rs), by name; the token types' columns by the featurizer's
 # names, the block's by `xattn.NAMES` (XTOK and XY recomputed here).
-TOKEN_COLUMNS = {"MONSTER": "monster", "CARD": "card", "POWER": "power", "RELIC": "relic", "POTION": "potion", "ORB": "orb",
-                 "OPTION": "option", "ROOM": "room", "ACTION": "action"}
+TOKEN_COLUMNS = {"MONSTER": "monster", "INTENT": "intent", "CARD": "card", "POWER": "power", "RELIC": "relic", "POTION": "potion",
+                 "ORB": "orb", "OPTION": "option", "ROOM": "room", "ACTION": "action"}
 BOUND_COLUMNS = {"XROWS": "xrows", "XUNIT": "xunit", "XOPT": "xopt", "XBASE": "xbase", "XWCARD": "xwcard", "XWRELIC": "xwrelic"}
 AUX_TABLES = ("counts", "hashes")
 # The groups' byte check in the native call (`HostSizes.sizes`): 0 none, 1 serial, 2 parallel (rayon's global pool). Off:
@@ -141,7 +142,9 @@ class HostSizes:
         self.feat = feat
         self.col = dict(schema_cols)  # the counts table's columns by name
         cfg = feat.cfg
-        names = ["MONSTER", "CARD", "POWER", "RELIC", "POTION", "ORB"]  # (ORB: draft 16, schema 2.0's `counts.orb`)
+        # (ORB: draft 16, schema 2.0's `counts.orb`; INTENT: draft 17, schema 2.1's `counts.intent`, counted for a featurizer
+        # that builds the tokens alone: `Featurizer.intents`, an open INTENT gate's)
+        names = ["MONSTER"] + (["INTENT"] if feat.intents else []) + ["CARD", "POWER", "RELIC", "POTION", "ORB"]
         cols = [self.col[TOKEN_COLUMNS[n]] for n in names]
         if cfg.meta:
             names.append("OPTION")

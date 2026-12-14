@@ -13,7 +13,7 @@ use crate::actions::cosmetic::CosmeticClass;
 use crate::actions::game_action_manager::add_to_bottom;
 use crate::cards::damage_info::{DamageInfo, DamageInfoRef};
 use crate::cov_leaf;
-use crate::creature::Creature;
+use crate::creature::{Creature, get_power};
 use crate::game::Game;
 use crate::generated::enums::Intent;
 use crate::generated::ids::MonsterId;
@@ -79,6 +79,27 @@ impl MonsterClass for Transient {
 
     /// The A0 `getMove` leaves (:106-108): always ATTACK.
     const AI_LEAVES: &'static [&'static str] = &["attack"];
+
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` runs once (the spawn's roll, no
+    /// draw); every later move is `takeTurn`'s own set, with `count` raised first, and its Fading
+    /// ends it after the last turn: [`Transient::script_after`]. No trigger sets a move.
+    const MOVE_DIST_AUDITED: bool = true;
+
+    /// Not Java (`crate::move_dist`): the set of `takeTurn()` (:76-77): `count++`, then ATTACK
+    /// for `startingDeathDmg + count * 10`, without a roll. The turn that finds Fading at 1 is
+    /// the last: the power's `duringTurn`, right after `takeTurn`, queues the `SuicideAction`
+    /// (J:powers/FadingPower.java:37-45; the game still sets the move, on a monster about to
+    /// die), so that move has no successor. The power's amount is on screen.
+    fn script_after(g: &mut Game, m: MonRef, a: &crate::monsters::EnemyMoveInfo) {
+        let fading = get_power(g, Creature::Monster(m), fading_power::ID);
+        if a.next_move != ATTACK || fading.is_some_and(|p| g.powers[p].amount == 1) {
+            return;
+        }
+        let f = Self::f_mut(g, m);
+        f.count += 1;
+        let dmg = f.starting_death_dmg + f.count * INCREMENT_DMG;
+        abstract_monster::set_move_dmg(g, m, ATTACK, Intent::Attack, dmg);
+    }
 
     /// `usePreBattleAction()` (:58-66): Fading 5 (6 from A17), then Shifting, each through the
     /// three-argument ApplyPowerAction.

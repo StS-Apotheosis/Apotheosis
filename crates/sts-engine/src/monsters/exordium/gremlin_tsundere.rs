@@ -85,6 +85,48 @@ impl MonsterClass for GremlinTsundere {
     /// The A0 `getMove` leaves, in source order (the names behind `cov_leaf!`).
     const AI_LEAVES: &'static [&'static str] = &["PROTECT"];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` runs once (the spawn's roll:
+    /// PROTECT, no draw but the roll's); every later move is `takeTurn`'s own set, without a draw
+    /// (PROTECT's `GainBlockRandomMonsterAction` draws its target only), at once or by a
+    /// `SetMoveAction` ([`GremlinTsundere::script_after`]). PROTECT reads the other monsters
+    /// (those neither dying nor escaping): as they stand when asked. No trigger sets a move.
+    const MOVE_DIST_AUDITED: bool = true;
+
+    /// Not Java (`crate::move_dist`): the sets of `takeTurn()` (:66-101), with their arguments.
+    /// PROTECT: ESCAPE if `escapeNext` (never true: nothing in the jar calls `escapeNext()`), else
+    /// PROTECT while another monster is alive (the count of the monsters neither dying nor
+    /// escaping, itself included, above 1), else BASH. BASH: BASH (or ESCAPE). ESCAPE: it is gone
+    /// (the game sets ESCAPE once more on the escaping gremlin).
+    fn script_after(g: &mut Game, m: MonRef, a: &crate::monsters::EnemyMoveInfo) {
+        match a.next_move {
+            PROTECT => {
+                let alive_count = g
+                    .mons
+                    .list
+                    .iter()
+                    .filter(|mo| !mo.c.is_dying && !mo.c.is_escaping)
+                    .count();
+                if g.mons.get(m).escape_next {
+                    abstract_monster::set_move_named(g, m, ESCAPE, Intent::Escape);
+                } else if alive_count > 1 {
+                    abstract_monster::set_move_named(g, m, PROTECT, Intent::Defend);
+                } else {
+                    let dmg = g.mons.get(m).damage[0].base;
+                    abstract_monster::set_move_dmg(g, m, BASH, Intent::Attack, dmg);
+                }
+            }
+            BASH => {
+                if g.mons.get(m).escape_next {
+                    abstract_monster::set_move_named(g, m, ESCAPE, Intent::Escape);
+                } else {
+                    let dmg = g.mons.get(m).damage[0].base;
+                    abstract_monster::set_move_dmg(g, m, BASH, Intent::Attack, dmg);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// `takeTurn()` (:66-101). PROTECT: `GainBlockRandomMonsterAction(this, blockAmt)`, then
     /// (counting the monsters neither dying nor escaping, itself included, when the turn is
     /// taken) ESCAPE if `escapeNext`, else PROTECT again while another one is alive, else BASH

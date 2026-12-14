@@ -111,6 +111,35 @@ impl MonsterClass for Healer {
     const AI_LEAVES: &'static [&'static str] =
         &["heal", "ge40_attack", "buff", "attack_after_two_buffs"];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a
+    /// move; it draws nothing inside, writes no field and reads the history and the room's
+    /// monsters (`needToHeal`: the HP missing over those neither dying nor escaping).
+    /// `takeTurn` always queues the roll, and its HEAL heals those monsters before it:
+    /// [`Healer::script_after`]. The move after the current one is a forecast in one respect:
+    /// the missing HP is read as it stands (less the Heal's own), and the player's hits before
+    /// the roll add to it.
+    const MOVE_DIST_AUDITED: bool = true;
+
+    /// Not Java (`crate::move_dist`): HEAL's `HealAction`s (:91-95: `healAmt` for every monster
+    /// neither dying nor escaping, capped at its maximum, J:monsters/AbstractMonster.java:384-401;
+    /// no power changes a heal) run before the turn's `RollMoveAction`, so `getMove` reads what
+    /// is still missing after them: the difference goes through the probe's hint. Every move is
+    /// followed by the roll.
+    fn script_after(g: &mut Game, m: MonRef, a: &crate::monsters::EnemyMoveInfo) {
+        if a.next_move == HEAL {
+            let heal_amt = Self::f(g, m).heal_amt;
+            let mut healed = 0i32;
+            for mo in &g.mons.list {
+                if !mo.c.is_dying && !mo.c.is_escaping {
+                    let missing = mo.c.max_hp.wrapping_sub(mo.c.hp);
+                    healed = healed.wrapping_add(missing.min(heal_amt).max(0));
+                }
+            }
+            crate::move_dist::set_hint(g, healed.wrapping_neg());
+        }
+        crate::move_dist::then_roll(g, m);
+    }
+
     /// `takeTurn()` (:77-110). ATTACK: `playSfx`, the slow attack, a DamageAction with
     /// `damage.get(0)` and Frail 2. HEAL: `playSfx`, the "STAFF_RAISE" state, a Wait, then
     /// `HealAction(m, this, healAmt)` for every monster of the room neither dying nor escaping.
@@ -183,6 +212,9 @@ impl MonsterClass for Healer {
                 need_to_heal = need_to_heal.wrapping_add(mo.c.max_hp.wrapping_sub(mo.c.hp));
             }
         }
+        // Not Java (`crate::move_dist`): a hypothetical run after a HEAL reads the HP its
+        // HealActions leave missing ([`Healer::script_after`]); 0 in every real call.
+        need_to_heal = need_to_heal.wrapping_add(crate::move_dist::hint(g));
         if g.ascension_level >= 17 {
             if need_to_heal > 20 && !abstract_monster::last_two_moves(g, m, HEAL) {
                 abstract_monster::set_move_named(g, m, HEAL, Intent::Buff);

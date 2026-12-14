@@ -414,6 +414,20 @@ pub fn relic_public_aux(r: &Relic, in_combat: bool) -> [i32; 2] {
 /// Spire Shield and Spire Spear, reviewed with nothing to add: `moveCount` is `turns_taken` + 1
 /// (the init roll counts), and Spear's `skewerCount` is the ascension's (the Skewer intent's hit
 /// count).
+///
+/// **Under Runic Dome (schema 2.1; the stage 2 review's finding):** two of these fields are
+/// written by the roll itself, on the path that picks one move (Champ's `forgeTimes` where the
+/// roll picks Defensive Stance, J:monsters/city/Champ.java:271-276; Bronze Orb's `usedStasis`
+/// where it picks Stasis, J:monsters/city/BronzeOrb.java:93-95). Without Dome the move is on
+/// screen and the field is public with it; under Dome the raw field would tell the hidden move.
+/// The columns then show the field as of the monster's last executed move
+/// ([`PublicView::public_aux`]). The other fields a `getMove` writes are written on every path
+/// or on a branch the public state decides (Champ's `thresholdReached` and the Time Eater's
+/// `usedHaste` by their HP, Bronze Automaton's `numTurns` and Giant Head's `count` whatever
+/// the roll draws), and the rest by executed turns and by triggers the player sees: public
+/// under Dome as they are. **An arm whose field a roll writes on one move's path needs its
+/// line in `public_aux`** (`the_whole_observation_ignores_the_hidden_move` in
+/// `tests/it/sts_intents.rs` swaps every hidden move over every encounter and fails without).
 pub fn monster_aux(ai: &MonsterAi) -> [i32; 2] {
     match ai {
         MonsterAi::SlaverRed(f) => [f.used_entangle as i32, 0],
@@ -433,6 +447,32 @@ pub fn monster_aux(ai: &MonsterAi) -> [i32; 2] {
         _ => [0, 0],
     }
 }
+
+/// The byte of class `id`'s move `name` in the vocabulary (`generated::monsters::MOVES`), at
+/// compile time.
+const fn move_byte(id: MonsterId, name: &str) -> i8 {
+    use sts_engine::generated::monsters::MOVES;
+    let mut i = 0;
+    while i < MOVES.len() {
+        let d = &MOVES[i];
+        if d.monster as u16 == id as u16 && d.name.len() == name.len() {
+            let (a, b) = (d.name.as_bytes(), name.as_bytes());
+            let mut k = 0;
+            while k < a.len() && a[k] == b[k] {
+                k += 1;
+            }
+            if k == a.len() {
+                return d.byte;
+            }
+        }
+        i += 1;
+    }
+    panic!("not a move of the vocabulary")
+}
+
+/// The moves whose roll writes a whitelisted field ([`PublicView::public_aux`]).
+const CHAMP_DEFENSIVE_STANCE: i8 = move_byte(MonsterId::Champ, "DEFENSIVE_STANCE");
+const BRONZE_ORB_STASIS: i8 = move_byte(MonsterId::BronzeOrb, "STASIS");
 
 /// A thief's escrow: a Looter's or Mugger's `stolenGold` (J:monsters/exordium/Looter.java:48, 99,
 /// 134; J:monsters/city/Mugger.java:46, 97, 136), the gold its hits took (`min(goldAmt, gold)`
@@ -2494,12 +2534,35 @@ impl<'a> PublicView<'a> {
         rows
     }
 
+    /// `monsters.aux0` / `aux1`: [`monster_aux`] of the monster's fields, and where Runic Dome
+    /// hides the intents the value the player can know (schema 2.1): **the field as of the
+    /// monster's last executed move**, without what the roll of the move it holds wrote.
+    /// Champ's `forgeTimes` counts the Defensive Stances its rolls picked, the one it holds
+    /// included (`getMove` raises it on that path alone, J:monsters/city/Champ.java:271-276):
+    /// one less while it holds a Defensive Stance. Bronze Orb's `usedStasis` is set by the roll
+    /// that picks its one Stasis (J:monsters/city/BronzeOrb.java:93-95): clear while it holds
+    /// that Stasis. Both are then the same whatever the hidden move is, with or without a
+    /// recorded belief (a state read in the middle of a fight), and no other field of
+    /// [`monster_aux`]'s list is written by one path of a roll. (A move the monster holds at a
+    /// decision is not executed yet: its turn replaces it.)
+    pub fn public_aux(&self, m: &Monster) -> [i32; 2] {
+        let aux = monster_aux(&m.ai);
+        if !self.dome_hides_intents() {
+            return aux;
+        }
+        let holds = |byte: i8| m.move_.is_some_and(|mv| mv.next_move == byte);
+        match &m.ai {
+            MonsterAi::Champ(f) => [aux[0], f.forge_times - holds(CHAMP_DEFENSIVE_STANCE) as i32],
+            MonsterAi::BronzeOrb(f) => [(f.used_stasis && !holds(BRONZE_ORB_STASIS)) as i32, 0],
+            _ => aux,
+        }
+    }
+
     fn displayed_intent(&self, m: &Monster) -> IntentPublic {
-        let drawn = !m.c.is_dying
-            && !m.c.is_dead
-            && !m.c.is_escaping
-            && self.in_combat()
-            && !self.g.player.c.is_dead
+        // (The engine's own test of a drawn intent, which its "seen" rule for a rolled base
+        // damage and the determinizer ask too: not dying, dead or escaping, in combat, the
+        // player alive.)
+        let drawn = sts_engine::monsters::abstract_monster::intent_drawn_but_for_dome(self.g, m)
             && !self.dome_hides_intents();
         if !drawn {
             return IntentPublic {
@@ -2555,7 +2618,7 @@ impl<'a> PublicView<'a> {
             potion_targetable: !m.c.is_dying,
             last_moves,
             turns_taken: m.know.turns_taken as i32,
-            aux: monster_aux(&m.ai),
+            aux: self.public_aux(m),
             stolen_gold: escrow.0,
             gold_at_risk: escrow.1,
         }

@@ -9,9 +9,9 @@ use crate::cov;
 use crate::coverage::Cov;
 use crate::creature::{self, Creature, has_power};
 use crate::game::Game;
-use crate::generated::enums::{DamageType, Intent};
-use crate::generated::ids::PowerId;
-use crate::monsters::{EnemyMoveInfo, MonRef, monster_group};
+use crate::generated::enums::{DamageType, Intent, RoomPhase};
+use crate::generated::ids::{PowerId, RelicId};
+use crate::monsters::{EnemyMoveInfo, MonRef, Monster, monster_group};
 use crate::num::jfloor;
 use crate::powers;
 use crate::relics;
@@ -49,6 +49,12 @@ pub fn roll_move(g: &mut Game, m: MonRef) {
     // itself is the game's.
     let hidden = g.mons.hidden;
     if hidden {
+        // (`crate::world`: a roll over a move never executed reads it, through the script's
+        // `lastMove`; a determinized world may have sampled that move. Not a hidden read for the
+        // free-kill guard: it re-picks the intent alone, as the `aiRng` draw below.)
+        if crate::determinize::samples_move(g, m) {
+            crate::world::mark(g, crate::world::WorldRead::MonsterMove);
+        }
         crate::move_dist::before_roll(g, m);
     }
     let num = rng!(g, AiRng.random(99), site!("AbstractMonster#rollMove"));
@@ -167,8 +173,120 @@ pub fn create_intent(g: &mut Game, m: MonRef) {
             mo.intent_multi_amt = -1;
             mo.is_multi_dmg = false;
         }
+        // Not Java (`MonsterKnow::rolled_seen`): the number of the class's rolled attack is on
+        // screen.
+        rolled_shown(g, m);
     }
     // intentImg, intentBg, tipIntent, intentAlpha(Target), updateIntentTip: cosmetic
+}
+
+/// **Not Java:** whether the game draws monster `mo`'s intent, Runic Dome aside: the monster
+/// is neither dying, dead nor escaping, the room is in combat and the player is alive. (What
+/// the env's observation asks before it shows an intent, `sts_env::sts::view`'s
+/// `displayed_intent`, which calls this: one definition.)
+pub fn intent_drawn_but_for_dome(g: &Game, mo: &Monster) -> bool {
+    !mo.c.is_dying
+        && !mo.c.is_dead
+        && !mo.c.is_escaping
+        && g.room.phase == RoomPhase::Combat
+        && !g.player.c.is_dead
+}
+
+/// **Not Java:** whether monster `mo`'s intent is on screen:
+/// [`intent_drawn_but_for_dome`], and the player holds no Runic Dome.
+pub fn intent_drawn(g: &Game, mo: &Monster) -> bool {
+    intent_drawn_but_for_dome(g, mo) && !crate::move_dist::hides_intents(g)
+}
+
+/// **Not Java** (`MonsterKnow::rolled_seen`): whether the intent of the class's rolled attack
+/// (`r`) is on screen with its number: the intent is drawn ([`intent_drawn`]: a monster that
+/// died holding the attack shows nothing, though `applyPowers` still runs for it) and its
+/// copies are the held attack's (`createIntent` ran for the held move).
+pub(crate) fn rolled_on_screen(g: &Game, mo: &Monster, r: crate::monsters::RolledDamage) -> bool {
+    mo.next_move == r.mv && mo.move_.is_some_and(|mv| mv.next_move == r.mv) && intent_drawn(g, mo)
+}
+
+/// **Not Java** (`MonsterKnow::rolled_seen`): whether the screen as it stands tells the base
+/// damage monster `mo` rolled at construction: its rolled attack's intent is on screen
+/// ([`rolled_on_screen`]) and every value of the roll's range would display another number
+/// ([`tells_base`]: the player's Intangible shows 1 for all of them, and a rounding can merge
+/// two, Weak on a Darkling showing 6 for 8 and for 9). Asked of the range and the public
+/// state, never of the amount itself, so the answer is the same whatever was rolled. False
+/// for a class that rolls none.
+pub(crate) fn rolled_told_by_screen(g: &Game, mo: &Monster) -> bool {
+    crate::monsters::rolled_damage(g, mo.id).is_some_and(|r| {
+        rolled_on_screen(g, mo, r) && tells_base(r, |v| displayed_damage(g, mo.r, v))
+    })
+}
+
+/// **Not Java** (`MonsterKnow::rolled_seen`): the intent's number was just computed
+/// ([`create_intent`], [`apply_powers`]). If the intent is the class's rolled attack, the player
+/// has not seen its base damage and the intent is on screen ([`rolled_on_screen`]: drawn, no
+/// Runic Dome; not in a hypothetical run of the script, `crate::move_dist`), the number on
+/// screen is a function of an amount a determinized world may have drawn again: a read
+/// (`crate::world`), and where the number tells the base ([`rolled_told_by_screen`]), the
+/// player has seen it.
+fn rolled_shown(g: &mut Game, m: MonRef) {
+    let mo = g.mons.get(m);
+    if mo.know.rolled_seen || g.probe.on {
+        return;
+    }
+    let Some(r) = crate::monsters::rolled_damage(g, mo.id) else {
+        return;
+    };
+    if !rolled_on_screen(g, mo, r) {
+        return;
+    }
+    crate::world::mark_roll_read(g);
+    if rolled_told_by_screen(g, g.mons.get(m)) {
+        g.mons.get_mut(m).know.rolled_seen = true;
+    }
+}
+
+/// Whether `shown` gives every value of the roll's range another number.
+pub(crate) fn tells_base(r: crate::monsters::RolledDamage, shown: impl Fn(i32) -> i32) -> bool {
+    (r.lo..r.hi).all(|a| (a + 1..=r.hi).all(|b| shown(a) != shown(b)))
+}
+
+/// **Not Java**: the `output` that [`apply_powers`] computes now for entry `slot` of the
+/// monster's `damage` list if its base were `base` (`DamageInfo.applyPowers` and the back
+/// attack's product, as there).
+pub(crate) fn output_of(g: &Game, m: MonRef, slot: usize, base: i32) -> DamageInfo {
+    let mut info = g.mons.get(m).damage[slot];
+    info.base = base;
+    damage_info::apply_powers(g, &mut info, Creature::Monster(m), Creature::Player);
+    if apply_back_attack(g, m) {
+        info.output = (info.output as f32 * 1.5) as i32;
+    }
+    info
+}
+
+/// **Not Java** (`MonsterKnow::rolled_seen`): whether the hit of the class's rolled attack,
+/// about to be queued by `takeTurn`, tells the player the base damage. It does when the damage
+/// dealt is another number for every value of the roll's range (the entry's `output`, which the
+/// `DamageAction` reads, as `applyPowers` computes it now: not under the player's Intangible,
+/// which makes it 1), the entry holds that number (`applyPowers` ran since the powers last
+/// changed), and the player sees the whole of it: the block lost and the HP lost add up to it
+/// unless something flattens the unblocked part, which Buffer (the hit absorbed), Torii (2 to 5
+/// become 1) and Tungsten Rod (one less) do; with one of them the hit still tells the base when
+/// the player's block takes the whole of it for every value of the range (the block lost is the
+/// damage). Asked of the range and the public state, never of the amount. The monster's
+/// actions are the only ones queued (a monster takes its turn on an empty queue), and the three
+/// classes queue the hit first.
+pub(crate) fn rolled_hit_tells(g: &Game, m: MonRef, r: crate::monsters::RolledDamage) -> bool {
+    let held = g.mons.get(m).damage[r.slot];
+    if output_of(g, m, r.slot, held.base).output != held.output
+        || !tells_base(r, |v| output_of(g, m, r.slot, v).output)
+    {
+        return false;
+    }
+    let most = output_of(g, m, r.slot, r.hi)
+        .output
+        .max(output_of(g, m, r.slot, r.lo).output);
+    let flattens = has_power(g, Creature::Player, PowerId::Buffer)
+        || crate::characters::abstract_player::has_relic(g, RelicId::Torii)
+        || crate::characters::abstract_player::has_relic(g, RelicId::TungstenRod);
+    !flattens || g.player.c.block >= most
 }
 
 /// `calculateDamage(dmg)` (:1149-1184): the intent number.
@@ -240,6 +358,8 @@ pub fn apply_powers(g: &mut Game, m: MonRef) {
         && mv.base_damage > -1
     {
         calculate_damage(g, m, mv.base_damage);
+        // Not Java (`MonsterKnow::rolled_seen`): the number on screen was computed again.
+        rolled_shown(g, m);
     }
     // intentImg, updateIntentTip: cosmetic
 }

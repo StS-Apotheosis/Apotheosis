@@ -95,6 +95,22 @@ impl MonsterClass for Deca {
     /// square (the flag flips in `takeTurn`; A19's `DEFEND_BUFF` intent is the same leaf).
     const AI_LEAVES: &'static [&'static str] = &["beam", "square"];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a
+    /// move; it draws nothing and reads `isAttacking`, which `takeTurn` flips before it queues
+    /// the roll: [`Deca::script_after`].
+    const MOVE_DIST_AUDITED: bool = true;
+
+    /// Not Java (`crate::move_dist`): BEAM clears `isAttacking` (:114), SQUARE_OF_PROTECTION
+    /// sets it (:124); every move is followed by the roll.
+    fn script_after(g: &mut Game, m: MonRef, a: &crate::monsters::EnemyMoveInfo) {
+        match a.next_move {
+            BEAM => Self::f_mut(g, m).is_attacking = false,
+            SQUARE_OF_PROTECTION => Self::f_mut(g, m).is_attacking = true,
+            _ => {}
+        }
+        crate::move_dist::then_roll(g, m);
+    }
+
     /// `changeState(stateName)` (:71-77): "ATTACK" plays an animation only.
     fn change_state(_g: &mut Game, _m: MonRef, _state_name: &'static str) {}
 

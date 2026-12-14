@@ -98,6 +98,12 @@ impl MonsterClass for Sentry {
         "beam",
     ];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a
+    /// move, with no draw: the first by the list position (the screen's; `firstMove` cleared on
+    /// every path), then the alternation by `lastMove(BEAM)`; `takeTurn` changes no field and
+    /// always queues the roll: the default `script_after`.
+    const MOVE_DIST_AUDITED: bool = true;
+
     /// `usePreBattleAction()` (:78-80): 1 Artifact on itself (`new ApplyPowerAction(this, this,
     /// power)`, whose stack amount is the power's amount).
     fn use_pre_battle_action(g: &mut Game, m: MonRef) {

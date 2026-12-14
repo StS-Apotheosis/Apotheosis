@@ -116,6 +116,22 @@ impl MonsterClass for SlaverRed {
         "stab_after_two_scrapes",
     ];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a
+    /// move (no inner draw; `firstTurn`, cleared on every path of the first call, the bands of
+    /// `num`, `usedEntangle`, `lastMove`/`lastTwoMoves`); `takeTurn` always queues the roll, and
+    /// its ENTANGLE sets `usedEntangle` (when it executes, not when chosen):
+    /// [`SlaverRed::script_after`]. No trigger sets a move.
+    const MOVE_DIST_AUDITED: bool = true;
+
+    /// Not Java (`crate::move_dist`): ENTANGLE sets `usedEntangle` (:97); every move is followed
+    /// by the roll.
+    fn script_after(g: &mut Game, m: MonRef, a: &crate::monsters::EnemyMoveInfo) {
+        if a.next_move == ENTANGLE {
+            Self::f_mut(g, m).used_entangle = true;
+        }
+        crate::move_dist::then_roll(g, m);
+    }
+
     /// `takeTurn()` (:73-117).
     fn take_turn(g: &mut Game, m: MonRef) {
         let me = Creature::Monster(m);

@@ -2197,7 +2197,14 @@ def with_play_rules(config: dict) -> dict:
     """``config`` with the rules of play whose env default is on (`DEFAULT_ON_RULES`) written in where an act or run config
     leaves them out, as the env's default plays them (``true``): the config a trainer or a producer of training data records
     then names the rule it played, so a recorded config without the key is from before the default (`as_trained`). The env
-    plays the same episodes either way. A combat or toy config, or one that sets every key, is returned as it is."""
+    plays the same episodes either way. A combat or toy config, or one that sets every key, is returned as it is.
+
+    **Every trainer's and every producer's config passes here** (``ppo.py``'s training and in-run evaluation configs,
+    ``distill_dump``, ``fastgen``, ``critic_rows``, ``decision_branches``, ``heart_perturb``), so this is where the
+    research-only ``"sts": {"dome_intents_shown": true}`` is refused when given explicitly (`check_no_dome_intents_shown`: it
+    shows the intents Runic Dome hides; a network trained on it, or on data made under it, has read hidden information).
+    ``eval.py``'s own readouts do not pass here: an analysis harness may set the switch on its own config."""
+    check_no_dome_intents_shown(config, "the env config of a trainer or of a producer of training data")
     return _default_on_rules_written(config, True)
 
 
@@ -2268,32 +2275,59 @@ def warn_auto_claim_potions(config: dict, trained: dict | None, flag: str, train
     return warned
 
 
+def force_runic_dome_on(config: dict | None) -> bool:
+    """Whether an env config forces Runic Dome in some of its games (``"sts": {"force_runic_dome": f}`` with ``f`` nonzero;
+    `StsConfig::force_runic_dome`, the Runic Dome chapter's stage 4)."""
+    return bool(config) and config.get("game", "sts") == "sts" and bool((config.get("sts") or {}).get("force_runic_dome"))
+
+
+def note_force_runic_dome(config: dict | None, where: str) -> bool:
+    """One stderr NOTE when an evaluation, readout or generation command's config forces Runic Dome (`force_runic_dome_on`):
+    the rule is a training or gauge setting, which an evaluation-side config derived from a stored one never carries
+    (`without_key_forfeit` drops it) but an explicit one may (the chapter's gauge, or a round's training config reused for a
+    readout by mistake), so the run says so beside its recorded config. Returns whether it noted."""
+    if not force_runic_dome_on(config):
+        return False
+    f = config["sts"]["force_runic_dome"]
+    print(f"NOTE: {where} sets \"sts\": {{\"force_runic_dome\": {f}}}: this run forces Runic Dome in a fraction {f} of its games "
+          "(at every boss chest that offers it): a training or gauge setting", file=sys.stderr)
+    return True
+
+
 def without_key_forfeit(config: dict | None) -> dict | None:
-    """``config`` without the env's key forfeit (``"sts": {"key_forfeit": ...}`` dropped; a copy, ``config`` itself where it has
-    none): the one way every evaluation-side config is derived from a training one (``ppo.py``'s in-run evaluation without
-    ``--eval-env-config``, `load_checkpoint` for eval.py, critic_rows and distill_dump, export_numpy's parity and the bridge's
-    shadow env). The key forfeit (schema 1.25; ``ppo.py``'s module docs "The key forfeit") is a training rule: an evaluation
-    never forfeits. A stored config that shows Runic Dome's intents is refused here (`check_no_dome_intents_shown`); one
-    without the key, or with it false, is returned as before."""
+    """``config`` without the env's training rules (``"sts": {"key_forfeit": ...}`` and ``"force_runic_dome": ...}`` dropped;
+    a copy, ``config`` itself where it has neither on): the one way every evaluation-side config is derived from a training one
+    (``ppo.py``'s in-run evaluation without ``--eval-env-config``, `load_checkpoint` for eval.py, critic_rows and distill_dump,
+    export_numpy's parity and the bridge's shadow env). The key forfeit (schema 1.25; ``ppo.py``'s module docs "The key
+    forfeit") is a training rule: an evaluation never forfeits. Runic Dome forced (``force_runic_dome``, the fraction of the
+    games whose boss chests take Dome for the agent; the Runic Dome chapter's stage 4) is a training rule too: an evaluation,
+    a readout of a checkpoint or an export never forces Dome because its training data did (an explicit evaluation config may
+    set it: the chapter's gauge, "Dome forced" against the own pick). A stored config that shows Runic Dome's intents is
+    refused here (`check_no_dome_intents_shown`); one without the keys, or with them false or 0, is returned as before."""
     from .rewards import key_forfeit_on
 
     check_no_dome_intents_shown(config, "the stored env config")
-    if not key_forfeit_on(config):
+    drop = {k for k, on in (("key_forfeit", key_forfeit_on(config)), ("force_runic_dome", force_runic_dome_on(config))) if on}
+    if not drop:
         return config
-    return {**config, "sts": {k: v for k, v in config["sts"].items() if k != "key_forfeit"}}
+    return {**config, "sts": {k: v for k, v in config["sts"].items() if k not in drop}}
 
 
-def check_no_key_forfeit(config: dict, flag: str) -> None:
+def check_no_key_forfeit(config: dict, flag: str, note: bool = True) -> None:
     """The env's key forfeit (``"sts": {"key_forfeit": true}``, schema 1.25; ``ppo.py``'s module docs "The key forfeit") is a
     training rule: it ends a run at the step after which the three keys can no longer all be held, which the Heart rate counts as
     a loss anyway but every other statistic (Act-3 wins, floors, deaths) would not. An evaluation config with it is refused
     (a config derived from a checkpoint drops it: `without_key_forfeit`; one given explicitly is refused). Raises SystemExit
-    naming ``flag``."""
+    naming ``flag``. Runic Dome forced (``force_runic_dome``, the other training rule) is not refused (the chapter's gauge plays
+    it on purpose) but noted on stderr (`note_force_runic_dome`) unless ``note`` is false (a caller that checks one config
+    more than once notes it once): every evaluation, readout and generation command checks its config here."""
     from .rewards import key_forfeit_on
 
     if key_forfeit_on(config):
         raise SystemExit(f"{flag} sets \"key_forfeit\": the key forfeit is a training rule (it ends runs that can no longer hold "
                          "the three keys): evaluate without it")
+    if note:
+        note_force_runic_dome(config, flag)
 
 
 def check_no_dome_intents_shown(config: dict | None, where: str) -> None:
@@ -4551,6 +4585,7 @@ def main(argv: list[str] | None = None) -> dict:
         cfg = with_final_act(cfg, None, None if args.final_act is None else bool(args.final_act))
         cfg, _ = characters.played(cfg, env_config, args.character, None)  # (no checkpoint: the config's own, or --character)
         check_heart_starts(cfg, "--env-config")
+        note_force_runic_dome(cfg, "--env-config")
         runs["random"] = (random_policy(args.random_seed), with_free_kill(cfg, args.free_kill))
     else:
         if not args.ckpt:
@@ -4709,7 +4744,7 @@ def main(argv: list[str] | None = None) -> dict:
             check_heart_starts(cfg, where)
             check_final_act(cfg, ckpt.get("args", {}), where)
             check_gold_escrow(cfg, ckpt.get("args", {}), where)
-            check_no_key_forfeit(cfg, where)
+            check_no_key_forfeit(cfg, where, note=not runs)  # (a forced Dome noted once: every mode plays this config)
             if not runs:  # once (every mode plays this config): the reward-potion rule against the training's
                 warn_auto_claim_potions(cfg, ckpt.get("env_config"), where, "the checkpoint's training env config")
             why = map_close_env_refusal(search_kw, cfg, where) if mode.startswith("lookahead") else None

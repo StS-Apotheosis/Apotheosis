@@ -156,6 +156,16 @@ impl MonsterClass for TimeEater {
         "ge80_reroll_after_ripple",
     ];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a
+    /// move; it draws (`randomBoolean(0.66F)`), rerolls (the helpers) and reads `usedHaste`, its
+    /// own HP against half its max HP (both on screen) and `lastMove`/`lastTwoMoves`; the HASTE
+    /// roll sets `usedHaste` itself (every value of that roll the same). `takeTurn` changes no
+    /// field the script reads (`firstTurn` is the talk's) and always queues the roll; HASTE's
+    /// heal to half does not matter to the roll behind it, `usedHaste` being set: the default
+    /// `script_after`. `P(next)` reads the HP as it stands: a hit that takes it below half
+    /// makes the next roll HASTE from then on.
+    const MOVE_DIST_AUDITED: bool = true;
+
     /// `usePreBattleAction()` (:89-95): the music, the ambiance and the boss-seen mark are
     /// display and profile; `ApplyPowerAction(this, this, new TimeWarpPower(this))` (the
     /// three-argument form: stack amount = the power's amount, 0).

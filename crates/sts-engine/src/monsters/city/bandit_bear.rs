@@ -102,6 +102,28 @@ impl MonsterClass for BanditBear {
     /// The A0 `getMove` leaves (:133-135): always BEAR_HUG; `takeTurn` sets the rest.
     const AI_LEAVES: &'static [&'static str] = &["BEAR_HUG"];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` runs once (the spawn's roll:
+    /// BEAR_HUG, no draw); every later move is `takeTurn`'s own, by a `SetMoveAction` and
+    /// without a draw: [`BanditBear::script_after`]. No trigger sets a move (`changeState` and
+    /// `damage` are animations; `die` only makes the others react).
+    const MOVE_DIST_AUDITED: bool = true;
+
+    /// Not Java (`crate::move_dist`): the sets of `takeTurn()` (:76-100), with their arguments:
+    /// BEAR_HUG and MAUL are followed by LUNGE, LUNGE by MAUL.
+    fn script_after(g: &mut Game, m: MonRef, a: &crate::monsters::EnemyMoveInfo) {
+        match a.next_move {
+            MAUL | BEAR_HUG => {
+                let base = g.mons.get(m).damage[1].base;
+                abstract_monster::set_move_dmg(g, m, LUNGE, Intent::AttackDefend, base);
+            }
+            LUNGE => {
+                let base = g.mons.get(m).damage[0].base;
+                abstract_monster::set_move_dmg(g, m, MAUL, Intent::Attack, base);
+            }
+            _ => {}
+        }
+    }
+
     /// `takeTurn()` (:76-100). MAUL: the "MAUL" state, a Wait, a DamageAction with
     /// `damage.get(0)`, then LUNGE (a SetMoveAction). BEAR_HUG: the slow attack, Dexterity
     /// `con_reduction` on the player, then LUNGE. LUNGE: the slow attack, a DamageAction with

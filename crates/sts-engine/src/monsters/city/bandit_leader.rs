@@ -108,6 +108,52 @@ impl MonsterClass for BanditLeader {
     /// The A0 `getMove` leaves (:146-148): always MOCK; `takeTurn` sets the rest.
     const AI_LEAVES: &'static [&'static str] = &["MOCK"];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` runs once (the spawn's roll:
+    /// MOCK, no draw); every later move is `takeTurn`'s own, by a `SetMoveAction` and without a
+    /// draw; at A17 its CROSS_SLASH reads `lastTwoMoves(CROSS_SLASH)` over a history whose last
+    /// entry is the executing move: [`BanditLeader::script_after`]. No trigger sets a move
+    /// (`changeState`, `damage` and `deathReact` are animations and talk).
+    const MOVE_DIST_AUDITED: bool = true;
+
+    /// Not Java (`crate::move_dist`): the sets of `takeTurn()` (:84-124), with their arguments.
+    /// The hook runs as `takeTurn` does, with the executing move the history's last entry, so
+    /// `lastTwoMoves(CROSS_SLASH)` reads the same two entries (:91: a second CROSS_SLASH running
+    /// is followed by AGONIZING_SLASH; below A17 every CROSS_SLASH is).
+    fn script_after(g: &mut Game, m: MonRef, a: &crate::monsters::EnemyMoveInfo) {
+        let (cross, agonize) = {
+            let d = &g.mons.get(m).damage;
+            (d[0].base, d[1].base)
+        };
+        match a.next_move {
+            CROSS_SLASH => {
+                if g.ascension_level >= 17 && !abstract_monster::last_two_moves(g, m, CROSS_SLASH) {
+                    abstract_monster::set_move_dmg(g, m, CROSS_SLASH, Intent::Attack, cross);
+                } else {
+                    abstract_monster::set_move_dmg(
+                        g,
+                        m,
+                        AGONIZING_SLASH,
+                        Intent::AttackDebuff,
+                        agonize,
+                    );
+                }
+            }
+            MOCK => {
+                abstract_monster::set_move_dmg(
+                    g,
+                    m,
+                    AGONIZING_SLASH,
+                    Intent::AttackDebuff,
+                    agonize,
+                );
+            }
+            AGONIZING_SLASH => {
+                abstract_monster::set_move_dmg(g, m, CROSS_SLASH, Intent::Attack, cross);
+            }
+            _ => {}
+        }
+    }
+
     /// `deathReact()` (:77-81): a TalkAction unless it is dead, dying, half-dead or escaping
     /// (`isDeadOrEscaped`).
     fn death_react(g: &mut Game, m: MonRef) {

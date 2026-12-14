@@ -433,19 +433,56 @@ use serde_json::{Value, json};
 /// determinism change (`schema_version`, the wider `scalars`, `character`, `last_card_type`, the
 /// new table and its `hashes` row, the refreshed card values).
 ///
+/// 2.1 (the monsters' intents as distributions, stage 3 of the Runic Dome chapter; the user's
+/// design of 2026-12-11, docs/research/2026-12-11-runic-dome/intents-table-spec.md §1;
+/// [`crate::sts::intents`]): one new observation table and four scalars, written at every combat
+/// decision (the room in COMBAT) and zero at every other.
+/// - `intents [60, 23] i16` ([`ic`]), **inserted at index 17 of [`OBS_TABLES`]**, after `orbs`
+///   and before the derived tables (the raw tables are a prefix: `counts` and `hashes` move to
+///   18 and 19, [`HASHED_TABLES`] is 18, `hashes` row 17 is the table's hash): per monster row
+///   whose intent the game draws, or would draw but for Runic Dome, the distribution of the
+///   move it holds as the player knows it (NOW: one row at `p` 10000 where the intent is on
+///   screen, the player's belief under Dome) and of the move after it (NEXT: the script's
+///   odds), at most [`INTENT_CAP`] rows each with their true probabilities; a row names the
+///   move, its intent icon, the damage it would display now, its hits and
+///   `sts_engine::monsters::move_effects`' twelve numbers and four flags. The new enum
+///   `intent_when` after `stance`.
+/// - `scalars` 66-69 (columns 2.0 reserved): `incoming_exp`, `incoming_max`,
+///   `incoming_next_exp`, `incoming_next_max`: the expected and the largest total damage of
+///   this turn's moves and of the next turn's, over the uncapped distributions.
+/// - `counts` 21 `intent` (a column 2.0 reserved): the `intents` rows with a `move_id`.
+/// - A rolled base damage the player has not seen yet (a Louse's bite, a Darkling's Nip) shows
+///   as the midpoint of its range in the table and the sums until an intent's number or a hit
+///   tells it (`sts_engine::monsters::MonsterKnow::rolled_seen`: not under the player's
+///   Intangible, nor a hit that Buffer, Torii or Tungsten Rod flatten); `monsters.intent_dmg`
+///   is unaffected.
+/// - **Under Runic Dome `monsters.aux0` / `aux1` show what the player can know** (a fix with
+///   the table, no new column; the stage 2 review's finding): a whitelisted field that the
+///   hidden roll writes on the path of one move (Champ's `forgeTimes`, Bronze Orb's
+///   `usedStasis`) told the hidden move; the column is now the field as of the monster's
+///   last executed move: Champ's count without the Defensive Stance it holds, Bronze Orb's
+///   flag clear while it holds its Stasis ([`crate::sts::view::PublicView::public_aux`]).
+///   Without Dome, and for every other field, the columns are as they were.
+///
+/// Functions of the public state alone (the non-interference tests,
+/// `tests/it/sts_intents.rs`). The ring's step grows to 13,424 B against a budget raised to
+/// 13,824 B. Every other column equals 2.0's apart from `schema_version` (and the `hashes` row
+/// of `scalars`) and, under Runic Dome, those two `aux` fields; a declared determinism change.
+///
 /// The interface's freeze parts (v1.0 combat, v1.1 selects and potions, v1.2 meta, v1.3 M5's
 /// appends; DESIGN §7) are not schema minors: part v1.1 froze at 1.4 (the M2 exit),
 /// unrenumbered; the meta part (1.8 on) froze as v1.2 at 1.11 (the M3 exit), unrenumbered;
-/// 1.12-1.15 froze as v1.3 at 1.15 (the M5 exit), unrenumbered. 1.16-2.0 are not frozen yet.
-pub const SCHEMA_VERSION: (u16, u16) = (2, 0);
+/// 1.12-1.15 froze as v1.3 at 1.15 (the M5 exit), unrenumbered. 1.16-2.1 are not frozen yet.
+pub const SCHEMA_VERSION: (u16, u16) = (2, 1);
 pub const SCHEMA_VERSION_I32: i32 = SCHEMA_VERSION.0 as i32 * 256 + SCHEMA_VERSION.1 as i32;
 /// Per-step budget of the ring (§8, §11): 8,192 B until schema 1.18 (7,980 B used), 8,704 B
 /// from 1.19, whose `paths` and `bags` add 448 B (8,428 B used; 8,444 B from 1.20's wider
 /// `paths`), 9,216 B from 1.21, whose `cards_draw` and `next_hand` add 608 B (9,052 B used),
 /// 10,240 B from 1.22, whose `act_deck` adds 1,024 B (10,076 B used), 10,752 B from 1.23, whose
 /// `counts` and `hashes` add 256 B (10,332 B used; 10,540 B from 1.26, whose wider `paths` adds
-/// 208 B; 10,664 B from 2.0, whose wider `scalars` adds 64 B and whose `orbs` adds 60 B).
-pub const BUDGET_BYTES: usize = 10752;
+/// 208 B; 10,664 B from 2.0, whose wider `scalars` adds 64 B and whose `orbs` adds 60 B),
+/// 13,824 B from 2.1, whose `intents` adds 2,760 B (13,424 B used).
+pub const BUDGET_BYTES: usize = 13824;
 
 // ---------------------------------------------------------------------------------------------
 // Types
@@ -1120,6 +1157,15 @@ pub static E_STANCE: EnumSpec = EnumSpec {
     values: &["NEUTRAL", "CALM", "WRATH", "DIVINITY"],
 };
 
+/// `intents.when` codes (schema 2.1): which of a monster's moves a row describes.
+pub const INTENT_WHEN_NOW: i16 = 1;
+pub const INTENT_WHEN_NEXT: i16 = 2;
+pub static E_INTENT_WHEN: EnumSpec = EnumSpec {
+    name: "intent_when",
+    n: 4,
+    values: &["NONE", "NOW", "NEXT"],
+};
+
 /// The `scalars.stance` code of a stance, by name.
 pub const fn stance_code(id: sts_engine::generated::ids::StanceId) -> i32 {
     use sts_engine::generated::ids::StanceId;
@@ -1168,6 +1214,7 @@ pub static ENUMS: &[&EnumSpec] = &[
     &E_DECK_CHANGE,
     &E_PLAYER_CLASS,
     &E_STANCE,
+    &E_INTENT_WHEN,
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -1204,9 +1251,9 @@ macro_rules! columns {
 columns! {
     /// `scalars [80] i32` (64 until schema 1.26). Columns 0..32 are the combat subset (frozen at
     /// M1, the select block 18..28 at M2), 32..64 the meta subset (frozen at M3, except the
-    /// columns combat writes, 32..35 and 36, frozen at M2), 64..80 schema 2.0's (60-65 named,
-    /// 66-79 reserved). `select_source_id` is an untyped int: its vocabulary is the source
-    /// kind's (DESIGN §7.4).
+    /// columns combat writes, 32..35 and 36, frozen at M2), 64..80 schema 2.0's (60-65 named;
+    /// 66-69 named by 2.1; 70-79 reserved). `select_source_id` is an untyped int: its
+    /// vocabulary is the source kind's (DESIGN §7.4).
     mod sc; static SCALAR_COLUMNS;
     0 DECISION_KIND = "decision_kind": Kind::Enum(&E_DECISION_KIND);
     1 SCHEMA_VERSION = "schema_version": INT;
@@ -1346,6 +1393,23 @@ columns! {
     63 MANTRA_GAINED = "mantra_gained": INT;
     64 FROST_CHANNELED = "frost_channeled": INT;
     65 LIGHTNING_CHANNELED = "lightning_channeled": INT;
+    // 66-69 (schema 2.1; columns 2.0 reserved; [`crate::sts::intents`]): the damage the monsters'
+    // moves would deal the player before block, summed over the monsters that write `intents`
+    // rows (that table's doc: an unaudited class and a monster whose current move this game did
+    // not see set under Runic Dome write none and add nothing), **from the uncapped
+    // distributions**, each term a move's `dmg x hits` as its row holds them (`intents.dmg`,
+    // `intents.hits`: the number displayed now, the midpoint for a rolled amount the player has
+    // not seen). Written at combat decisions, 0 at every other. 66: the expected total of this
+    // turn's moves (NOW): the sum over monsters and outcomes of `p x dmg x hits` with the exact
+    // probabilities, rounded to nearest (half away from zero). 67: the largest total: the sum
+    // over monsters of the largest `dmg x hits` among the outcomes with `p > 0`. Where every
+    // intent is on screen (no Runic Dome) both are the sum of `monsters.intent_dmg x
+    // intent_hits` over those monsters. 68, 69: the same for the moves after them (NEXT); a
+    // current move with no successor (an escape, a split, an explosion) counts as no damage.
+    66 INCOMING_EXP = "incoming_exp": INT;
+    67 INCOMING_MAX = "incoming_max": INT;
+    68 INCOMING_NEXT_EXP = "incoming_next_exp": INT;
+    69 INCOMING_NEXT_MAX = "incoming_next_max": INT;
 }
 
 columns! {
@@ -1438,7 +1502,10 @@ columns! {
     /// its net, which can fall outside the three `last_move_*`); since schema 1.3 Hexaghost
     /// `aux0` = `orbActiveCount` (its lit orbs) and The Guardian `aux0` = `isOpen` (offensive
     /// mode), `aux1` = `dmgThreshold` (ModeShift's next starting amount: derivable from the
-    /// public history, 30 + 10 × the shifts seen); 0 for every other class.
+    /// public history, 30 + 10 × the shifts seen); 0 for every other class. Under Runic Dome
+    /// (schema 2.1) a field the hidden roll writes on one move's path (Champ's `forgeTimes`,
+    /// Bronze Orb's `usedStasis`) shows its value as of the monster's last executed move
+    /// (`view::PublicView::public_aux`).
     ///
     /// The thieves' escrow (schema 1.24, written only with `sts.gold_escrow`, else 0; the reward
     /// fix II design, docs/research/2026-10-19-persistent-charges-design.md "The observation"):
@@ -1888,11 +1955,136 @@ columns! {
 }
 
 columns! {
+    /// `intents [60, 23] i16` (schema 2.1, the monsters' intents as distributions; the user's
+    /// design of 2026-12-11, docs/research/2026-12-11-runic-dome/intents-table-spec.md §1;
+    /// [`crate::sts::intents`], from `sts_engine::move_dist`): written at every combat decision
+    /// (the room in COMBAT), all zero at every other; the rows past the written ones are zero
+    /// (`move_id` 0: `counts.intent` counts the rows with one).
+    ///
+    /// **Rows.** For each row `r` of the `monsters` table, in that table's order, whose intent
+    /// the game draws or would draw but for Runic Dome (the monster not dying, dead or
+    /// escaping, the player alive: `monsters.intent`'s conditions other than Dome), first its
+    /// NOW rows, then its NEXT rows:
+    /// - NOW is the distribution of the move the monster holds, as the player knows it
+    ///   (`move_dist::now`): where the intent is on screen, one row at `p` 10000 (its `icon`,
+    ///   `dmg` and `hits` are the `monsters` row's `intent`, `intent_dmg` and `intent_hits`);
+    ///   under Runic Dome the player's belief, fixed when the move was set (the script's odds
+    ///   over the roll's outcomes from what the player knew then); under the research-only
+    ///   `sts.dome_intents_shown` the true move, one row, as without Dome.
+    /// - NEXT is the distribution of the move after it (`move_dist::next`: the class's own
+    ///   script run on the monster as if each NOW move had been set and executed, with the
+    ///   rest of the fight as it stands at the decision; under Dome the mixture over NOW). A
+    ///   current move with no successor (an escape, a split, an explosion) contributes no NEXT
+    ///   row, so a group's `p` may sum to less than 10000.
+    /// - Within one (monster, when) group: the outcomes by probability, highest first, ties by
+    ///   move byte ascending (then by the icon's code, the base damage, the hits); **at most
+    ///   [`INTENT_CAP`] rows (five), the most likely ones, with their true probabilities** (not
+    ///   renormalized, no "other" row: a shortfall from 10000 says a move has no successor, or
+    ///   that something was cut: no distribution of the game holds more than five outcomes,
+    ///   the Writhing Mass's under Runic Dome). An outcome is one set move with its numbers,
+    ///   so **two rows of a group may hold the same `move_id`** (a Book of Stabbing's Multi-Stab
+    ///   under Dome, whose hits differ by the hidden current move).
+    /// - **No row at all** (NOW or NEXT, and nothing in the four `scalars` sums) for a monster
+    ///   whose class's move distributions are not audited
+    ///   (`sts_engine::monsters::move_dist_audited`), and under Runic Dome for a monster whose
+    ///   current move this game did not see set (`NowSource::Unrecorded`: a state loaded in the
+    ///   middle of a fight, the relic handed over mid-fight), where the engine would answer with
+    ///   the true move.
+    ///
+    /// **Columns.**
+    /// - `move_id`: the move's id in the vocabulary `move` plus one, as `monsters.last_move_1`
+    ///   codes an executed move; 0 on an empty row.
+    /// - `monster`: the `monsters` table row the intent belongs to (0-based).
+    /// - `when`: `intent_when`, NOW 1 or NEXT 2.
+    /// - `p`: the probability in units of 1/10000, rounded to nearest, at least 1 when the
+    ///   probability is not zero.
+    /// - `icon`: the move's intent, coded as `monsters.intent` (Java ordinal + 1; never HIDDEN).
+    /// - `dmg`: for a move with an attack intent, the damage per hit it would display now
+    ///   (`abstract_monster::displayed_damage` of the move's base damage: the monster's and the
+    ///   player's powers and the stance as they stand at the decision, not as they will stand
+    ///   when a NEXT move is set); 0 for any other intent. **An amount the player has not
+    ///   seen:** a base damage rolled per monster at construction (a Louse's bite, a Darkling's
+    ///   Nip: `MonsterClass::rolled_damage`) is public only once the number of that attack's
+    ///   intent on screen, or its hit, told the base (`MonsterKnow::rolled_seen`: when in
+    ///   doubt, not seen); until then `dmg` (and the sums) use the midpoint of the roll's range
+    ///   at the run's ascension (rounded half up) in place of the base damage, except while
+    ///   that attack's intent is on screen: then the number on screen.
+    /// - `hits`: 1 for a single attack, a multi-hit's count; 0 for a move without an attack
+    ///   intent.
+    /// - `block` .. `void` and the flags `split` .. `to_draw`: `monsters::move_effects`' twelve
+    ///   numbers and four flags (its `NUMBER_KEYS` and `FLAG_KEYS` orders; its module docs
+    ///   define each), as the move would apply them if the monster executed it now.
+    mod ic; static INTENT_COLUMNS;
+    0 MOVE_ID = "move_id": Kind::Id(&V_MOVE);
+    1 MONSTER = "monster": INT;
+    2 WHEN = "when": Kind::Enum(&E_INTENT_WHEN);
+    3 P = "p": INT;
+    4 ICON = "icon": Kind::Enum(&E_INTENT);
+    5 DMG = "dmg": INT;
+    6 HITS = "hits": INT;
+    7 BLOCK = "block": INT;
+    8 BLOCK_ALLIES = "block_allies": INT;
+    9 STR = "str": INT;
+    10 WEAK = "weak": INT;
+    11 VULN = "vuln": INT;
+    12 FRAIL = "frail": INT;
+    13 SUMMON = "summon": INT;
+    14 SLIMED = "slimed": INT;
+    15 BURN = "burn": INT;
+    16 WOUND = "wound": INT;
+    17 DAZED = "dazed": INT;
+    18 VOID = "void": INT;
+    19 SPLIT = "split": BOOL;
+    20 DIES = "dies": BOOL;
+    21 NOOP = "noop": BOOL;
+    22 TO_DRAW = "to_draw": BOOL;
+}
+
+// The effect columns are `move_effects`' keys, in its orders.
+const _: () = {
+    use sts_engine::monsters::move_effects::MoveEffects;
+    assert!(MoveEffects::NUMBER_KEYS.len() == ic::SPLIT - ic::BLOCK);
+    assert!(MoveEffects::FLAG_KEYS.len() == ic::NAMED - ic::SPLIT);
+    let mut k = 0;
+    while k < MoveEffects::NUMBER_KEYS.len() {
+        assert!(str_eq(
+            MoveEffects::NUMBER_KEYS[k],
+            INTENT_COLUMNS[ic::BLOCK + k].name
+        ));
+        k += 1;
+    }
+    let mut k = 0;
+    while k < MoveEffects::FLAG_KEYS.len() {
+        assert!(str_eq(
+            MoveEffects::FLAG_KEYS[k],
+            INTENT_COLUMNS[ic::SPLIT + k].name
+        ));
+        k += 1;
+    }
+};
+
+/// `a == b`, at compile time.
+const fn str_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+columns! {
     /// `counts [32] i16` (schema 1.23, the row's derived counts; [`crate::derive`]): per variable
     /// token type of the encoding spec, the rows of the table that make a token, by the
     /// featurizer's `exists` rules (`python/sts_train/encoding/featurizer.py`), and the
     /// per-option cross-attention block's per-row upper bounds (`xattn.counts`): a function of
-    /// the row's other tables as written, the mask included. Columns 21-31 reserved.
+    /// the row's other tables as written, the mask included. Columns 22-31 reserved.
     /// - `monster`: `monsters` rows with `monster_id` != 0; `card`: `cards` rows with `card_id`
     ///   != 0; `power`: `powers` rows with `power_id` != 0; `relic`: `relics` rows with
     ///   `relic_id` != 0; `potion`: `potions` rows with `slot_exists` != 0; `option`: `options`
@@ -1924,6 +2116,8 @@ columns! {
     /// - `orb` (schema 2.0): `orbs` rows with `orb_id` != 0 (the player's orb slots, the empty
     ///   ones included; the encoding's ORB token type). `xtok` counts it too (0 on every
     ///   candidate row: a candidate is out of combat, where `orbs` is zero).
+    /// - `intent` (schema 2.1): `intents` rows with `move_id` != 0 (the encoding's INTENT token
+    ///   type; 0 out of combat, so `xtok` does not count it).
     mod cn; static COUNT_COLUMNS;
     0 MONSTER = "monster": INT;
     1 CARD = "card": INT;
@@ -1946,14 +2140,15 @@ columns! {
     18 XFIGHT = "xfight": INT;
     19 XENC = "xenc": INT;
     20 ORB = "orb": INT;
+    21 INTENT = "intent": INT;
 }
 
 columns! {
     /// `hashes [24, 2] i32` (schema 1.23, the row's per-table hashes; [`crate::derive`]): row
     /// `i` holds the 64-bit hash of observation table `OBS_TABLES[i]`'s bytes in this row, as
     /// written (the mask included), for the [`HASHED_TABLES`] tables before `counts`, in
-    /// canonical order (17 since schema 2.0: row 16 is `orbs`'); the rows past them are reserved
-    /// (zero) for tables to come. The function
+    /// canonical order (17 since schema 2.0: row 16 is `orbs`'; 18 since 2.1: row 17 is
+    /// `intents`'); the rows past them are reserved (zero) for tables to come. The function
     /// is [`crate::derive::table_hash`] (documented there; `python/sts_train/encoding/envsizes.py`
     /// reimplements it in numpy): the hash's low 32 bits as `lo` and its high 32 bits as `hi`,
     /// each reinterpreted as an `i32` (`hash = (hi as u32 as u64) << 32 | lo as u32 as u64`).
@@ -2237,16 +2432,24 @@ pub const FIGHT_P_UNIT: i16 = 1000;
 pub const ORB_ROWS: usize = 10;
 pub const ORB_COLS: usize = 3;
 const _: () = assert!(ORB_ROWS == sts_engine::orbs::MAX_ORBS);
-/// `counts` (schema 1.23): 21 named columns (20 until 1.26), 21-31 reserved.
+/// `intents` (schema 2.1): per monster row at most [`INTENT_CAP`] NOW rows and as many NEXT
+/// rows, so every row fits; 23 columns. The cap is five: the most outcomes a distribution of
+/// the game holds (the Writhing Mass's five moves under Runic Dome, up to 14.5% of the mass in
+/// the fifth; counted over every class, 2026-12-12).
+pub const INTENT_CAP: usize = 5;
+pub const INTENT_ROWS: usize = 2 * INTENT_CAP * MAX_MONSTERS;
+pub const INTENT_COLS: usize = 23;
+const _: () = assert!(INTENT_ROWS == 60 && ic::NAMED == INTENT_COLS);
+/// `counts` (schema 1.23): 22 named columns (20 until 1.26, 21 at 2.0), 22-31 reserved.
 pub const COUNTS: usize = 32;
 /// `hashes` (schema 1.23): one row per hashed observation table (`HASHED_TABLES` of them), the
 /// rest reserved; two `i32` halves per row.
 pub const HASH_ROWS: usize = 24;
 pub const HASH_COLS: usize = 2;
 /// The observation tables `hashes` covers: the ones before `counts` in `OBS_TABLES` (every table
-/// of schema 1.22 and, since 2.0, `orbs`; `counts` and `hashes` themselves are derived from them
-/// and not hashed).
-pub const HASHED_TABLES: usize = 17;
+/// of schema 1.22, since 2.0 `orbs` and since 2.1 `intents`; `counts` and `hashes` themselves
+/// are derived from them and not hashed).
+pub const HASHED_TABLES: usize = 18;
 pub const EVENTS: usize = 32;
 pub const EP_STATS: usize = 32;
 
@@ -2372,6 +2575,13 @@ pub static T_ORBS: TableSpec = TableSpec {
     columns: ORB_COLUMNS,
     role: Role::Obs,
 };
+pub static T_INTENTS: TableSpec = TableSpec {
+    name: "intents",
+    shape: &[INTENT_ROWS, INTENT_COLS],
+    dtype: Dtype::I16,
+    columns: INTENT_COLUMNS,
+    role: Role::Obs,
+};
 pub static T_COUNTS: TableSpec = TableSpec {
     name: "counts",
     shape: &[COUNTS],
@@ -2456,8 +2666,9 @@ pub static T_FINAL_GEN: TableSpec = TableSpec {
 /// prefix of this list. Schema 2.0 therefore inserted `orbs` at index 16, before `counts` and
 /// `hashes` (which moved to 17 and 18; the major version moved every later byte offset anyway,
 /// through the wider `scalars`). A raw table added by a later version goes there too, under a
-/// version that says so; consumers read tables by name.
-pub static OBS_TABLES: [&TableSpec; 19] = [
+/// version that says so; consumers read tables by name. Schema 2.1 inserted `intents` at index
+/// 17 (`counts` and `hashes` at 18 and 19).
+pub static OBS_TABLES: [&TableSpec; 20] = [
     &T_SCALARS,
     &T_CARDS,
     &T_CARDS_B,
@@ -2475,6 +2686,7 @@ pub static OBS_TABLES: [&TableSpec; 19] = [
     &T_NEXT_HAND,
     &T_ACT_DECK,
     &T_ORBS,
+    &T_INTENTS,
     &T_COUNTS,
     &T_HASHES,
 ];
@@ -2752,11 +2964,13 @@ mod tests {
         assert_eq!((T_COUNTS.bytes(), T_HASHES.bytes()), (64, 192));
         // Schema 2.0's wider `scalars` (64 B more) and `orbs` (60 B), within the budget.
         assert_eq!(T_ORBS.bytes(), 60);
+        // Schema 2.1's `intents`: 2,760 B more, against a budget raised to 13,824 B.
+        assert_eq!(T_INTENTS.bytes(), 2760);
         assert_eq!(
             bytes_per_step(),
-            7980 + 464 + 608 + 1024 + 256 + 208 + 64 + 60
+            7980 + 464 + 608 + 1024 + 256 + 208 + 64 + 60 + 2760
         );
-        assert_eq!((bytes_per_step(), BUDGET_BYTES), (10664, 10752));
+        assert_eq!((bytes_per_step(), BUDGET_BYTES), (13424, 13824));
         const { assert!(bytes_per_step() <= BUDGET_BYTES) };
     }
 
@@ -3343,18 +3557,19 @@ mod tests {
     fn the_1_23_tables_follow_act_deck() {
         // The derived tables (docs/research/2026-10-17-graph-keys.md §4): `counts` and `hashes`
         // appended after `act_deck`, `hashes` with a row per table before them; nothing else
-        // moves, and no enum is added. (Schema 2.0 inserts `orbs` between `act_deck` and them:
-        // the derived tables stay last, the hashed ones a prefix.)
+        // moves, and no enum is added. (Schema 2.0 inserts `orbs` between `act_deck` and them,
+        // 2.1 `intents` after `orbs`: the derived tables stay last, the hashed ones a prefix.)
         assert!(SCHEMA_VERSION >= (1, 23));
         let n = OBS_TABLES.len();
         assert_eq!(
             (
+                OBS_TABLES[n - 5].name,
                 OBS_TABLES[n - 4].name,
                 OBS_TABLES[n - 3].name,
                 OBS_TABLES[n - 2].name,
                 OBS_TABLES[n - 1].name
             ),
-            ("act_deck", "orbs", "counts", "hashes")
+            ("act_deck", "orbs", "intents", "counts", "hashes")
         );
         assert_eq!(HASHED_TABLES, n - 2);
         let names: Vec<&str> = COUNT_COLUMNS.iter().map(|c| c.name).collect();
@@ -3383,9 +3598,14 @@ mod tests {
                 "xenc",
                 // Schema 2.0.
                 "orb",
+                // Schema 2.1.
+                "intent",
             ]
         );
-        assert_eq!((cn::XENC, cn::ORB, cn::NAMED, COUNTS), (19, 20, 21, 32));
+        assert_eq!(
+            (cn::XENC, cn::ORB, cn::INTENT, cn::NAMED, COUNTS),
+            (19, 20, 21, 22, 32)
+        );
         assert_eq!(T_COUNTS.dtype, Dtype::I16);
         let names: Vec<&str> = HASH_COLUMNS.iter().map(|c| c.name).collect();
         assert_eq!(names, ["lo", "hi"]);
@@ -3434,8 +3654,9 @@ mod tests {
         for c in &EVENT_COLUMNS[ev::ESCROW_LOST..] {
             assert!(matches!(c.kind, Kind::Int), "{}", c.name);
         }
-        // No enum was added with them: the two after `deck_change` are schema 2.0's.
-        assert_eq!(ENUMS.len(), enum_at("deck_change") + 3);
+        // No enum was added with them: the two after `deck_change` are schema 2.0's, the third
+        // 2.1's.
+        assert_eq!(ENUMS.len(), enum_at("deck_change") + 4);
     }
 
     #[test]
@@ -3485,9 +3706,10 @@ mod tests {
     fn the_2_0_additions_sit_where_they_belong() {
         use sts_engine::generated::enums::PlayerClass;
         use sts_engine::generated::ids::{OrbId, StanceId};
-        assert_eq!(SCHEMA_VERSION, (2, 0));
-        assert_eq!(SCHEMA_VERSION_I32, 512);
-        // The scalars: 80 columns, the six new ones after the free-kill words, 66-79 unnamed.
+        assert!(SCHEMA_VERSION >= (2, 0));
+        assert_eq!(SCHEMA_VERSION_I32 & !255, 512);
+        // The scalars: 80 columns, the six new ones after the free-kill words (66-79 unnamed at
+        // 2.0; 2.1 names 66-69).
         assert_eq!(SCALARS, 80);
         assert_eq!(
             (
@@ -3498,11 +3720,11 @@ mod tests {
                 sc::MANTRA_GAINED,
                 sc::FROST_CHANNELED,
                 sc::LIGHTNING_CHANNELED,
-                sc::NAMED
+                sc::INCOMING_EXP
             ),
             (59, 60, 61, 62, 63, 64, 65, 66)
         );
-        let names: Vec<&str> = SCALAR_COLUMNS[60..].iter().map(|c| c.name).collect();
+        let names: Vec<&str> = SCALAR_COLUMNS[60..66].iter().map(|c| c.name).collect();
         assert_eq!(
             names,
             [
@@ -3523,10 +3745,10 @@ mod tests {
         }
         // The two new enums follow `deck_change`; the class code is the ordinal + 1 and the
         // stance code is by name, in the schema's own order (NEUTRAL 0).
-        let n = ENUMS.len();
+        let n = enum_at("deck_change");
         assert_eq!(
-            (ENUMS[n - 3].name, ENUMS[n - 2].name, ENUMS[n - 1].name),
-            ("deck_change", "player_class", "stance")
+            (ENUMS[n + 1].name, ENUMS[n + 2].name),
+            ("player_class", "stance")
         );
         assert_eq!(
             E_PLAYER_CLASS.values,
@@ -3579,19 +3801,12 @@ mod tests {
             ),
             (13, 14, 15, 16)
         );
-        // The table: at index 16, the last hashed one, three named columns, ten rows.
-        assert_eq!(OBS_TABLES.len(), 19);
+        // The table: at index 16 (the last hashed one at 2.0), three named columns, ten rows.
         assert_eq!(
-            (
-                OBS_TABLES[15].name,
-                OBS_TABLES[16].name,
-                OBS_TABLES[17].name,
-                OBS_TABLES[18].name
-            ),
-            ("act_deck", "orbs", "counts", "hashes")
+            (OBS_TABLES[15].name, OBS_TABLES[16].name),
+            ("act_deck", "orbs")
         );
-        assert_eq!(HASHED_TABLES, 17);
-        const { assert!(HASHED_TABLES <= HASH_ROWS) };
+        const { assert!(HASHED_TABLES >= 17 && HASHED_TABLES <= HASH_ROWS) };
         let names: Vec<&str> = ORB_COLUMNS.iter().map(|c| c.name).collect();
         assert_eq!(names, ["orb_id", "passive", "evoke"]);
         assert_eq!((ob::NAMED, ORB_ROWS, ORB_COLS), (3, 10, 3));
@@ -3611,23 +3826,100 @@ mod tests {
                 (5, OrbId::Plasma)
             ]
         );
-        assert_eq!((cn::ORB, cn::NAMED), (20, 21));
+        assert_eq!(cn::ORB, 20);
+    }
+
+    #[test]
+    fn the_2_1_additions_sit_where_they_belong() {
+        use sts_engine::monsters::move_effects::MoveEffects;
+        assert_eq!(SCHEMA_VERSION, (2, 1));
+        assert_eq!(SCHEMA_VERSION_I32, 513);
+        // The scalars: the four sums in columns 2.0 reserved, 70-79 unnamed.
+        assert_eq!(
+            (
+                sc::INCOMING_EXP,
+                sc::INCOMING_MAX,
+                sc::INCOMING_NEXT_EXP,
+                sc::INCOMING_NEXT_MAX,
+                sc::NAMED,
+                SCALARS
+            ),
+            (66, 67, 68, 69, 70, 80)
+        );
+        let names: Vec<&str> = SCALAR_COLUMNS[66..].iter().map(|c| c.name).collect();
+        assert_eq!(
+            names,
+            [
+                "incoming_exp",
+                "incoming_max",
+                "incoming_next_exp",
+                "incoming_next_max"
+            ]
+        );
+        for c in &SCALAR_COLUMNS[66..] {
+            assert!(matches!(c.kind, Kind::Int), "{}", c.name);
+        }
+        // The table: at index 17, the last hashed one; the derived tables after it.
+        assert_eq!(OBS_TABLES.len(), 20);
+        assert_eq!(
+            (
+                OBS_TABLES[16].name,
+                OBS_TABLES[17].name,
+                OBS_TABLES[18].name,
+                OBS_TABLES[19].name
+            ),
+            ("orbs", "intents", "counts", "hashes")
+        );
+        assert_eq!(HASHED_TABLES, 18);
+        const { assert!(HASHED_TABLES <= HASH_ROWS) };
+        assert_eq!(
+            (T_INTENTS.dtype, T_INTENTS.shape),
+            (Dtype::I16, &[60usize, 23][..])
+        );
+        assert_eq!(
+            (INTENT_CAP, INTENT_ROWS, INTENT_COLS, ic::NAMED),
+            (5, 60, 23, 23)
+        );
+        let names: Vec<&str> = INTENT_COLUMNS.iter().map(|c| c.name).collect();
+        assert_eq!(
+            names[..7],
+            ["move_id", "monster", "when", "p", "icon", "dmg", "hits"]
+        );
+        // The effect columns are `move_effects`' keys, in its orders.
+        assert_eq!(names[7..19], MoveEffects::NUMBER_KEYS);
+        assert_eq!(names[19..], MoveEffects::FLAG_KEYS);
+        assert!(
+            matches!(INTENT_COLUMNS[ic::MOVE_ID].kind, Kind::Id(v) if std::ptr::eq(v, &V_MOVE))
+        );
+        assert!(
+            matches!(INTENT_COLUMNS[ic::ICON].kind, Kind::Enum(e) if std::ptr::eq(e, &E_INTENT))
+        );
+        assert!(
+            matches!(INTENT_COLUMNS[ic::WHEN].kind, Kind::Enum(e) if std::ptr::eq(e, &E_INTENT_WHEN))
+        );
+        // The new enum is the last; its codes are the constants.
+        assert_eq!(ENUMS[ENUMS.len() - 1].name, "intent_when");
+        assert_eq!(E_INTENT_WHEN.values, ["NONE", "NOW", "NEXT"]);
+        assert_eq!((INTENT_WHEN_NOW, INTENT_WHEN_NEXT), (1, 2));
+        // `counts.intent` in a column 2.0 reserved.
+        assert_eq!((cn::INTENT, cn::NAMED), (21, 22));
     }
 
     #[test]
     fn schema_json_is_stable_shape() {
         let st = StaticTables::zeroed();
         let v = schema_value("toy", &st);
-        assert_eq!(v["bytes_per_step"], 10664);
-        assert_eq!(v["tables"].as_array().unwrap().len(), 27);
+        assert_eq!(v["bytes_per_step"], 13424);
+        assert_eq!(v["tables"].as_array().unwrap().len(), 28);
         assert_eq!(v["tables"][11]["name"], "paths");
         assert_eq!(v["tables"][12]["name"], "bags");
         assert_eq!(v["tables"][13]["name"], "cards_draw");
         assert_eq!(v["tables"][14]["name"], "next_hand");
         assert_eq!(v["tables"][15]["name"], "act_deck");
         assert_eq!(v["tables"][16]["name"], "orbs");
-        assert_eq!(v["tables"][17]["name"], "counts");
-        assert_eq!(v["tables"][18]["name"], "hashes");
+        assert_eq!(v["tables"][17]["name"], "intents");
+        assert_eq!(v["tables"][18]["name"], "counts");
+        assert_eq!(v["tables"][19]["name"], "hashes");
         assert_eq!(v["tables"][0]["shape"], json!([80]));
         assert_eq!(v["vocabs"]["orb"], 8);
         let cards = &v["tables"][1];
@@ -3657,7 +3949,9 @@ mod tests {
         );
     }
 
-    /// The env's two fingerprints at schema 2.0, **re-taken once, at the switch** (2026-11-23:
+    /// The env's two fingerprints: `schema_hash` at schema 2.1 (2026-12-12: the `intents` table,
+    /// `scalars` 66-69, `counts.intent`, the enum `intent_when`; `4f61020840b917f3` at 2.0),
+    /// `static_digest` as **re-taken once, at the switch** to 2.0 (2026-11-23:
     /// one announced change of schema and encoder with a migration script for the kept
     /// networks, agreed with the training session). Recorded data and checkpoints are refused
     /// when either moves, so they move only with a declared change of the interface
@@ -3672,7 +3966,7 @@ mod tests {
         use crate::game::EnvGame;
         let st = crate::sts::StsGame::static_tables(&Default::default());
         let v = schema_value("sts", &st);
-        assert_eq!(v["schema_hash"], "4f61020840b917f3");
+        assert_eq!(v["schema_hash"], "7e56c7256371a200");
         assert_eq!(v["static_digest"], "7b9c48c0aa9c2aa3");
         // The toy game's digest did not move at the switch (its static rows are all among the
         // pre-port ids' rows, which were digested before it too).

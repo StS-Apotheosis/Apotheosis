@@ -70,6 +70,26 @@ impl MonsterClass for GremlinFat {
     /// The A0 `getMove` leaves, in source order (the names behind `cov_leaf!`).
     const AI_LEAVES: &'static [&'static str] = &["BLUNT"];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only roll (always BLUNT,
+    /// no draw but the roll's); `takeTurn`'s BLUNT queues the roll unless `escapeNext` (never
+    /// true: nothing in the jar calls `escapeNext()`), and ESCAPE has no successor
+    /// ([`GremlinFat::script_after`]). No trigger sets a move (a Gremlin Leader's death makes its
+    /// minions escape without setting one).
+    const MOVE_DIST_AUDITED: bool = true;
+
+    /// Not Java (`crate::move_dist`): the sets of `takeTurn()` (:59-83). BLUNT: ESCAPE (a
+    /// `SetMoveAction`) if `escapeNext`, else the roll. ESCAPE: it is gone (the game sets ESCAPE
+    /// once more on the escaping gremlin).
+    fn script_after(g: &mut Game, m: MonRef, a: &crate::monsters::EnemyMoveInfo) {
+        if a.next_move == BLUNT {
+            if g.mons.get(m).escape_next {
+                abstract_monster::set_move_named(g, m, ESCAPE, Intent::Escape);
+            } else {
+                crate::move_dist::then_roll(g, m);
+            }
+        }
+    }
+
     /// `takeTurn()` (:59-83). BLUNT: the attack, Weak 1 on the player (and Frail 1 at A17), then
     /// ESCAPE if `escapeNext` else `RollMoveAction`. ESCAPE (99): the talky speech bubble is
     /// cosmetic; `EscapeAction`, then ESCAPE again. `escapeNext` stays false in Act 1 (see the

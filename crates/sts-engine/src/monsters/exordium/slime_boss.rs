@@ -118,6 +118,29 @@ impl MonsterClass for SlimeBoss {
     /// runs only from `init()`'s `rollMove` (nothing queues a RollMoveAction for it).
     const AI_LEAVES: &'static [&'static str] = &["first_turn_STICKY"];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` runs once (the spawn's roll:
+    /// STICKY, `firstTurn` cleared; a later call would set nothing, and none comes); every later
+    /// move is `takeTurn`'s own set, at once and without a draw, a fixed cycle; SPLIT has no
+    /// successor ([`SlimeBoss::script_after`]). The trigger is public and deterministic: the hit
+    /// that leaves it at half HP or below (`damage`: SPLIT with its intent at once, then a
+    /// `SetMoveAction`).
+    const MOVE_DIST_AUDITED: bool = true;
+
+    /// Not Java (`crate::move_dist`): the sets of `takeTurn()` (:104-145), with their arguments.
+    /// STICKY: PREP_SLAM. PREP_SLAM: SLAM. SLAM: STICKY. SPLIT: it is gone (its `SuicideAction`
+    /// is queued; the game sets SPLIT once more on the dying boss).
+    fn script_after(g: &mut Game, m: MonRef, a: &crate::monsters::EnemyMoveInfo) {
+        match a.next_move {
+            STICKY => abstract_monster::set_move_named(g, m, PREP_SLAM, Intent::Unknown),
+            PREP_SLAM => {
+                let base = g.mons.get(m).damage[1].base;
+                abstract_monster::set_move_dmg(g, m, SLAM, Intent::Attack, base);
+            }
+            SLAM => abstract_monster::set_move_named(g, m, STICKY, Intent::StrongDebuff),
+            _ => {}
+        }
+    }
+
     /// `takeTurn()` (:104-145). SLAM: `damage[1]` after the jump, the impact VFX and a Wait,
     /// then STICKY. PREP_SLAM: a SFXAction, a shout and a screen shake, then SLAM. SPLIT: the
     /// split queued (Spike Slime (L) at (-385, 20), then Acid Slime (L) at (120, -8)), then SPLIT

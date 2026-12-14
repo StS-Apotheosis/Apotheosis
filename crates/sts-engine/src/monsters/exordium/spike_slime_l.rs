@@ -106,6 +106,22 @@ impl MonsterClass for SpikeSlimeL {
         "ge30_after2LICK_TACKLE",
     ];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` reads the history and draws
+    /// nothing but the roll's; `takeTurn` changes no field it reads and queues the roll after
+    /// every move, SPLIT included, but after SPLIT the slime is dead (its `SuicideAction` runs
+    /// first, and the roll sets a move on the dead slime): no successor
+    /// ([`SpikeSlimeL::script_after`]). The split's trigger (`damage`, at half HP: SPLIT with its
+    /// intent at once, then a `SetMoveAction`) is public, as AcidSlime_L's.
+    const MOVE_DIST_AUDITED: bool = true;
+
+    /// Not Java (`crate::move_dist`): SPLIT has no successor (:96-113: the slime dies before the
+    /// roll that follows the switch); every other move is followed by the roll.
+    fn script_after(g: &mut Game, m: MonRef, a: &crate::monsters::EnemyMoveInfo) {
+        if a.next_move != SPLIT {
+            crate::move_dist::then_roll(g, m);
+        }
+    }
+
     /// `takeTurn()` (:86-126). FLAME_TACKLE: the attack, `damage[0]`, two Slimed in the discard
     /// pile (then falls through to `case 2: default: break`). SPLIT: the split
     /// ([`acid_slime_l::split`]) and `setMove(SPLIT)`. FRAIL_LICK: Frail 2 on the player. After

@@ -17,6 +17,7 @@ pub mod ending;
 pub mod exordium;
 pub mod monster_group;
 pub mod monster_info;
+pub mod move_effects;
 
 use crate::canonical::dump::DumpCx;
 use crate::canonical::fields::{ClassInfo, JavaFields, NoFields};
@@ -109,6 +110,27 @@ pub struct MonsterKnow {
     /// loss); the preview's HP token counts them (`sts_env::preview`; `game::Tally::player_hits`
     /// is the player's).
     pub hits: [u16; 3],
+    /// The player has seen the base damage this monster rolled at construction
+    /// ([`MonsterClass::rolled_damage`]: a Louse's bite, a Darkling's Nip): what was on screen
+    /// determined it. Set where the number of that attack's intent is computed while the
+    /// intent is on screen (`abstract_monster::intent_drawn`: the monster neither dying, dead
+    /// nor escaping, in combat, the player alive, no Runic Dome; `applyPowers` runs for a dead
+    /// monster too, whose intent shows nothing) and the number tells the base, which is when
+    /// every value of the roll's range would display another number
+    /// (`abstract_monster::rolled_shown`, `rolled_told_by_screen`: not
+    /// under the player's Intangible, which shows 1 for every base, nor where Weak's or a
+    /// stance's rounding maps two bases to one number); and where the monster executes the
+    /// attack and the hit tells the base ([`take_turn`], `abstract_monster::rolled_hit_tells`:
+    /// the damage is another number for every base and nothing flattens what the player sees
+    /// of it, so not under Intangible, and not with Buffer, Torii or Tungsten Rod unless the
+    /// player's block takes the whole hit). When in doubt it stays false: a function of the
+    /// public state alone, never of the amount. Until it is set the number is in the monster's
+    /// fields and in no picture: the env's `intents` table shows the midpoint of the roll's
+    /// range in its place (`sts_env::sts::intents`), and a determinized world draws the amount
+    /// again (`crate::determinize::unseen_roll`). A fight read without its hints
+    /// (`canonical::load`) claims nothing of the past: seen only where the loaded screen tells
+    /// the base (the same rule, asked once). Always false for a class that rolls none.
+    pub rolled_seen: bool,
 }
 
 impl MonsterKnow {
@@ -117,11 +139,46 @@ impl MonsterKnow {
         turns_taken: 0,
         suicide_hp: -1,
         hits: [0; 3],
+        rolled_seen: false,
     };
 
     fn record(&mut self, mv: i8) {
         self.last_moves = [mv, self.last_moves[0], self.last_moves[1]];
         self.turns_taken += 1;
+    }
+}
+
+/// **Not Java:** a base damage a class rolls per monster in its constructor (on `monsterHpRng`)
+/// and shows only through the intent or the hit of one move
+/// ([`MonsterClass::rolled_damage`]). The player knows the class's range, not the roll, until
+/// [`MonsterKnow::rolled_seen`]. Read by the env's observation and by the determinizer (which
+/// draws an unseen amount again, `crate::determinize::unseen_roll`), never by game logic. The
+/// amount sits in the class's own field ([`MonsterClass::rolled_field`]), in the base of the
+/// monster's `damage[slot]`, in the base damage of every move of byte `mv` the script set (the
+/// held move, the outcomes of a belief) and in the intent's copies of such a move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RolledDamage {
+    /// The move whose base damage is the rolled amount.
+    pub mv: i8,
+    /// The roll's range at the run's ascension, both ends included: the constructor draws
+    /// `monsterHpRng.random(lo, hi)`, uniform on it (`lo + nextInt(hi - lo + 1)`,
+    /// J:random/Random.java:53-56).
+    pub lo: i32,
+    pub hi: i32,
+    /// The index of the move's `DamageInfo` in the monster's `damage` list.
+    pub slot: usize,
+}
+
+impl RolledDamage {
+    /// The range's midpoint, rounded half up: what the env shows for an unseen amount.
+    pub fn midpoint(&self) -> i32 {
+        (self.lo + self.hi + 1).div_euclid(2)
+    }
+
+    /// How many values the range holds (at most 8: a candidate set is a `u8` of bits, bit `i`
+    /// the value `lo + i`).
+    pub fn values(&self) -> u32 {
+        (self.hi - self.lo + 1) as u32
     }
 }
 
@@ -552,6 +609,21 @@ pub trait MonsterClass: Registered {
         false
     }
 
+    /// **Not Java:** the base damage this class rolls per monster in its constructor and shows
+    /// only through one move's intent or hit, with the roll's range at the run's ascension
+    /// ([`RolledDamage`]; the constructor draws from the same constants); `None` for a class
+    /// whose base damages are functions of the ascension (every class but the two Louses and
+    /// the Darkling).
+    fn rolled_damage(_g: &Game) -> Option<RolledDamage> {
+        None
+    }
+
+    /// **Not Java:** the field of the class that holds [`MonsterClass::rolled_damage`]'s amount
+    /// (`biteDamage`, `nipDmg`); `None` for a class that rolls none.
+    fn rolled_field(_f: &mut Self::Fields) -> Option<&mut i32> {
+        None
+    }
+
     /// **Not Java** ([`crate::move_dist`], "Auditing a class"): whether someone has read this
     /// class's `get_move`, every other place that sets its move and its `take_turn`, written the
     /// [`MonsterClass::script_after`] it needs, and its distribution tests pass. Until then the
@@ -735,6 +807,22 @@ macro_rules! monster_classes {
             }
         }
 
+        /// [`MonsterClass::rolled_damage`] of class `id`.
+        pub fn rolled_damage(g: &Game, id: MonsterId) -> Option<RolledDamage> {
+            match id {
+                $( MonsterId::$id => <$t as MonsterClass>::rolled_damage(g), )*
+                #[allow(unreachable_patterns)]
+                _ => None,
+            }
+        }
+
+        /// [`MonsterClass::rolled_field`] of the class of `ai`.
+        pub fn rolled_field(ai: &mut MonsterAi) -> Option<&mut i32> {
+            match ai {
+                $( MonsterAi::$id(f) => <$t as MonsterClass>::rolled_field(f), )*
+            }
+        }
+
         /// Whether `ai` is the variant of class `id`.
         pub fn ai_matches(id: MonsterId, ai: &MonsterAi) -> bool {
             match ai {
@@ -842,10 +930,23 @@ pub fn take_turn(g: &mut Game, m: MonRef) {
     let mo = g.mons.get_mut(m);
     let (id, mv) = (mo.id, mo.next_move);
     mo.know.record(mv);
+    // Not Java (`MonsterKnow::rolled_seen`): the class's rolled attack, executed while the
+    // player has not seen its base damage, reads an amount a determinized world may have drawn
+    // again (`crate::world`), and shows it where the hit tells the base.
+    if !mo.know.rolled_seen
+        && let Some(r) = rolled_damage(g, id).filter(|r| r.mv == mv)
+    {
+        crate::world::mark_roll_hit(g);
+        if abstract_monster::rolled_hit_tells(g, m, r) {
+            g.mons.get_mut(m).know.rolled_seen = true;
+        }
+    }
     cov_move!(g, id, mv);
     // Not Java (`crate::move_dist`): in a group built under Runic Dome the executed move is
-    // public from here, and a turn that sets the next move itself fixes its belief.
+    // public from here, and a turn that sets the next move itself fixes its belief. Before that
+    // (`crate::world`): the turn reads the move, which a determinized world may have sampled.
     if g.mons.hidden {
+        crate::world::mark_move_read(g, m);
         crate::move_dist::before_turn(g, m);
     }
     monster_dispatch!(id => take_turn(g, m))

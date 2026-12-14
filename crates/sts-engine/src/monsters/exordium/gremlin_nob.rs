@@ -138,6 +138,13 @@ impl MonsterClass for GremlinNob {
         "bull_rush",
     ];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a
+    /// move (no inner draw: the first call's BELLOW, which sets `usedBellow` on every path; then
+    /// the bands of `num` below A18, `lastMove`/`lastMoveBefore`/`lastTwoMoves` at A18);
+    /// `takeTurn` changes no field it reads and always queues the roll: the default
+    /// `script_after`. Anger sets no move.
+    const MOVE_DIST_AUDITED: bool = true;
+
     /// `takeTurn()` (:78-105).
     fn take_turn(g: &mut Game, m: MonRef) {
         let me = Creature::Monster(m);

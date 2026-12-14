@@ -61,6 +61,8 @@ pub enum Sec {
     EncBags,
     /// The act-deck table.
     EncActDeck,
+    /// The intents table and its sums (`sts::intents::write`: `P(next)` when not cached).
+    EncIntents,
     /// The free-kill detector (`refresh_fk` when stale).
     FreeKill,
     /// `hand_dmg`.
@@ -98,6 +100,7 @@ pub const NAMES: [&str; SECTIONS] = [
     "encode/paths",
     "encode/bags",
     "encode/act_deck",
+    "encode/intents",
     "encode/free_kill",
     "encode/hand_dmg",
     "encode/counts",

@@ -140,6 +140,14 @@ impl MonsterClass for Centurion {
         "fury_after_two_slashes_alone",
     ];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a
+    /// move; it draws nothing inside, writes no field and reads the history and the room's
+    /// monsters (how many are neither dying nor escaping: PROTECT with company, FURY alone).
+    /// `takeTurn` changes nothing of that before its roll: the default `script_after`. The move
+    /// after the current one is a forecast in one respect: the count is read as it stands, and
+    /// the player can kill the other monster before the roll.
+    const MOVE_DIST_AUDITED: bool = true;
+
     /// `takeTurn()` (:78-102). SLASH: `playSfx`, the "MACE_HIT" state, a Wait and a DamageAction
     /// with `damage.get(0)`. PROTECT: a Wait and `GainBlockRandomMonsterAction(this,
     /// blockAmount)`. FURY: `furyHits` times `playSfx`, the state, a Wait and a DamageAction with

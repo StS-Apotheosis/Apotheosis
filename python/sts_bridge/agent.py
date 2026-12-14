@@ -1565,10 +1565,14 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
         ``kind``, the replica not yet past it): its verb is not among the ``available_commands`` of the message the
         decision was made on (`translate.offered`; nothing is sent), or the game answered it with ``error`` (``msg`` is
         then the game's state asked for after it). Mostly the game hid or showed a button otherwise than the shadow,
-        which CommunicationMod's message does not show but its commands do: a frame-timing race in the real game (issue
-        #13: a boss relic whose ``onEquip`` opens a screen, Tiny House's reward screen, where on a fast frame the boss
-        relic screen hid the overlay cancel button after Tiny House showed it, AbstractRelic.java:347-358,
-        BossRelicSelectScreen.java:92-99; the engine models the order of a normal frame rate and stays as it is).
+        which CommunicationMod's message does not show but its commands do: a frame-timing race in the real game (a boss
+        relic whose ``onEquip`` opens a screen, Tiny House's reward screen, where on a fast frame the boss relic screen
+        could hide the overlay cancel button after Tiny House showed it, AbstractRelic.java:347-358,
+        BossRelicSelectScreen.java:92-99; the engine models the order of a normal frame rate and stays as it is), or a
+        button the game shows that CommunicationMod has no command for. Issue #13 itself, first read as that race, was
+        the latter: CommunicationMod 1.2.1 as released (the Workshop's, what players install) never offers a reward
+        screen's cancel, its later source does under the same version; the bridge mod's version 24 offers it
+        (java/bridge-mod RewardCancelPatch; 2026-12-14, Apotheosis PR #15).
 
         **The resync** (its own switch, the job's ``refusal_resync``: launch's ``--refusal-resync``, on by default (the
         user's decision, 2026-12-11), `recover.REFUSAL_RESYNC`; the one exception under autoplay to the user's rule that a resync is
@@ -2432,10 +2436,10 @@ def refused_why(said: str, reason: str, cmd: str, floor, error: str | None = Non
     screen, else ``--advise``; either from the run's save (``--resume ... --floor``)."""
     verb = (cmd.split() or [cmd])[0]
     race = error is None or error.startswith(f"Invalid command: {verb}.")
-    meaning = ("The game shows its buttons otherwise than the shadow (a frame-timing race in the game)" if race else
-               f"The game's own check of the command answered: {error}")
-    move = "make this move in the game window (the button the game shows, e.g. Proceed)" if race else \
-        "make this decision in the game window"
+    meaning = ("The game shows its buttons otherwise than the shadow (a frame-timing race in the game, or a button "
+               "CommunicationMod has no command for)" if race else f"The game's own check of the command answered: {error}")
+    move = ("make this move in the game window (the button the game shows, e.g. Skip or Proceed; at a shop's reward "
+            "screen Proceed leaves the shop)") if race else "make this decision in the game window"
     how = (f"press P before this screen (--resume this run's folder with --floor {floor} plays it again from its save), "
            f"{move}, then give the run back with P") if advisor else \
         (f"play with --advise (--resume this run's folder with --floor {floor} --advise plays it again from its save), "

@@ -106,6 +106,12 @@ impl MonsterClass for Snecko {
         "ge40_bite",
     ];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a
+    /// move; it draws nothing inside and reads the history and `firstTurn`, which only it
+    /// writes, on a roll that is certain (the opening GLARE). `takeTurn` changes no field it
+    /// reads and always queues the roll: the default `script_after`.
+    const MOVE_DIST_AUDITED: bool = true;
+
     /// `takeTurn()` (:80-118). GLARE: the "ATTACK" state, an SFXAction, the IntimidateEffect
     /// VFXAction and the player's FastShake (placeholders), then Confusion on the player (the
     /// three-argument form: stack amount = the power's -1). BITE: the "ATTACK_2" state, a Wait,

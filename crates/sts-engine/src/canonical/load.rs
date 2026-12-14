@@ -1121,6 +1121,7 @@ pub fn hints(replica: &Game, state: &Value) -> Value {
                     ints(&mut m.know.last_moves.iter().map(|&b| b as i64)),
                 ),
                 ("rank", Value::Int(rank as i64)),
+                ("rolled_seen", Value::Bool(m.know.rolled_seen)),
                 ("suicide_hp", Value::Int(m.know.suicide_hp as i64)),
                 ("turns_taken", Value::Int(m.know.turns_taken as i64)),
             ])
@@ -1498,6 +1499,7 @@ pub fn load_with(run: &Game, state: &Value, extra: &Value, hints: &Value) -> Res
     approximate.append(&mut screens_approximate);
     if fight.is_none() && g.room.phase == RoomPhase::Combat {
         approximate.push("monsters.know");
+        rolled_seen_from_screen(&mut g);
     }
     apply_hints(&mut g, hints, &mut approximate).map_err(|e| e.at("(hints)"))?;
     rewards_hidden(&mut g, scope, hints, &mut approximate).map_err(|e| e.at("(hints)"))?;
@@ -1569,6 +1571,20 @@ pub fn load_with(run: &Game, state: &Value, extra: &Value, hints: &Value) -> Res
 /// Not Java: the hints' values outside a fight's monsters ([`hints`]): the relic keys dropped
 /// unseen, the act's hidden potion roll, the hidden card rarities, the known draw-pile cards; and
 /// the names of what the hints say is short.
+/// Not Java (`MonsterKnow::rolled_seen`, a fight read without its hints): a base damage rolled
+/// at construction is seen where the screen of the loaded state tells it, by the rule a game
+/// played here asks whenever an intent's number is computed
+/// (`abstract_monster::rolled_told_by_screen`: the rolled attack's intent is drawn, no Runic
+/// Dome, and every value of the range would display another number). Asked once the fight, the
+/// player and the room are read.
+fn rolled_seen_from_screen(g: &mut Game) {
+    for k in 0..g.mons.list.len() {
+        if crate::monsters::abstract_monster::rolled_told_by_screen(g, &g.mons.list[k]) {
+            g.mons.list[k].know.rolled_seen = true;
+        }
+    }
+}
+
 fn apply_hints(g: &mut Game, hints: &Value, approximate: &mut Vec<&'static str>) -> Res<()> {
     if hints.is_null() {
         return Ok(());
@@ -2046,6 +2062,8 @@ fn load_monsters(
                 *slot = u16::try_from(as_i32(v).map_err(at)?)
                     .map_err(|_| at(LoadError::bad("a hit count out of range")))?;
             }
+            // (Hints made before the key existed say nothing: unseen.)
+            m.know.rolled_seen = h.get("rolled_seen").and_then(Value::as_bool) == Some(true);
             continue;
         }
         // `move_history` also holds the moves set and replaced before they were made (a
@@ -2060,6 +2078,15 @@ fn load_monsters(
                 _ => -1,
             };
         }
+        // A rolled base damage (`MonsterKnow::rolled_seen`): unseen here. Whether an earlier
+        // intent or hit told the base (which a game played here asks at the time: the
+        // player's Intangible then would have shown 1 for every base) the reader cannot know
+        // from the history, so it claims nothing of the past; once the whole state is read,
+        // [`rolled_seen_from_screen`] sets it where the screen as it stands tells the base.
+        // The replica then shows the midpoint a little longer than the player needs, never a
+        // number the screen did not tell. (A state the env wrote carries the fact in its
+        // hints.)
+        m.know.rolled_seen = false;
     }
     Ok(refs)
 }

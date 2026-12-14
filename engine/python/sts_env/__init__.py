@@ -7,7 +7,9 @@ against a mini-slice encounter (Cultist or Jaw Worm by default), terminal when t
 ``config={"game": "toy"}`` selects the placeholder toy game, kept as a test fixture of the env
 machinery. ``vocab_names()`` names the ids of the real game's vocabularies. ``replay_games`` replays
 recorded games (seeds and actions) in Rust and writes their decisions' observation tables;
-``replay_episodes`` replays them to a stop each and returns the live ``EnvEpisode``s. ``PREVIEW`` is the
+``replay_episodes`` replays them to a stop each and returns the live ``EnvEpisode``s. ``force_dome_selected(seed, fraction)``
+is the env's own selection of ``"sts": {"force_runic_dome": fraction}`` (which games force Runic Dome at a boss chest that
+offers it). ``PREVIEW`` is the
 S tokens' contract as the Rust diff exports it (``sts_env.preview``; ``VecEnv.pool_tally`` and
 ``VecEnv.preview_differ`` are the pool's side of it).
 """
@@ -23,6 +25,7 @@ from ._native import (
     eval_seed,
     eval_seeds,
     export_episode,
+    force_dome_selected,
     splitmix64,
     train_seed,
     vocab_names,
@@ -49,6 +52,7 @@ __all__ = [
     "eval_seed",
     "eval_seeds",
     "export_episode",
+    "force_dome_selected",
     "layout",
     "preview",
     "replay_episodes",

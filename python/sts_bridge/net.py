@@ -152,6 +152,10 @@ from pathlib import Path
 
 import numpy as np
 
+# Encoding draft 17's gate (`sts_train.encoding.spec_data.INTENT_GATE_OPEN_ABOVE`: this module imports nothing of the
+# trainer): a network with a beta_intent above it reads the INTENT tokens, which this port does not build (`Net.__init__`).
+INTENT_GATE_OPEN_ABOVE = -25.0
+
 NEG = np.float32(-1e9)  # the trainer's logit off the mask (`sts_train.models.NEG`)
 TIE = 1e-4  # `greedy_action`'s tie band (module docs; `sts_train.export_numpy.TIE`)
 FORMAT = "sts-numpy-agent"
@@ -511,6 +515,14 @@ class Net:
         if self.stacks == "two":
             raise ValueError("a --stacks two export (a second trunk and policy matrix for the decisions out of combat): the "
                              "numpy network has one trunk (sts_train.export_numpy refuses such checkpoints)")
+        # Encoding draft 17 (the INTENT tokens): this port builds no INTENT token and reads none of PLAYER's four incoming
+        # numbers, which is exactly a network whose gate is closed (every attention head's beta_intent at or below -25:
+        # `sts_train.encoding.spec_data.INTENT_GATE_OPEN_ABOVE`; such a network builds none either). An open one is refused.
+        gates = [k for k in a if k.endswith(".beta_intent")]
+        if any(float(np.max(a[k])) > INTENT_GATE_OPEN_ABOVE for k in gates):
+            raise ValueError("an export whose INTENT gate is open (encoding draft 17: a beta_intent above "
+                             f"{INTENT_GATE_OPEN_ABOVE:g}; the network reads the INTENT tokens of the intents table): the numpy "
+                             "network builds no such token (sts_train.export_numpy refuses such checkpoints)")
         if self.stacks not in ("one", "shared") or has_w != (self.stacks == "shared"):
             raise ValueError(f"model.stacks {self.stacks!r} with{'' if has_w else 'out'} the macro critic's weights (w.*)")
         self.w1 = self.w2 = None

@@ -117,6 +117,15 @@ impl MonsterClass for BookOfStabbing {
         "ge15_stab",
     ];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` is the only place that sets a
+    /// move; it draws nothing inside and reads the history and `stabCount`, which only it
+    /// writes, **by path** (a STAB counts one up and carries the count as its hits; a BIG_STAB
+    /// counts up from A18 only). `takeTurn` reads the count, changes nothing and always queues
+    /// the roll: the default `script_after`. Under Runic Dome the outcomes of a belief hold
+    /// different counts, which `move_dist::as_if` swaps whole: right here, since nothing else
+    /// writes the class's fields. `stabCount` is private but follows from the executed moves.
+    const MOVE_DIST_AUDITED: bool = true;
+
     /// `usePreBattleAction()` (:69-71): `ApplyPowerAction(this, this, new PainfulStabsPower(this))`,
     /// the three-argument form (stack amount = the power's amount, -1).
     fn use_pre_battle_action(g: &mut Game, m: MonRef) {

@@ -82,6 +82,10 @@
 //!    constructor): a deterministic trigger the player sees (the Guardian's mode shift, a
 //!    slime's split at half HP, Lagavulin waking). One-hot on the move set.
 //!
+//! Between two sets the belief moves only when the player learns something of the move it is
+//! about: a card that reads the intent and shows the result ([`learned`]: Bayes' rule on the
+//! outcomes that agree with what was shown).
+//!
 //! Limits, stated: (a) the mixture replaces the last history entry only, so a class that both
 //! rerolls before executing and reads below the last entry (`lastMoveBefore`, `lastTwoMoves`)
 //! would read a move the player never saw (none of the worked classes; T3's test would show
@@ -98,8 +102,8 @@
 //! # The monster as if another move had been set
 //! An outcome keeps the AI fields its script left ([`MoveOutcome::ai`]). [`as_if`] puts the
 //! monster in the state "the script chose `a`": `move_`, the history's last entry, and the AI
-//! fields: its present ones when the true move's outcome and `a`'s left the same fields (every
-//! audited class: their scripts write the same on every path), else `a`'s, as the roll left
+//! fields: its present ones when the true move's outcome and `a`'s left the same fields (most
+//! audited classes: their scripts write the same on every path), else `a`'s, as the roll left
 //! them. In that second case a field that moved since the roll for another reason goes back to
 //! its value at the roll: an auditor of a class whose `get_move` writes by path (Champ's
 //! `forgeTimes`) checks that nothing else writes its fields between a roll and the monster's
@@ -108,6 +112,9 @@
 //! not (the probabilities are still right; the tests assert it never happens in a roll of an
 //! audited class), and a distribution computed from such a belief (the mixture of a reroll,
 //! `P(next)`) is [`MoveDist::inexact`]: its conditionals ran from the fields the source kept.
+//! The City's three that write by path were checked so (stage 1b): Champ (`forgeTimes` with
+//! DEFENSIVE_STANCE), Book of Stabbing (`stabCount` with STAB, below A18) and Bronze Orb
+//! (`usedStasis` with STASIS); nothing else writes their fields between a roll and the turn.
 //!
 //! # Auditing a class
 //! A class is **audited** ([`MonsterClass::MOVE_DIST_AUDITED`]) when someone has read its
@@ -136,21 +143,31 @@
 //!      `set_move` arguments and do not roll; with its own draw (Looter), draw with the same
 //!      `rng!` call;
 //!    - **does both** (Lagavulin's IDLE sets IDLE and queues a roll): both, in the game's order;
-//!    - **has no successor** (ESCAPE, SPLIT, an explosion): return without a set or a roll;
-//!    - **changes what the script reads outside the monster** (Gremlin Leader's Rally adds two
-//!      gremlins before its roll): pass the difference through [`set_hint`] and read it in
-//!      `get_move` with [`hint`] (0 in every real call).
+//!    - **has no successor** (ESCAPE, SPLIT, an explosion; the turn after which a power on
+//!      screen ends the monster: Explosive or Fading at 1): return without a set or a roll;
+//!    - **changes what the script reads outside the monster's AI fields** (Gremlin Leader's
+//!      Rally adds two gremlins before its roll; the Healer's Heal heals the room before its
+//!      own; Reptomancer's spawn adds daggers, and a dagger listed before it explodes before
+//!      its turn; a Darkling's REINCARNATE clears `halfDead`): pass the difference through
+//!      [`set_hint`] and read it in `get_move` with [`hint`] (0 in every real call). The hint
+//!      is one number whose meaning is the class's own.
 //!
 //!    The hook runs only under a probe: it queues nothing, creates nothing, and writes only its
 //!    own monster.
 //! 4. **Triggers** (`change_state`, `damage`, `die`, pre-battle): nothing to write when the
 //!    trigger is public and deterministic (rule 3 makes it one-hot). One that draws, or that
-//!    the player cannot see, needs a decision: stop and ask.
+//!    the player cannot see, needs a decision: stop and ask. **A half-dead monster is live**
+//!    for [`now`] and [`next`] (the game still draws its intent and it takes its turn): the
+//!    hit that brings a Darkling or the Awakened One to 0 HP sets COUNT or REBIRTH in `damage`
+//!    (one-hot), and the moves behind them come from the roll as for any monster.
 //! 5. **Hidden inputs:** list every field the scripts read that a player may not have seen yet
 //!    (a damage number rolled at construction, a private flag) with the moment it becomes
 //!    public: the observation stage decides what to show.
 //! 6. Set `MOVE_DIST_AUDITED`, add the fight to the tests' table, run `cargo test --profile opt
-//!    -p sts-engine --test it move_dist::`.
+//!    -p sts-engine --test it move_dist::`. **Every ported class is audited**
+//!    (`every_ported_class_is_audited` there fails for a ported class without the flag or
+//!    without a fight, so a class ported later comes here first); the moves of a class's list
+//!    are met a mode at a time (with Runic Dome and without), by T4's play or by a driven test.
 
 use crate::characters::abstract_player::has_relic;
 use crate::game::Game;
@@ -249,6 +266,13 @@ impl MoveDist {
     /// The outcomes, in the order they were met.
     pub fn iter(&self) -> impl Iterator<Item = &MoveOutcome> {
         self.out[..self.n as usize].iter().flatten()
+    }
+
+    /// The outcomes, to change in place what every outcome of one move holds alike (the
+    /// determinizer's redraw of a base damage rolled at construction,
+    /// `crate::determinize::set_rolled`: the outcomes stay distinct moves).
+    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut MoveOutcome> {
+        self.out[..self.n as usize].iter_mut().flatten()
     }
 
     /// The outcome that sets exactly `mv`.
@@ -480,7 +504,9 @@ pub(crate) fn probe_reroll(g: &mut Game, m: MonRef, lo: i32, hi: i32) {
 
 /// In a [`MonsterClass::script_after`]: a hypothetical outside the monster's own fields that the
 /// class's `get_move` reads through [`hint`] (Gremlin Leader: the gremlins its Rally adds before
-/// the roll). It lasts for the path's roll.
+/// the roll; Healer: minus the HP its Heal restores before the roll; Reptomancer: the daggers
+/// its turn adds less the ones that explode before it; Darkling: 1 when REINCARNATE's "REVIVE"
+/// has run). It lasts for the path's roll.
 pub fn set_hint(g: &mut Game, hint: i32) {
     debug_assert!(g.probe.on, "script_after runs only under a probe");
     g.probe.hint = hint;
@@ -1004,10 +1030,61 @@ pub(crate) fn note_set(g: &mut Game, m: MonRef) {
     b.executed = false;
 }
 
+/// The player learned a predicate of the move `m` holds: a public effect showed whether the
+/// current move satisfies `pred`, and `seen` is what it showed (the value game logic computed
+/// from the move). **Bayes' rule on a public observation:** the belief keeps the outcomes that
+/// agree with `seen`, their probabilities scaled back to the belief's total, and that is what
+/// [`now`], [`next`] and the determinizer's worlds (`crate::determinize`) use from then on. In
+/// a world's own line `seen` is the sampled move's, so the line's belief is the belief of a
+/// player who saw that line.
+///
+/// The callers are the three cards that read the target's intent and show the result: Spot
+/// Weakness (`SpotWeaknessAction`: Strength or the thought bubble, "the intent has a damage
+/// number"), Go for the Eyes (`ForTheEyesAction`: Weak or none, the same predicate, while the
+/// monster can take a power) and Fear No Evil (`FearNoEvilAction`: Calm or not, "the intent is
+/// an attack", while the player is not in Calm already). A caller calls only where the player
+/// can tell the two results apart, after the read's mark (`crate::world::mark_move_read`).
+///
+/// Nothing is learned of a move on screen, a certain belief, an executed move or the mark of
+/// an unrecorded move. If no outcome agrees with what was seen (a belief that does not hold
+/// the true move: a class not audited), nothing sound is known: the belief becomes the mark of
+/// an unrecorded move ([`Belief`]) until the monster's turn.
+pub fn learned(g: &mut Game, m: MonRef, seen: bool, pred: impl Fn(&EnemyMoveInfo) -> bool) {
+    if !g.mons.hidden || g.probe.on {
+        return;
+    }
+    let Some(b) = g.mons.beliefs.iter_mut().find(|b| b.m == m) else {
+        return;
+    };
+    if b.executed || b.dist.len() <= 1 {
+        return;
+    }
+    let d = &mut b.dist;
+    let total = d.total();
+    let (mut kept, mut w) = (0.0, 0usize);
+    for i in 0..d.n as usize {
+        let o = d.out[i].take().expect("an outcome below `n`");
+        if pred(&o.mv) == seen {
+            kept += o.p;
+            d.out[w] = Some(o);
+            w += 1;
+        }
+    }
+    d.n = w as u8;
+    if kept > 0.0 {
+        for o in d.out[..w].iter_mut().flatten() {
+            o.p = o.p * total / kept;
+        }
+    } else {
+        d.clear();
+    }
+}
+
 /// Where [`now`]'s answer comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NowSource {
-    /// No move to know: none set yet, or the monster is dying or escaping.
+    /// No move to know: none set yet, or the monster is dying or escaping. (A half-dead
+    /// monster holds a move to know: COUNT, REINCARNATE, REBIRTH.)
     None,
     /// The intent is on screen: one-hot on the set move.
     Shown,

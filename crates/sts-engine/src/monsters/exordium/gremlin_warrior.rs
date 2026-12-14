@@ -69,6 +69,27 @@ impl MonsterClass for GremlinWarrior {
     /// The A0 `getMove` leaves, in source order (the names behind `cov_leaf!`).
     const AI_LEAVES: &'static [&'static str] = &["SCRATCH"];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` runs once (the spawn's roll:
+    /// SCRATCH, no draw but the roll's); every later move is `takeTurn`'s own set by a
+    /// `SetMoveAction`, without a draw ([`GremlinWarrior::script_after`]). No trigger sets a move
+    /// (Angry gains Strength; a Gremlin Leader's death makes its minions escape without setting
+    /// one).
+    const MOVE_DIST_AUDITED: bool = true;
+
+    /// Not Java (`crate::move_dist`): the sets of `takeTurn()` (:65-83). SCRATCH: SCRATCH, or
+    /// ESCAPE if `escapeNext` (never true: nothing in the jar calls `escapeNext()`). ESCAPE: it is
+    /// gone (the game sets ESCAPE once more on the escaping gremlin).
+    fn script_after(g: &mut Game, m: MonRef, a: &crate::monsters::EnemyMoveInfo) {
+        if a.next_move == SCRATCH {
+            if g.mons.get(m).escape_next {
+                abstract_monster::set_move_named(g, m, ESCAPE, Intent::Escape);
+            } else {
+                let dmg = g.mons.get(m).damage[0].base;
+                abstract_monster::set_move_dmg(g, m, SCRATCH, Intent::Attack, dmg);
+            }
+        }
+    }
+
     /// `usePreBattleAction()` (:56-62): `ApplyPowerAction(this, this, new AngryPower(this, 1))`
     /// (2 at A17), the three-argument form (stack amount = the power's amount).
     fn use_pre_battle_action(g: &mut Game, m: MonRef) {

@@ -18,7 +18,7 @@ batched `tl.dot`), so the head loop is the hardware's, not a loop of gathers. Tw
   straddles documents, and keys past T. At the labeller's rows a program walks 84 keys this way against 52 by documents
   (the tiles' only waste is a document's last partial tile), so the documents' tiles are 9% faster on a B200.
 
-The bias: a pair's bias is one of six values, the sums the per-score formula forms for its relations (same, srcrel, sib, same
+The bias: a pair's bias is one of six values (eight under the INTENT gate, below), the sums the per-score formula forms for its relations (same, srcrel, sib, same
 with srcrel, same with sib, none; srcrel and sib exclude each other), formed once per program in the formula's float32 order
 and rounded once (under ``round_bias_bf16``), then chosen per score with selects: the formula's values at two instructions
 less per score and head (measured 4-12% on a B200, where the kernel is bound by its instructions per score).
@@ -37,6 +37,15 @@ fused pass is a numerics flag. The relations (`jagged.packed_score_mod`'s bit la
 in 8-23, the action flag in 24): ``same = (cq == ck) & (cq > 0) & (qi != ki)``; ``shared = (sq == sk) & (sq > 0)``; ``srcrel =
 shared & (tq != tk)``; ``sib = shared & tq & tk & (qi != ki)``. Padding tokens are their own documents and query only
 themselves: finite rows nothing reads.
+
+**The INTENT gate** (encoding draft 17; `model.Block`'s ``beta_intent``, `spec_data.INTENT_GATE_CLOSED`): with
+``beta_intent`` the op compiles the kernel with ``GATE_SRC`` set to an INTENT token's source id (`spec_data.INTENT_SRC`; 0:
+no term, the kernel of before, instruction for instruction: the switch is a constexpr as ``HAS_SIB`` is, and the gate's betas
+ride a last pointer the kernel never reads without it). The term is `jagged.packed_score_mod`'s fourth, ``where(gate,
+beta_intent[h], 0)`` with ``gate = (sk == GATE_SRC) & (sq != GATE_SRC)`` (the key an INTENT token, the query not one), last
+in the float32 sum. An INTENT token holds its reserved source id and is no action, so a gated pair is neither ``srcrel`` nor
+``sib``: its bias is one of two more values, the gate's alone or ``same``'s plus it, formed once per program beside the six
+and chosen by one more select.
 
 Shapes: ``qkv [T, 3 d]`` as `Block.qkv` writes it (``view(T, 3, H, Dh)``: q, k, v each ``[H, Dh]`` row-major), the output
 ``[T, d]`` with head h at columns ``h*Dh:(h+1)*Dh`` (`Block.forward_jagged`'s ``a`` after its transpose and reshape). The
@@ -71,6 +80,8 @@ import math
 import os
 
 import torch
+
+from . import spec_data as S
 
 try:  # (an install without Triton has no fused attention)
     import triton
@@ -125,12 +136,14 @@ AUTOTUNE = os.environ.get("STS_DOC_ATTN_AUTOTUNE", "") not in ("", "0")
 if triton is not None:
 
     @triton.jit
-    def _attend_tile(qkv_ptr, attr_ptr, doc_ptr, out_ptr, T, offs_m, m_ok, start, end, k_hi, hd, bs, bsrc, bsib,
+    def _attend_tile(qkv_ptr, attr_ptr, doc_ptr, out_ptr, T, offs_m, m_ok, start, end, k_hi, hd, bs, bsrc, bsib, bint,
                      SM_SCALE: tl.constexpr, D: tl.constexpr, DH: tl.constexpr, HP: tl.constexpr, HAS_SIB: tl.constexpr,
-                     ROUND_BF16: tl.constexpr, IEEE: tl.constexpr, BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, TILES: tl.constexpr):
+                     ROUND_BF16: tl.constexpr, IEEE: tl.constexpr, BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, TILES: tl.constexpr,
+                     GATE_SRC: tl.constexpr):
         """One query tile (the rows ``offs_m``, ``m_ok`` of them real) by the program's HP heads (``hd``: their columns) over the
         keys [start, end) in BLOCK_N tiles: the mask is ``offs_n < k_hi`` under TILES (every key the document's) and
-        ``doc[q] == doc[k]`` otherwise; the result stored into ``out`` (module docs)."""
+        ``doc[q] == doc[k]`` otherwise; the result stored into ``out`` (module docs). ``GATE_SRC`` above 0: the INTENT gate's
+        term with the betas ``bint`` (module docs "The INTENT gate"); 0: no term (``bint`` unread)."""
         LOG2E: tl.constexpr = 1.44269504  # RCP_LN2 (a jit function reads no plain module global)
         rows_m = offs_m.to(tl.int64)  # (the row offsets in int64: an int32 one wraps past 2^31 elements of qkv)
         # The query tile, this program's heads: [HP, BLOCK_M, DH]; its documents and packed attributes, decoded once.
@@ -162,6 +175,15 @@ if triton is not None:
             if HAS_SIB:
                 v_b = v_b.to(tl.bfloat16).to(tl.float32)
                 v_sb = v_sb.to(tl.bfloat16).to(tl.float32)
+        if GATE_SRC > 0:
+            # The INTENT gate (module docs): a gated pair (the key an INTENT token, the query not one) is neither srcrel nor sib,
+            # so its bias is the gate's value alone or same's plus it, the formula's sums ((same + 0) + 0) + gate in its order.
+            v_g = bint + 0.0
+            v_sg = bs + bint
+            if ROUND_BF16:
+                v_g = v_g.to(tl.bfloat16).to(tl.float32)
+                v_sg = v_sg.to(tl.bfloat16).to(tl.float32)
+            q_plain = sq[:, None] != GATE_SRC  # (the query side's predicate once per tile)
         m_i = tl.full([HP, BLOCK_M], float("-inf"), tl.float32)
         l_i = tl.zeros([HP, BLOCK_M], tl.float32)
         acc = tl.zeros([HP, BLOCK_M, DH], tl.float32)
@@ -193,6 +215,9 @@ if triton is not None:
                 t_no = tl.where(srcrel[None, :, :], v_r[:, None, None], 0.0)
                 t_same = tl.where(srcrel[None, :, :], v_sr[:, None, None], v_s[:, None, None])
             bias = tl.where(same[None, :, :], t_same, t_no)
+            if GATE_SRC > 0:
+                gate = (sk[None, :] == GATE_SRC) & q_plain
+                bias = tl.where(gate[None, :, :], tl.where(same[None, :, :], v_sg[:, None, None], v_g[:, None, None]), bias)
             # The scores of the program's heads: [HP, BLOCK_M, BLOCK_N], FlexAttention's order of operations.
             k = tl.load(qkv_ptr + rows_n[None, :, None] * (3 * D) + D + hd, mask=n_ok[None, :, None], other=0.0)
             if IEEE:
@@ -220,9 +245,10 @@ if triton is not None:
         tl.store(out_ptr + rows_m[None, :, None] * D + hd, out.to(out_ptr.dtype.element_ty), mask=m_ok[None, :, None])
 
     @triton.jit
-    def _doc_attn_kernel(qkv_ptr, attr_ptr, doc_ptr, lo_ptr, hi_ptr, tiles_ptr, bs_ptr, bsrc_ptr, bsib_ptr, out_ptr, T, NT,
+    def _doc_attn_kernel(qkv_ptr, attr_ptr, doc_ptr, lo_ptr, hi_ptr, tiles_ptr, bs_ptr, bsrc_ptr, bsib_ptr, out_ptr, T, NT, bint_ptr,
                          SM_SCALE: tl.constexpr, H: tl.constexpr, DH: tl.constexpr, HP: tl.constexpr, HAS_SIB: tl.constexpr,
-                         ROUND_BF16: tl.constexpr, IEEE: tl.constexpr, BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, TILES: tl.constexpr):
+                         ROUND_BF16: tl.constexpr, IEEE: tl.constexpr, BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, TILES: tl.constexpr,
+                         GATE_SRC: tl.constexpr):
         D: tl.constexpr = H * DH  # (H every head, HP this program's: the heads [pid_h * HP, (pid_h + 1) * HP))
         KB: tl.constexpr = 16  # KERNEL_BLOCK: the block arrays' block
         MB: tl.constexpr = BLOCK_M // KB  # the tile's query blocks
@@ -236,6 +262,10 @@ if triton is not None:
             bsib = tl.load(bsib_ptr + offs_h)
         else:
             bsib = bs
+        if GATE_SRC > 0:  # (the INTENT gate's betas: the last pointer, unread without the term)
+            bint = tl.load(bint_ptr + offs_h)
+        else:
+            bint = bs
         if TILES:
             # One row of the table (`doc_tiles`): a document's query tile, its rows [q0, q_end) and its document's keys [k_lo, k_hi);
             # a row of -1 (an unused slot) does nothing. (Several rows per program in sequence were measured slower on the B200: the
@@ -248,7 +278,7 @@ if triton is not None:
             offs_m = tl.where(valid, q0, 0) + tl.arange(0, BLOCK_M)
             m_ok = (offs_m < q_end) & valid
             _attend_tile(qkv_ptr, attr_ptr, doc_ptr, out_ptr, T, offs_m, m_ok, tl.where(valid, k_lo, 0), tl.where(valid, k_hi, 0), k_hi, hd,
-                         bs, bsrc, bsib, SM_SCALE, D, DH, HP, HAS_SIB, ROUND_BF16, IEEE, BLOCK_M, BLOCK_N, TILES)
+                         bs, bsrc, bsib, bint, SM_SCALE, D, DH, HP, HAS_SIB, ROUND_BF16, IEEE, BLOCK_M, BLOCK_N, TILES, GATE_SRC)
         else:
             # A tile of BLOCK_M consecutive rows; its key range the union of its 16-token blocks' ranges (`jagged.kv_range`), in
             # tokens.
@@ -262,8 +292,8 @@ if triton is not None:
                 b_ok = offs_b < T // KB
                 lo = tl.min(tl.load(lo_ptr + offs_b, mask=b_ok, other=2147483647), 0)
                 hi = tl.max(tl.load(hi_ptr + offs_b, mask=b_ok, other=0), 0)
-            _attend_tile(qkv_ptr, attr_ptr, doc_ptr, out_ptr, T, offs_m, m_ok, lo * KB, hi * KB, T, hd, bs, bsrc, bsib,
-                         SM_SCALE, D, DH, HP, HAS_SIB, ROUND_BF16, IEEE, BLOCK_M, BLOCK_N, TILES)
+            _attend_tile(qkv_ptr, attr_ptr, doc_ptr, out_ptr, T, offs_m, m_ok, lo * KB, hi * KB, T, hd, bs, bsrc, bsib, bint,
+                         SM_SCALE, D, DH, HP, HAS_SIB, ROUND_BF16, IEEE, BLOCK_M, BLOCK_N, TILES, GATE_SRC)
 
     def _prune(configs, named_args, **kwargs):
         """The autotuner's candidates for this call: the head groups at most H (every head at 16)."""
@@ -300,15 +330,16 @@ if triton is not None:
     @triton_op("sts_train::doc_attn", mutates_args={})
     def doc_attn(qkv: torch.Tensor, attr: torch.Tensor, doc: torch.Tensor, kv_lo: torch.Tensor, kv_hi: torch.Tensor,
                  beta_same: torch.Tensor, beta_src: torch.Tensor, beta_sib: torch.Tensor | None, heads: int,
-                 round_bias_bf16: bool, tiles: torch.Tensor | None = None) -> torch.Tensor:
+                 round_bias_bf16: bool, tiles: torch.Tensor | None = None, beta_intent: torch.Tensor | None = None) -> torch.Tensor:
         """Attention within each document over ``qkv [T, 3 d]`` (bfloat16 or float32; `Block.qkv`'s layout) with the relation
         bias of the betas ``[heads]`` float32 (``beta_sib`` None: no sibling term), the documents ``doc [T]`` (int32 or int64),
         the packed attributes ``attr [T]`` int32 (`jagged.pack_attr`) and the key range per 16-token query block ``kv_lo``,
         ``kv_hi [T / 16]`` int32 (`jagged.kv_range`); ``round_bias_bf16`` rounds the bias to bfloat16 and back (a bfloat16
         pass's, as `jagged.attend` does). With ``tiles`` (`doc_tiles`' ``[N, 4]`` int32 table) the programs are the documents'
         query tiles, each walking its own document's keys (the faster path: module docs); ``doc``, ``kv_lo`` and ``kv_hi`` are
-        then unread but still checked. Returns ``[T, d]`` in qkv's dtype. Every tensor contiguous on one CUDA device; the
-        shapes, dtypes and layouts are checked (`torch._check`)."""
+        then unread but still checked. With ``beta_intent`` ``[heads]`` float32 (a block whose INTENT gate is open: module docs
+        "The INTENT gate") the gate's term is compiled in; None, the kernel of before. Returns ``[T, d]`` in qkv's dtype. Every
+        tensor contiguous on one CUDA device; the shapes, dtypes and layouts are checked (`torch._check`)."""
         torch._check(qkv.dim() == 2 and qkv.shape[1] % 3 == 0, lambda: f"doc_attn: qkv [T, 3 d], not {tuple(qkv.shape)}")
         torch._check(qkv.dtype in (torch.bfloat16, torch.float32), lambda: f"doc_attn: qkv bfloat16 or float32, not {qkv.dtype}")
         T = qkv.shape[0]
@@ -323,27 +354,30 @@ if triton is not None:
         nb = T // KERNEL_BLOCK
         for name, t in (("kv_lo", kv_lo), ("kv_hi", kv_hi)):
             torch._check(t.dtype == torch.int32 and t.shape == (nb,), lambda: f"doc_attn: {name} [T / 16] int32, not {tuple(t.shape)} {t.dtype}")
-        for name, t in (("beta_same", beta_same), ("beta_src", beta_src), ("beta_sib", beta_sib)):
+        for name, t in (("beta_same", beta_same), ("beta_src", beta_src), ("beta_sib", beta_sib), ("beta_intent", beta_intent)):
             if t is not None:
                 torch._check(t.dtype == torch.float32 and t.shape == (heads,), lambda: f"doc_attn: {name} [heads] float32, not {tuple(t.shape)} {t.dtype}")
         if tiles is not None:
             torch._check(tiles.dtype == torch.int32 and tiles.dim() == 2 and tiles.shape[1] == 4, lambda: f"doc_attn: tiles [N, 4] int32, not {tuple(tiles.shape)} {tiles.dtype}")
             torch._check(AUTOTUNE or CONFIG["BLOCK_M"] == KERNEL_BLOCK, lambda: f"doc_attn: with tiles BLOCK_M is the table's block {KERNEL_BLOCK}, not {CONFIG['BLOCK_M']}")
-        tensors = [qkv, attr, doc, kv_lo, kv_hi, beta_same, beta_src] + ([] if beta_sib is None else [beta_sib]) + ([] if tiles is None else [tiles])
+        tensors = ([qkv, attr, doc, kv_lo, kv_hi, beta_same, beta_src] + ([] if beta_sib is None else [beta_sib]) + ([] if tiles is None else [tiles])
+                   + ([] if beta_intent is None else [beta_intent]))
         torch._check(all(t.is_contiguous() for t in tensors), lambda: "doc_attn: every tensor contiguous (the kernel addresses them by row)")
         torch._check(qkv.is_cuda and all(t.device == qkv.device for t in tensors), lambda: "doc_attn: every tensor on qkv's CUDA device")
         out = torch.empty((T, d), dtype=qkv.dtype, device=qkv.device)
         sib = beta_src if beta_sib is None else beta_sib  # (a pointer the kernel never reads without HAS_SIB)
+        gate = beta_src if beta_intent is None else beta_intent  # (a pointer the kernel never reads without GATE_SRC)
         tiles_arg = kv_lo if tiles is None else tiles  # (a pointer the kernel never reads without TILES)
         n_tiles = kv_lo.shape[0] if tiles is None else tiles.shape[0]
         meta = dict(H=heads, DH=dh, HAS_SIB=beta_sib is not None, ROUND_BF16=round_bias_bf16, IEEE=qkv.dtype == torch.float32,
-                    TILES=tiles is not None)
+                    TILES=tiles is not None, GATE_SRC=0 if beta_intent is None else S.INTENT_SRC)
 
         def grid(m):  # (the tiles, the head groups and the warps come from the kernel's one configuration, or the autotuner's)
             return (n_tiles if tiles is not None else triton.cdiv(T, m["BLOCK_M"]), heads // m["HP"])
 
         kernel = _doc_attn_tuned if AUTOTUNE else _kernel_at(CONFIG, heads)
-        wrap_triton(kernel)[grid](qkv, attr, doc, kv_lo, kv_hi, tiles_arg, beta_same, beta_src, sib, out, T, n_tiles, SM_SCALE=1.0 / math.sqrt(dh), **meta)
+        wrap_triton(kernel)[grid](qkv, attr, doc, kv_lo, kv_hi, tiles_arg, beta_same, beta_src, sib, out, T, n_tiles, gate,
+                                  SM_SCALE=1.0 / math.sqrt(dh), **meta)
         return out
 
     def best_config() -> dict | None:
@@ -397,9 +431,18 @@ def documents(doc: torch.Tensor) -> list[torch.Tensor]:
     return list(torch.split(order, counts.tolist()))
 
 
+def gate_indicator(attr: torch.Tensor, idx: torch.Tensor) -> torch.Tensor:
+    """The INTENT gate's indicator among the tokens ``idx`` of one document, ``[n, n]`` bool (rows the queries): the key an
+    INTENT token (its packed source id `spec_data.INTENT_SRC`) and the query not one (module docs "The INTENT gate")."""
+    s = (attr[idx].to(torch.int64) >> 8) & 0xFFFF
+    return (s[None, :] == S.INTENT_SRC) & (s[:, None] != S.INTENT_SRC)
+
+
 def doc_attn_reference(qkv: torch.Tensor, attr: torch.Tensor, doc: torch.Tensor, beta_same: torch.Tensor, beta_src: torch.Tensor,
-                       beta_sib: torch.Tensor | None, heads: int, round_bias_bf16: bool = False) -> torch.Tensor:
-    """`doc_attn`'s result in float64 on the CPU, document by document (module docs): ``[T, d]`` float64."""
+                       beta_sib: torch.Tensor | None, heads: int, round_bias_bf16: bool = False,
+                       beta_intent: torch.Tensor | None = None) -> torch.Tensor:
+    """`doc_attn`'s result in float64 on the CPU, document by document (module docs): ``[T, d]`` float64. ``beta_intent``:
+    the INTENT gate's term, last in the float32 sum (None: no term)."""
     T, d3 = qkv.shape
     d = d3 // 3
     dh = d // heads
@@ -407,12 +450,15 @@ def doc_attn_reference(qkv: torch.Tensor, attr: torch.Tensor, doc: torch.Tensor,
     attr, doc = attr.detach().cpu(), doc.detach().cpu()
     bs, bsrc = (b.detach().to("cpu", torch.float32) for b in (beta_same, beta_src))
     bsib = None if beta_sib is None else beta_sib.detach().to("cpu", torch.float32)
+    bint = None if beta_intent is None else beta_intent.detach().to("cpu", torch.float32)
     out = torch.zeros(T, heads, dh, dtype=torch.float64)
     for idx in documents(doc):
         same, srcrel, sib = relation_indicators(attr, idx)
         bias = torch.where(same, bs[:, None, None], 0.0) + torch.where(srcrel, bsrc[:, None, None], 0.0)  # [H, n, n] float32
         if bsib is not None:
             bias = bias + torch.where(sib, bsib[:, None, None], 0.0)
+        if bint is not None:
+            bias = bias + torch.where(gate_indicator(attr, idx), bint[:, None, None], 0.0)
         if round_bias_bf16:
             bias = bias.to(torch.bfloat16)
         q, k, v = (x[idx, i].transpose(0, 1) for i in range(3))  # [H, n, dh]

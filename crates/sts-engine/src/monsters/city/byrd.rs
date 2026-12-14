@@ -193,6 +193,33 @@ impl MonsterClass for Byrd {
         "grounded_headbutt",
     ];
 
+    /// Audited (`crate::move_dist`, "Auditing a class"): `getMove` draws inside
+    /// (`randomBoolean(chance)`) and reads the history, `firstMove` (written there, on every
+    /// path of the first roll) and `isFlying`. Two other places set a move: HEADBUTT's
+    /// `takeTurn` sets GO_AIRBORNE at once and queues no roll, and GO_AIRBORNE's sets `isFlying`
+    /// before its roll ([`Byrd::script_after`]); the grounding (`changeState("GROUNDED")`, when
+    /// its Flight is removed: STUNNED with its intent at once, `isFlying` false) is a trigger
+    /// the player sees. A grounding replaces a move that was never executed, which stays in
+    /// the history two entries below the next roll's: the grounded rolls read no history, and
+    /// the first flying one reads GO_AIRBORNE and HEADBUTT above it.
+    const MOVE_DIST_AUDITED: bool = true;
+
+    /// Not Java (`crate::move_dist`): what `takeTurn()` (:103-141) changes for the script, and
+    /// its own set. GO_AIRBORNE: `isFlying` (:115), then the roll. HEADBUTT: GO_AIRBORNE and no
+    /// roll (:132-133). Every other move, STUNNED included (the grounding has cleared `isFlying`
+    /// by then: the roll is a HEADBUTT), is followed by the roll.
+    fn script_after(g: &mut Game, m: MonRef, a: &crate::monsters::EnemyMoveInfo) {
+        match a.next_move {
+            GO_AIRBORNE => Self::f_mut(g, m).is_flying = true,
+            HEADBUTT => {
+                abstract_monster::set_move_named(g, m, GO_AIRBORNE, Intent::Unknown);
+                return;
+            }
+            _ => {}
+        }
+        crate::move_dist::then_roll(g, m);
+    }
+
     /// `usePreBattleAction()` (:98-100): Flight `flightAmt` for itself.
     fn use_pre_battle_action(g: &mut Game, m: MonRef) {
         apply_flight(g, m);
