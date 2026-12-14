@@ -68,15 +68,22 @@ impl EventClass for CursedTome {
         intro_page(g);
     }
 
-    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
-    /// through the constructor's own builder ([`intro_page`]). The pages after it are refused.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
-        if Self::f(g).screen != CurScreen::Intro {
-            return Err("a page after the first");
+        match Self::f(g).screen {
+            CurScreen::Intro => intro_page(g),
+            CurScreen::Page1 => ev_mut(g).dialog.add_option(OPT_CONTINUE_1, &[], false),
+            CurScreen::Page2 => ev_mut(g).dialog.add_option(OPT_CONTINUE_2, &[], false),
+            CurScreen::Page3 => ev_mut(g).dialog.add_option(OPT_CONTINUE_3, &[], false),
+            CurScreen::LastPage => {
+                let cost = Self::f(g).final_dmg;
+                let dialog = &mut ev_mut(g).dialog;
+                dialog.add_option(OPT_TAKE, &[cost], false);
+                dialog.add_option(OPT_STOP, &[], false);
+            }
+            CurScreen::End => ev_mut(g).dialog.add_option(OPT_LEAVE, &[], false),
         }
-        intro_page(g);
         Ok(Relabelled::Exact)
     }
 

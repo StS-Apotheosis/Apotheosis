@@ -61,16 +61,21 @@ impl EventClass for GoldenIdolEvent {
         f.max_hp_loss = max_hp_loss;
     }
 
-    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (the class's
-    /// `screenNum` 0), through the constructor's own builder ([`intro_page`]: no number; the
-    /// damage and max-HP loss the next page shows are fields). Every later page is refused.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
-        if Self::f(g).screen_num != 0 {
-            return Err("a page after the first");
+        match Self::f(g).screen_num {
+            0 => intro_page(g),
+            1 => {
+                let (damage, loss) = (Self::f(g).damage, Self::f(g).max_hp_loss);
+                let dialog = &mut ev_mut(g).dialog;
+                dialog.add_option(2, &[], false);
+                dialog.add_option(3, &[damage], false);
+                dialog.add_option(5, &[loss], false);
+            }
+            2 => ev_mut(g).dialog.add_option(1, &[], false),
+            _ => return Err("unknown event page"),
         }
-        intro_page(g);
         Ok(Relabelled::Exact)
     }
 

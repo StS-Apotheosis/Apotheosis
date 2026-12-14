@@ -57,15 +57,25 @@ impl EventClass for FaceTrader {
     /// port's `[rust_only]` fields, [`set_statics`]) and the button ([`intro_page`]). The
     /// `damage` is the max HP's at the build (`maxHealth / 10`, read by the MAIN page's label and
     /// the touch), which a Fruit Juice drunk on the page moves: rebuilt from the max HP now
-    /// ([`Relabelled::LiveValue`]). The MAIN and RESULT pages are refused.
+    /// ([`Relabelled::LiveValue`]).
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
-        if Self::f(g).screen != CurScreen::Intro {
-            return Err("a page after the first");
-        }
         set_statics(g);
-        intro_page(g);
+        match Self::f(g).screen {
+            CurScreen::Intro => intro_page(g),
+            CurScreen::Main => {
+                let (damage, gold) = (Self::f(g).damage, Self::f(g).gold_reward);
+                let dialog = &mut ev_mut(g).dialog;
+                dialog.add_option(0, &[damage, gold], false);
+                dialog.add_option(2, &[], false);
+                dialog.add_option(3, &[], false);
+            }
+            CurScreen::Result => {
+                ev_mut(g).dialog.add_option(3, &[], false);
+                return Ok(Relabelled::Exact);
+            }
+        }
         Ok(Relabelled::LiveValue)
     }
 

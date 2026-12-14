@@ -49,19 +49,20 @@ impl EventClass for ScrapOoze {
         intro_page(g);
     }
 
-    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (the class's
-    /// `screenNum` 0 with no reach made), through the constructor's own builder ([`intro_page`]:
-    /// the fields `dmg` and `relicObtainChance`). Every later page is refused: the reach again
-    /// after a failed one (`screenNum` 0 with `totalDamageDealt` > 0, OPTIONS 4, :67-70) and
-    /// `screenNum` 1.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
-        let f = Self::f(g);
-        if f.screen_num != 0 || f.total_damage_dealt != 0 {
-            return Err("a page after the first");
+        match Self::f(g).screen_num {
+            0 if Self::f(g).total_damage_dealt == 0 => intro_page(g),
+            0 => {
+                let (dmg, chance) = (Self::f(g).dmg, Self::f(g).relic_obtain_chance);
+                let dialog = &mut ev_mut(g).dialog;
+                dialog.add_option(4, &[dmg, chance], false);
+                dialog.add_option(3, &[], false);
+            }
+            1 => ev_mut(g).dialog.add_option(3, &[], false),
+            _ => return Err("unknown event page"),
         }
-        intro_page(g);
         Ok(Relabelled::Exact)
     }
 

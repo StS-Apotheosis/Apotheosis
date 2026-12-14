@@ -53,17 +53,14 @@ impl EventClass for Sssserpent {
         intro_page(g);
     }
 
-    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
-    /// through the constructor's own builder ([`intro_page`]: the field `goldReward`; the
-    /// preview card is display and is not made again). The AGREE, DISAGREE and COMPLETE pages
-    /// are refused.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
-        if Self::f(g).screen != CurScreen::Intro {
-            return Err("a page after the first");
+        match Self::f(g).screen {
+            CurScreen::Intro => intro_page(g),
+            CurScreen::Agree => ev_mut(g).dialog.add_option(3, &[], false),
+            CurScreen::Disagree | CurScreen::Complete => ev_mut(g).dialog.add_option(4, &[], false),
         }
-        intro_page(g);
         Ok(Relabelled::Exact)
     }
 

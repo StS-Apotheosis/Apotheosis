@@ -53,9 +53,6 @@ impl EventClass for Colosseum {
         intro_page(g);
     }
 
-    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO, before
-    /// the fights), through the constructor's own builder ([`intro_page`]). The FIGHT page, the
-    /// POST_COMBAT page between the fights and the LEAVE page are refused.
     const RELABEL: bool = true;
 
     /// Not Java (the state reader): its first fight's hidden potion roll (`crate::know`) is still
@@ -67,10 +64,16 @@ impl EventClass for Colosseum {
     }
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
-        if Self::f(g).screen != CurScreen::Intro {
-            return Err("a page after the first");
+        match Self::f(g).screen {
+            CurScreen::Intro => intro_page(g),
+            CurScreen::Fight => ev_mut(g).dialog.add_option(1, &[], false),
+            CurScreen::PostCombat => {
+                let dialog = &mut ev_mut(g).dialog;
+                dialog.add_option(2, &[], false);
+                dialog.add_option(3, &[], false);
+            }
+            CurScreen::Leave => return Err("no dialog after the second fight"),
         }
-        intro_page(g);
         Ok(Relabelled::Exact)
     }
 
