@@ -56,15 +56,19 @@ impl EventClass for TheJoust {
         halt_page(g);
     }
 
-    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (HALT),
-    /// through the constructor's own builder ([`halt_page`]). The pages after it are refused.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
-        if Self::f(g).screen != CurScreen::Halt {
-            return Err("a page after the first");
+        match Self::f(g).screen {
+            CurScreen::Halt => halt_page(g),
+            CurScreen::Explanation => {
+                let dialog = &mut ev_mut(g).dialog;
+                dialog.add_option(1, &[BET_AMT, WIN_MURDERER], false);
+                dialog.add_option(4, &[BET_AMT, WIN_OWNER], false);
+            }
+            CurScreen::PreJoust | CurScreen::Joust => ev_mut(g).dialog.add_option(6, &[], false),
+            CurScreen::Complete => ev_mut(g).dialog.add_option(7, &[], false),
         }
-        halt_page(g);
         Ok(Relabelled::Exact)
     }
 

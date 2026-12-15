@@ -54,16 +54,14 @@ impl EventClass for MindBloom {
         intro_page(g);
     }
 
-    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
-    /// through the constructor's own builder ([`intro_page`]: the floor, which no input of the
-    /// page can change). The FIGHT and LEAVE pages are refused.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
-        if Self::f(g).screen != CurScreen::Intro {
-            return Err("a page after the first");
+        match Self::f(g).screen {
+            CurScreen::Intro => intro_page(g),
+            CurScreen::Leave => ev_mut(g).dialog.add_option(4, &[], false),
+            CurScreen::Fight => return Err("fight in progress"),
         }
-        intro_page(g);
         Ok(Relabelled::Exact)
     }
 

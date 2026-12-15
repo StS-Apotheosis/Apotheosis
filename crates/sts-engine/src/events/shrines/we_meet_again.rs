@@ -83,13 +83,13 @@ impl EventClass for WeMeetAgain {
     /// false while this event is the room's, J:potions/AbstractPotion.java:379-393, and the
     /// overrides of the potions usable outside a fight, e.g. FruitJuice.java:34-38), so the slot
     /// is the constructor's when the id is held once; two potions of the id leave Java's pick
-    /// out of the state (refused), as does an offered id no slot holds. The COMPLETE page is
-    /// refused.
+    /// out of the state (refused), as does an offered id no slot holds.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
-        if Self::f(g).screen != CurScreen::Intro {
-            return Err("a page after the first");
+        if Self::f(g).screen == CurScreen::Complete {
+            ev_mut(g).dialog.add_option(8, &[], false);
+            return Ok(Relabelled::Exact);
         }
         let slot = match Self::f(g).potion_option {
             None => None,

@@ -44,17 +44,13 @@ impl EventClass for SecretPortal {
         intro_page(g);
     }
 
-    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO, the
-    /// choice the env's decline rule reads by its labels: two buttons, the first OPTIONS 0),
-    /// through the constructor's own builder ([`intro_page`]). The ACCEPT and LEAVE pages are
-    /// refused.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
-        if Self::f(g).screen != CurScreen::Intro {
-            return Err("a page after the first");
+        match Self::f(g).screen {
+            CurScreen::Intro => intro_page(g),
+            CurScreen::Accept | CurScreen::Leave => ev_mut(g).dialog.add_option(1, &[], false),
         }
-        intro_page(g);
         Ok(Relabelled::Exact)
     }
 

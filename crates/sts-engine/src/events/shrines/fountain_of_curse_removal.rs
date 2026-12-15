@@ -34,16 +34,14 @@ impl EventClass for FountainOfCurseRemoval {
         first_page(g);
     }
 
-    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (the class's
-    /// `screenNum` 0), through the constructor's own builder ([`first_page`]). Every later page
-    /// is refused.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
-        if Self::f(g).screen_num != 0 {
-            return Err("a page after the first");
+        match Self::f(g).screen_num {
+            0 => first_page(g),
+            1 => ev_mut(g).dialog.add_option(1, &[], false),
+            _ => return Err("unknown event page"),
         }
-        first_page(g);
         Ok(Relabelled::Exact)
     }
 

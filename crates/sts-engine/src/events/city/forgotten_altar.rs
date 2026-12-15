@@ -53,17 +53,14 @@ impl EventClass for ForgottenAltar {
         first_page(g);
     }
 
-    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (the base
-    /// `screenNum` 0), through the constructor's own builder ([`first_page`]: the relics, which no
-    /// input of the page can change, and the field `hpLoss`, the max HP's at the build). The
-    /// proceed page (99) is refused.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
-        if events::ev(g).screen_num != 0 {
-            return Err("a page after the first");
+        match events::ev(g).screen_num {
+            0 => first_page(g),
+            99 => ev_mut(g).dialog.add_option(events::PROCEED_LABEL, &[], false),
+            _ => return Err("unknown event page"),
         }
-        first_page(g);
         Ok(Relabelled::Exact)
     }
 

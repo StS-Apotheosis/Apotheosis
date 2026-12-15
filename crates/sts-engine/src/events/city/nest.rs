@@ -43,16 +43,20 @@ impl EventClass for Nest {
         Self::f_mut(g).gold_gain = gold_gain;
     }
 
-    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (the class's
-    /// `screenNum` 0), through the constructor's own builder ([`first_page`]). Every later page
-    /// is refused.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
-        if Self::f(g).screen_num != 0 {
-            return Err("a page after the first");
+        match Self::f(g).screen_num {
+            0 => first_page(g),
+            1 => {
+                let gold = Self::f(g).gold_gain;
+                let dialog = &mut ev_mut(g).dialog;
+                dialog.add_option(2, &[gold], false);
+                dialog.add_option(0, &[HP_LOSS], false);
+            }
+            2 => ev_mut(g).dialog.add_option(4, &[], false),
+            _ => return Err("unknown event page"),
         }
-        first_page(g);
         Ok(Relabelled::Exact)
     }
 

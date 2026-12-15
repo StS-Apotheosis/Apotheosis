@@ -62,17 +62,14 @@ impl EventClass for Vampires {
         first_page(g);
     }
 
-    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (the class's
-    /// `screenNum` 0), through the constructor's own builder ([`first_page`]: the fields
-    /// `maxHpLoss`, the max HP's at the build, and `hasVial`, the relic's at the build). Every
-    /// later page is refused.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
-        if Self::f(g).screen_num != 0 {
-            return Err("a page after the first");
+        match Self::f(g).screen_num {
+            0 => first_page(g),
+            1 | 2 => ev_mut(g).dialog.add_option(5, &[], false),
+            _ => return Err("unknown event page"),
         }
-        first_page(g);
         Ok(Relabelled::Exact)
     }
 

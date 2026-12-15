@@ -58,14 +58,15 @@ impl EventClass for SensoryStone {
     }
 
     /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
-    /// through the constructor's own builder ([`intro_page`]). The pages after it are refused.
+    /// and the memory choices. The reward screens use the stored rewards.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
-        if Self::f(g).screen != CurScreen::Intro {
-            return Err("a page after the first");
+        match Self::f(g).screen {
+            CurScreen::Intro => intro_page(g),
+            CurScreen::Intro2 => memory_page(g),
+            _ => return Err("unexpected dialog page"),
         }
-        intro_page(g);
         Ok(Relabelled::Exact)
     }
 
@@ -76,11 +77,7 @@ impl EventClass for SensoryStone {
     fn button_effect(g: &mut Game, button_pressed: i32) {
         match Self::f(g).screen {
             CurScreen::Intro => {
-                // :50-53 one memory (OPTIONS 0), two for 5 HP (1 with 5), three for 10 (2 with 10).
-                let e = ev_mut(g);
-                e.dialog.update_option(0, 0, &[], false);
-                e.dialog.add_option(1, &[5], false);
-                e.dialog.add_option(2, &[10], false);
+                memory_page(g);
                 Self::f_mut(g).screen = CurScreen::Intro2;
             }
             CurScreen::Intro2 => {
@@ -158,4 +155,13 @@ fn hp_loss(g: &mut Game, amount: i32) {
 /// construct`]'s and [`SensoryStone::relabel`]'s.
 fn intro_page(g: &mut Game) {
     ev_mut(g).dialog.add_option(5, &[], false);
+}
+
+/// Rebuild the visible options from the stored fields, including their original costs.
+fn memory_page(g: &mut Game) {
+    // :50-53 one memory (OPTIONS 0), two for 5 HP (1 with 5), three for 10 (2 with 10).
+    let e = ev_mut(g);
+    e.dialog.update_option(0, 0, &[], false);
+    e.dialog.add_option(1, &[5], false);
+    e.dialog.add_option(2, &[10], false);
 }

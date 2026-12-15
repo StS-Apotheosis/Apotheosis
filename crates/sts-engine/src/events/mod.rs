@@ -28,6 +28,7 @@
 //! `update()` ([`EventClass::special_legal`]).
 
 pub mod beyond;
+mod card_dialog;
 pub mod city;
 pub mod exordium;
 pub mod neow;
@@ -917,6 +918,9 @@ pub fn relabel(g: &mut Game) -> Result<Relabelled, String> {
         ));
     }
     if !e.dialog.show {
+        if card_dialog::restore_hidden(g).map_err(str::to_owned)? {
+            return Ok(Relabelled::Exact);
+        }
         return Err(format!(
             "{}: a hidden dialog (its buttons are not in the state)",
             id.java_id()
@@ -924,8 +928,15 @@ pub fn relabel(g: &mut Game) -> Result<Relabelled, String> {
     }
     let state: Vec<bool> = e.dialog.options.iter().map(|o| o.disabled).collect();
     ev_mut(g).dialog.options.clear();
-    let said =
-        event_dispatch!(id => relabel(g)).map_err(|why| format!("{}: {why}", id.java_id()))?;
+    let restored = card_dialog::restore(g).map_err(|why| format!("{}: {why}", id.java_id()))?;
+    let said = if restored {
+        Relabelled::Exact
+    } else {
+        if g.ui.is_screen_up && !matches!(id, EventId::TheLibrary | EventId::Neow) {
+            return Err(format!("{}: unknown picker over the dialog", id.java_id()));
+        }
+        event_dispatch!(id => relabel(g)).map_err(|why| format!("{}: {why}", id.java_id()))?
+    };
     let rebuilt: Vec<bool> = ev(g).dialog.options.iter().map(|o| o.disabled).collect();
     if rebuilt != state {
         return Err(format!(
