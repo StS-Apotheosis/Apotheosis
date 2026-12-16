@@ -234,8 +234,17 @@ class TorchPlayer:
         self.schema = self.env.schema()
         self.ring = self.env.alloc_ring(2)
         self.env.reset(0)
-        try:  # (the search loads its W and V networks as it is built: a file of before a migration beside a migrated policy)
-            self.la = Lookahead(self.env, self.agent, self.tables, self.device, pin=self.device.type == "cuda", **kw)
+        try:  # (the search loads its W and V networks as it is built: a file of before a migration beside a migrated policy;
+            # pre-load path-valued W/V nets eager so play-time search stays strictly eager on every device — module docs)
+            import os
+            from sts_train import wnet
+
+            la_kw = dict(kw)
+            for net_key in ("macro_w_net", "combat_v_net", "combat_w_net"):
+                val = la_kw.get(net_key)
+                if isinstance(val, (str, os.PathLike)):
+                    la_kw[net_key] = wnet.cached(os.fspath(val), self.schema, self.device, self.env, compiled=False)
+            self.la = Lookahead(self.env, self.agent, self.tables, self.device, pin=self.device.type == "cuda", **la_kw)
         except ValueError as e:
             why = stale_refusal(str(e), ckpt)
             if why is None:
@@ -346,6 +355,23 @@ class TorchPlayer:
         return {"kinds": self.kinds_spec, "mean_s": float(np.mean(recent)) if recent else None, "last_s": last.get("seconds"),
                 "last_searched": bool(last.get("searched")), "failures": len(self.failures)}
 
+    def _dry_check(self) -> None:
+        """One dry forward through the policy and every loaded W/V network on the reset ring row
+        (`check`): catches lazy compilation or device/dtype errors before the real game starts."""
+        torch = self._torch
+        with torch.no_grad():
+            t = {k: torch.from_numpy(self.ring[k][0]).to(self.device) for k in self.names}
+            self.agent(t)
+            seen = set()
+            for attr in ("combat_v_net", "combat_w_net", "macro_w_net"):
+                net = getattr(self.la, attr, None)
+                if net is None or id(net) in seen:
+                    continue
+                seen.add(id(net))
+                tabs = list(getattr(net, "tables", None) or self.names)
+                obs = {k: torch.from_numpy(self.ring[k][0]).to(self.device) for k in tabs}
+                net(obs)
+
     def close(self) -> None:
         self._clear()
         if self.trace is not None:
@@ -387,6 +413,7 @@ def check(job_path) -> str:
     t0 = time.perf_counter()
     player = from_job(job, cfg)
     try:
+        player._dry_check()
         return (f"search full: ready on {player.device} ({time.perf_counter() - t0:.1f} s to load; recipe kinds "
                 f"{player.kinds_spec})")
     finally:
