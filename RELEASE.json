@@ -1447,6 +1447,7 @@
     "python/sts_train/valuedist.py": "8a8dc128a216222227126774818d6cbcef74c4ea9735b711d4b15b35407b2b74",
     "python/sts_train/wnet.py": "47d50ffbc9bf21cf9d7e48d1ae2ded29ad28e0eaee5dd1402b513027883a23eb",
     "rust-toolchain.toml": "0281bec260b4ac722236e7a93269ddef40fadace29781731865514aa445f47b0",
-    "setup_game.py": "a4a556a1f104767f501ff5e305fb3ef1bf2bd0ac041bf982df3e36e860c86966"
+    "setup_game.py": "a4a556a1f104767f501ff5e305fb3ef1bf2bd0ac041bf982df3e36e860c86966",
+    "uv.lock": "7d077154a4f5a7d71682b61e95c5b63e66009bc60a3e229fa789f09f55ea6eba"
   }
 }
