@@ -76,15 +76,16 @@ impl EventClass for Nloth {
 
     /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (the class's
     /// `screenNum` 0), through the constructor's own builder ([`first_page`]; the relics the
-    /// buttons name are the fields', [`EventClass::options`]). `lost_card` loads at its INTRO
-    /// value (none: only a trade sets it). The page after a trade or a leave is refused.
+    /// buttons name are the fields', [`EventClass::options`]). `lost_card` loads at its INTRO value
+    /// (none: only a trade sets it). The page after a trade or a leave has one button.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
-        if Self::f(g).screen_num != 0 {
-            return Err("a page after the first");
+        match Self::f(g).screen_num {
+            0 => first_page(g),
+            1 => ev_mut(g).dialog.add_option(2, &[], false),
+            _ => return Err("unknown event page"),
         }
-        first_page(g);
         Ok(Relabelled::Exact)
     }
 

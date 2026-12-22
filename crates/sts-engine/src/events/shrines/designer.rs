@@ -16,7 +16,7 @@ use crate::cards::damage_info::DamageInfo;
 use crate::cards::{abstract_card, card_group};
 use crate::characters::abstract_player;
 use crate::dungeons::abstract_dungeon;
-use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Picker, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::enums::DamageType;
 use crate::generated::ids::EventId;
@@ -97,16 +97,31 @@ impl EventClass for Designer {
     }
 
     /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
-    /// through the constructor's own builder ([`intro_page`]; the forms it hides and the prices
-    /// are the fields'). The MAIN and DONE pages are refused.
+    /// through the constructor's own builder ([`intro_page`]; the forms it hides and the prices are
+    /// the fields'). The MAIN page through the button's own builder; the DONE page and the card
+    /// grids over it are [`EventClass::page_under`]'s.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
-        if Self::f(g).cur_screen != CurrentScreen::Intro {
-            return Err("a page after the first");
+        match Self::f(g).cur_screen {
+            CurrentScreen::Intro => intro_page(g),
+            CurrentScreen::Main => service_page(g),
+            _ => return Err("unexpected dialog page"),
         }
-        intro_page(g);
         Ok(Relabelled::Exact)
+    }
+
+    /// Not Java (the state reader; [`EventClass::page_under`]): the DONE page and the grid of the
+    /// service bought.
+    fn page_under(g: &Game) -> Result<Option<(i32, Picker)>, &'static str> {
+        let f = Self::f(g);
+        let picker = match f.option {
+            Some(OptionChosen::Upgrade) => Picker::Upgrade,
+            Some(OptionChosen::Remove | OptionChosen::RemoveAndUpgrade) => Picker::Purge,
+            Some(OptionChosen::Transform) => Picker::Pair,
+            _ => Picker::Closed,
+        };
+        Ok((f.cur_screen == CurrentScreen::Done).then_some((14, picker)))
     }
 
     /// The two forms drawn again on the determinized `miscRng` while the INTRO page hides them
@@ -181,37 +196,7 @@ impl EventClass for Designer {
     fn button_effect(g: &mut Game, button_pressed: i32) {
         match Self::f(g).cur_screen {
             CurrentScreen::Intro => {
-                let f = Self::f(g);
-                let (upgrades_one, removes) = (f.adjustment_upgrades_one, f.clean_up_removes_cards);
-                let (adjust, clean_up, full, hp) = (
-                    f.adjust_cost,
-                    f.clean_up_cost,
-                    f.full_service_cost,
-                    f.hp_loss,
-                );
-                let gold = g.player.c.gold;
-                let upgradable = card_group::master_has_upgradable_cards(g);
-                let unbottled = unbottled_deck_size(g);
-                let e = ev_mut(g);
-                // `removeDialogOption(0)`, then `updateDialogOption(0, …)` on the empty list
-                // adds the button (GenericEventDialog :247-305).
-                e.dialog.remove_option(0);
-                let no_adjust = gold < adjust || !upgradable;
-                if upgrades_one {
-                    e.dialog.update_option(0, 1, &[adjust], no_adjust);
-                } else {
-                    e.dialog.update_option(0, 1, &[adjust, 2], no_adjust);
-                }
-                if removes {
-                    e.dialog
-                        .add_option(2, &[clean_up], gold < clean_up || unbottled == 0);
-                } else {
-                    e.dialog
-                        .add_option(2, &[clean_up, 2], gold < clean_up || unbottled < 2);
-                }
-                e.dialog
-                    .add_option(3, &[full], gold < full || unbottled == 0);
-                e.dialog.add_option(4, &[hp], false);
+                service_page(g);
                 Self::f_mut(g).cur_screen = CurrentScreen::Main;
             }
             CurrentScreen::Main => {
@@ -311,4 +296,39 @@ fn upgrade_two_random_cards(g: &mut Game) {
     for &i in &upgradable[..n] {
         abstract_card::upgrade_in(g, abstract_card::CardAt::Master(i));
     }
+}
+
+/// Rebuild the visible options from the stored fields, including their original costs.
+fn service_page(g: &mut Game) {
+    let f = Designer::f(g);
+    let (upgrades_one, removes) = (f.adjustment_upgrades_one, f.clean_up_removes_cards);
+    let (adjust, clean_up, full, hp) = (
+        f.adjust_cost,
+        f.clean_up_cost,
+        f.full_service_cost,
+        f.hp_loss,
+    );
+    let gold = g.player.c.gold;
+    let upgradable = card_group::master_has_upgradable_cards(g);
+    let unbottled = unbottled_deck_size(g);
+    let e = ev_mut(g);
+    // `removeDialogOption(0)`, then `updateDialogOption(0, …)` on the empty list
+    // adds the button (GenericEventDialog :247-305).
+    e.dialog.remove_option(0);
+    let no_adjust = gold < adjust || !upgradable;
+    if upgrades_one {
+        e.dialog.update_option(0, 1, &[adjust], no_adjust);
+    } else {
+        e.dialog.update_option(0, 1, &[adjust, 2], no_adjust);
+    }
+    if removes {
+        e.dialog
+            .add_option(2, &[clean_up], gold < clean_up || unbottled == 0);
+    } else {
+        e.dialog
+            .add_option(2, &[clean_up, 2], gold < clean_up || unbottled < 2);
+    }
+    e.dialog
+        .add_option(3, &[full], gold < full || unbottled == 0);
+    e.dialog.add_option(4, &[hp], false);
 }

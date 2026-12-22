@@ -3,7 +3,7 @@
 //! STARTER_DEFEND card that can be upgraded).
 
 use crate::cards::{abstract_card, card_group};
-use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Picker, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::enums::CardTags;
 use crate::generated::ids::EventId;
@@ -47,15 +47,22 @@ impl EventClass for BackToBasics {
     }
 
     /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
-    /// through the constructor's own builder ([`intro_page`]). The COMPLETE page is refused.
+    /// through the constructor's own builder ([`intro_page`]). The pages after it and the screens
+    /// over them are [`EventClass::page_under`]'s.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
         if Self::f(g).screen != CurScreen::Intro {
-            return Err("a page after the first");
+            return Err("a page not rebuilt here");
         }
         intro_page(g);
         Ok(Relabelled::Exact)
+    }
+
+    /// Not Java (the state reader; [`EventClass::page_under`]): the COMPLETE page and its one-card
+    /// grid.
+    fn page_under(g: &Game) -> Result<Option<(i32, Picker)>, &'static str> {
+        Ok((Self::f(g).screen == CurScreen::Complete).then_some((3, Picker::Single)))
     }
 
     /// `onEnterRoom()` (:36-42): the ambiance sound, then `cardsUpgraded.clear()`.

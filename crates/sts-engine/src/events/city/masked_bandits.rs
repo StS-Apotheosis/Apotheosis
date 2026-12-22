@@ -58,14 +58,15 @@ impl EventClass for MaskedBandits {
 
     /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO, the
     /// room dialog with the bandits built and hidden), through the constructor's own builder
-    /// ([`intro_page`]). The PAID pages are refused.
+    /// ([`intro_page`]). The PAID pages have one button each.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
-        if Self::f(g).screen != CurScreen::Intro {
-            return Err("a page after the first");
+        match Self::f(g).screen {
+            CurScreen::Intro => intro_page(g),
+            CurScreen::Paid1 | CurScreen::Paid2 => ev_mut(g).dialog.add_option(2, &[], false),
+            CurScreen::Paid3 | CurScreen::End => ev_mut(g).dialog.add_option(3, &[], false),
         }
-        intro_page(g);
         Ok(Relabelled::Exact)
     }
 

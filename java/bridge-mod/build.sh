@@ -60,6 +60,8 @@
 #   it by clicking the button, as the game's own click does. CommunicationMod 1.2.1 as released (GitHub, the Workshop:
 #   what players install) never offers a cancel there; a build from its later source (ext-tools' own) does, under the
 #   same version number. Prefixes on ChoiceScreenUtils' three public cancel methods; AnchorCheck checks they exist.
+# - RngStatePatch's version 25 (2026-12-22): at a rest site `selfsts.campfire`, the options' names in the game's language
+#   (python/sts_bridge/labels.py `campfire`). Text only.
 # - The launcher (2026-12-02): `selfsts.launch.Launch` (src/selfsts/launch), in a jar of its own, SelfStsLaunch.jar
 #   (installed as ext-tools/lib/SelfStsLaunch.jar): it points ModTheSpire at the game's jar and the mods' folder where
 #   they are and calls its Loader, so the bridge links nothing (python/sts_bridge/launch.py jvm_command). Not a mod and

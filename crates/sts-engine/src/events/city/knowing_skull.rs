@@ -81,15 +81,16 @@ impl EventClass for KnowingSkull {
     }
 
     /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO_1),
-    /// through the constructor's own builder ([`intro_page`]). The ASK page (whose first label,
-    /// 4, the env's potion rule reads) and the COMPLETE page are refused.
+    /// through the constructor's own builder ([`intro_page`]). The ASK page (whose first label, 4,
+    /// the env's potion rule reads) from the prices' fields; the COMPLETE page has one button.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
-        if Self::f(g).screen != CurScreen::Intro1 {
-            return Err("a page after the first");
+        match Self::f(g).screen {
+            CurScreen::Intro1 => intro_page(g),
+            CurScreen::Ask => ask_options(g),
+            CurScreen::Complete => ev_mut(g).dialog.add_option(8, &[], false),
         }
-        intro_page(g);
         Ok(Relabelled::Exact)
     }
 

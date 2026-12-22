@@ -60,15 +60,24 @@ impl EventClass for WindingHalls {
     }
 
     /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (the class's
-    /// `screenNum` 0), through the constructor's own builder ([`first_page`]). Every later page
-    /// (the choice, whose numbers are the fields) is refused.
+    /// `screenNum` 0), through the constructor's own builder ([`first_page`]). The choice's numbers
+    /// are the fields; the page after it has one button.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
-        if Self::f(g).screen_num != 0 {
-            return Err("a page after the first");
+        match Self::f(g).screen_num {
+            0 => first_page(g),
+            1 => {
+                let f = Self::f(g);
+                let (hp, heal, max_hp) = (f.hp_amt, f.heal_amt, f.max_hp_amt);
+                let dialog = &mut ev_mut(g).dialog;
+                dialog.add_option(1, &[hp], false);
+                dialog.add_option(3, &[heal], false);
+                dialog.add_option(6, &[max_hp], false);
+            }
+            2 => ev_mut(g).dialog.add_option(4, &[], false),
+            _ => return Err("unknown event page"),
         }
-        first_page(g);
         Ok(Relabelled::Exact)
     }
 

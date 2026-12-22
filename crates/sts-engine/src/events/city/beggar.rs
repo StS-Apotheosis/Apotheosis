@@ -5,7 +5,7 @@
 
 use crate::cards::card_group;
 use crate::characters::abstract_player;
-use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Picker, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::ids::EventId;
 use crate::screens::grid_select_screen;
@@ -54,17 +54,27 @@ impl EventClass for Beggar {
     }
 
     /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
-    /// through the constructor's own builder ([`intro_page`]: the gold, which no input of the
-    /// page can change; its branch is also the offer's disabled flag, which the reader checks).
-    /// The GAVE_MONEY and LEAVE pages are refused.
+    /// through the constructor's own builder ([`intro_page`]: the gold, which no input of the page
+    /// can change; its branch is also the offer's disabled flag, which the reader checks). The
+    /// pages after it and the screens over them are [`EventClass::page_under`]'s.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
         if Self::f(g).screen != Some(CurScreen::Intro) {
-            return Err("a page after the first");
+            return Err("a page not rebuilt here");
         }
         intro_page(g);
         Ok(Relabelled::Exact)
+    }
+
+    /// Not Java (the state reader; [`EventClass::page_under`]): the page after the gold is given,
+    /// and the last page with its purge grid.
+    fn page_under(g: &Game) -> Result<Option<(i32, Picker)>, &'static str> {
+        Ok(match Self::f(g).screen {
+            Some(CurScreen::GaveMoney) => Some((4, Picker::Closed)),
+            Some(CurScreen::Leave) => Some((5, Picker::Purge)),
+            _ => None,
+        })
     }
 
     /// `update()` (:39-50) after `super.update()`: once the purge grid closed with its pick, the

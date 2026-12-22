@@ -79,17 +79,17 @@ impl EventClass for WeMeetAgain {
     /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
     /// through the constructor's own builder ([`intro_page`], from the fields), and the offered
     /// potion's slot (`[rust_only]`: Java keeps the object, the state its id): the one slot that
-    /// holds that id. No input of the page moves the potions (`canUse` and `canDiscard` are
-    /// false while this event is the room's, J:potions/AbstractPotion.java:379-393, and the
-    /// overrides of the potions usable outside a fight, e.g. FruitJuice.java:34-38), so the slot
-    /// is the constructor's when the id is held once; two potions of the id leave Java's pick
-    /// out of the state (refused), as does an offered id no slot holds. The COMPLETE page is
-    /// refused.
+    /// holds that id. No input of the page moves the potions (`canUse` and `canDiscard` are false
+    /// while this event is the room's, J:potions/AbstractPotion.java:379-393, and the overrides of
+    /// the potions usable outside a fight, e.g. FruitJuice.java:34-38), so the slot is the
+    /// constructor's when the id is held once; two potions of the id leave Java's pick out of the
+    /// state (refused), as does an offered id no slot holds. The COMPLETE page has one button.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
-        if Self::f(g).screen != CurScreen::Intro {
-            return Err("a page after the first");
+        if Self::f(g).screen == CurScreen::Complete {
+            ev_mut(g).dialog.add_option(8, &[], false);
+            return Ok(Relabelled::Exact);
         }
         let slot = match Self::f(g).potion_option {
             None => None,

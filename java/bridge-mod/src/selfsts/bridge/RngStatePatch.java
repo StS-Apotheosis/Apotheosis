@@ -12,6 +12,13 @@ import com.megacrit.cardcrawl.neow.NeowEvent;
 import com.megacrit.cardcrawl.orbs.AbstractOrb;
 import com.megacrit.cardcrawl.random.Random;
 import com.megacrit.cardcrawl.rewards.RewardItem;
+import com.megacrit.cardcrawl.rooms.RestRoom;
+import com.megacrit.cardcrawl.ui.campfire.DigOption;
+import com.megacrit.cardcrawl.ui.campfire.LiftOption;
+import com.megacrit.cardcrawl.ui.campfire.RecallOption;
+import com.megacrit.cardcrawl.ui.campfire.RestOption;
+import com.megacrit.cardcrawl.ui.campfire.SmithOption;
+import com.megacrit.cardcrawl.ui.campfire.TokeOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -97,9 +104,11 @@ public class RngStatePatch {
    * written by build.sh) so that the launcher can tell an older jar before the game starts (2026-12-09). 24 a reward
    * screen's cancel button as CommunicationMod's cancel command ({@link RewardCancelPatch}: offered as {@code skip}
    * where the screen shows the button, taken by clicking it; CommunicationMod 1.2.1 as released never offers it there,
-   * its later builds do; public issue #13, Apotheosis PR #15; 2026-12-14).
+   * its later builds do; public issue #13, Apotheosis PR #15; 2026-12-14). 25 {@code campfire} in {@code selfsts}
+   * ({@link #campfire}: at a rest site, the options' names in the game's language, for the panels' labels; public
+   * issue #17; 2026-12-22).
    */
-  public static final int VERSION = 24;
+  public static final int VERSION = 25;
 
   public static java.util.HashMap<String, Object> Postfix(java.util.HashMap<String, Object> __result) {
     // The recovery's side value shop_seen: the shop screen is looked for at every message built, as at every
@@ -144,6 +153,10 @@ public class RngStatePatch {
     ArrayList<Object> offered = rewardCards();
     if (offered != null) {
       mod.put("reward_cards", offered);
+    }
+    LinkedHashMap<String, Object> options = campfire();
+    if (options != null) {
+      mod.put("campfire", options);
     }
     mod.put("souls", SoulsReport.pending());
     mod.put("autoplay", Advisor.autoplay);
@@ -269,6 +282,30 @@ public class RngStatePatch {
         }
         out.add(cards);
       }
+      return out;
+    } catch (Throwable e) {
+      return null;
+    }
+  }
+
+  /**
+   * At a rest site, each option's name as its button reads in the game's language ({@code TEXT[0]}: every option's
+   * {@code label}, J:ui/campfire/RestOption.java:18), by CommunicationMod's name for it (its {@code rest_options}: the
+   * class's name without {@code Option}, in lower case). Text only. Null (the key left out) elsewhere or on any failure:
+   * the bridge then writes the English names.
+   */
+  private static LinkedHashMap<String, Object> campfire() {
+    try {
+      if (AbstractDungeon.currMapNode == null || !(AbstractDungeon.getCurrRoom() instanceof RestRoom)) {
+        return null;
+      }
+      LinkedHashMap<String, Object> out = new LinkedHashMap<>();
+      out.put("rest", RestOption.TEXT[0]);
+      out.put("smith", SmithOption.TEXT[0]);
+      out.put("lift", LiftOption.TEXT[0]);
+      out.put("toke", TokeOption.TEXT[0]);
+      out.put("dig", DigOption.TEXT[0]);
+      out.put("recall", RecallOption.TEXT[0]);
       return out;
     } catch (Throwable e) {
       return null;

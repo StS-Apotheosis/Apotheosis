@@ -52,6 +52,7 @@ import numpy as np
 
 from .estimate import COPIES, FIGHT, GOALS, RUN, RUNIC_DOME, TURN, Client, det_seeds, goal_of, recoverable, snapshot
 from .recover import decision_index
+from .summary import campfire
 from .take import detect, free_kill, passed_up  # noqa: F401 - also this module's names (tests, tools)
 
 FLOOR, DECISION_KIND = 3, 0
@@ -96,14 +97,14 @@ def _map_node(ss: dict, k: int) -> str:
         return "Boss"
     node = _at(ss.get("next_nodes"), k) or {}
     name = MAP_SYMBOLS.get(node.get("symbol"), clean(node.get("symbol") or "Node"))
-    cur = ss.get("current_node")
     x = node.get("x")
-    if x is None:
+    xs = sorted({n["x"] for n in ss.get("next_nodes") or [] if n.get("x") is not None})
+    if x is None or len(xs) < 2:
         return name
-    if not cur or cur.get("y", -1) < 0:
-        return f"{name} (col {x})"
-    cx = cur.get("x", x)
-    return f"{name} ({'left' if x < cx else 'right' if x > cx else 'ahead'})"
+    # The path's place among those that can be taken, by where the map draws them (public issue #17: "left" said
+    # which way from the current node, not which of three rooms side by side); the game's own order is left as it is.
+    n = xs.index(x) + 1
+    return f"{name} ({n}{ {1: 'st', 2: 'nd', 3: 'rd'}.get(n, 'th')} from left)"
 
 
 def _reward(item: dict) -> str:
@@ -193,7 +194,7 @@ def _describe(inp: str, kind: str, gs: dict, eng) -> str:
     if st == "SHOP_ROOM":
         return "Open the shop"
     if st == "REST":
-        return clean(str(_at(ss.get("rest_options"), k) or "Campfire").title())
+        return clean(campfire(gs, _at(ss.get("rest_options"), k) or "Campfire"))
     if st == "CHEST":
         return "Open the chest"
     if st == "EVENT":

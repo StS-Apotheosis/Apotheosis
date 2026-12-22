@@ -6,7 +6,7 @@ use crate::cards::card_group;
 use crate::cards::damage_info::DamageInfo;
 use crate::characters::abstract_player;
 use crate::creature::Creature;
-use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Picker, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::enums::CardType;
 use crate::generated::ids::EventId;
@@ -68,16 +68,28 @@ impl EventClass for GoldenWing {
     }
 
     /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
-    /// through the constructor's own builder ([`intro_page`]: the fields `damage` and
-    /// `canAttack`). The PURGE and MAP pages are refused.
+    /// through the constructor's own builder ([`intro_page`]: the fields `damage` and `canAttack`).
+    /// The pages after it and the screens over them are [`EventClass::page_under`]'s.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
         if Self::f(g).screen != CurScreen::Intro {
-            return Err("a page after the first");
+            return Err("a page not rebuilt here");
         }
         intro_page(g);
         Ok(Relabelled::Exact)
+    }
+
+    /// Not Java (the state reader; [`EventClass::page_under`]): the PURGE page, and the MAP page
+    /// with its purge grid.
+    fn page_under(g: &Game) -> Result<Option<(i32, Picker)>, &'static str> {
+        let f = Self::f(g);
+        Ok(match f.screen {
+            CurScreen::Purge => Some((8, Picker::Closed)),
+            CurScreen::Map if f.purge_result => Some((7, Picker::Purge)),
+            CurScreen::Map => Some((7, Picker::Closed)),
+            _ => None,
+        })
     }
 
     /// `update()` (:52-58) after `super.update()`: `purgeLogic()` (:113-122); the

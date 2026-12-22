@@ -2,7 +2,7 @@
 //! for 50 (75 at A15+) through a purge grid polled in `update()`, or leave.
 
 use crate::characters::abstract_player;
-use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Picker, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::ids::EventId;
 use crate::screens::grid_select_screen;
@@ -54,15 +54,22 @@ impl EventClass for Cleric {
     /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (the base
     /// `screenNum` 0), through the constructor's own builder ([`first_page`]: the gold, which no
     /// input of the page can change, and the fields; `healAmt` is the max HP's at the build, so a
-    /// Fruit Juice drunk on the page since does not move it). Every later page is refused.
+    /// Fruit Juice drunk on the page since does not move it). The pages after it and the screens
+    /// over them are [`EventClass::page_under`]'s.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
         if events::ev(g).screen_num != 0 {
-            return Err("a page after the first");
+            return Err("a page not rebuilt here");
         }
         first_page(g);
         Ok(Relabelled::Exact)
+    }
+
+    /// Not Java (the state reader; [`EventClass::page_under`]): the page after a choice, the purge
+    /// grid over it or not.
+    fn page_under(g: &Game) -> Result<Option<(i32, Picker)>, &'static str> {
+        Ok((events::ev(g).screen_num == 99).then_some((events::PROCEED_LABEL, Picker::Purge)))
     }
 
     /// `update()` (:56-65) after `super.update()`: a grid selection removes the card from the

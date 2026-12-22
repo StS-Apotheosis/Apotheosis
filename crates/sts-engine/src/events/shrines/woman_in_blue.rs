@@ -4,7 +4,7 @@
 
 use crate::cards::damage_info::DamageInfo;
 use crate::characters::abstract_player;
-use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Picker, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::enums::{DamageType, RoomPhase};
 use crate::generated::ids::EventId;
@@ -55,16 +55,16 @@ impl EventClass for WomanInBlue {
     }
 
     /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
-    /// through the constructor's own builder ([`intro_page`]). At A15+ the leave button's HP
-    /// loss is the max HP's at the build (`MathUtils.ceil(maxHealth * 0.05F)`, :35, kept in no
-    /// field), which a Fruit Juice drunk on the page moves: rebuilt from the max HP now
-    /// ([`Relabelled::LiveValue`]); below A15 every number is a constant. The RESULT page is
-    /// refused.
+    /// through the constructor's own builder ([`intro_page`]). At A15+ the leave button's HP loss
+    /// is the max HP's at the build (`MathUtils.ceil(maxHealth * 0.05F)`, :35, kept in no field),
+    /// which a Fruit Juice drunk on the page moves: rebuilt from the max HP now
+    /// ([`Relabelled::LiveValue`]); below A15 every number is a constant. The pages after it and
+    /// the screens over them are [`EventClass::page_under`]'s.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
         if Self::f(g).screen != CurScreen::Intro {
-            return Err("a page after the first");
+            return Err("a page not rebuilt here");
         }
         intro_page(g);
         Ok(if g.ascension_level >= 15 {
@@ -72,6 +72,12 @@ impl EventClass for WomanInBlue {
         } else {
             Relabelled::Exact
         })
+    }
+
+    /// Not Java (the state reader; [`EventClass::page_under`]): the RESULT page under its potions'
+    /// reward screen.
+    fn page_under(g: &Game) -> Result<Option<(i32, Picker)>, &'static str> {
+        Ok((Self::f(g).screen == CurScreen::Result).then_some((4, Picker::Reward)))
     }
 
     /// `buttonEffect(buttonPressed)` (:42-95).

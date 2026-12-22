@@ -511,7 +511,8 @@ impl CanonField for EventRelic {
         }
     }
     /// A held relic when the player holds one of the record's id with the record's counter and
-    /// flags (the first such copy), else an object of its own with the record's values.
+    /// flags (the first such copy), else an object of its own with the record's values. (Among
+    /// the flags `isDone`: a gift not handed over yet, N'loth's, is not the player's own copy.)
     fn load(v: &Value, cx: &LoadCx<'_>) -> Result<Self, LoadError> {
         if v.is_null() {
             return Ok(EventRelic::None);
@@ -521,6 +522,7 @@ impl CanonField for EventRelic {
             h.counter == r.counter
                 && h.grayscale == r.grayscale
                 && h.used_up == r.used_up
+                && h.is_done == r.is_done
                 && h.data == r.data
         });
         Ok(match held {

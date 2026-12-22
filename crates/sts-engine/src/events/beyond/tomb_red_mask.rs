@@ -49,14 +49,14 @@ impl EventClass for TombRedMask {
 
     /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
     /// through the constructor's own builder ([`intro_page`]: the relics and the gold, which no
-    /// input of the page can change). The RESULT page is refused.
+    /// input of the page can change). The RESULT page has one button.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
-        if Self::f(g).screen != CurScreen::Intro {
-            return Err("a page after the first");
+        match Self::f(g).screen {
+            CurScreen::Intro => intro_page(g),
+            CurScreen::Result => ev_mut(g).dialog.add_option(4, &[], false),
         }
-        intro_page(g);
         Ok(Relabelled::Exact)
     }
 

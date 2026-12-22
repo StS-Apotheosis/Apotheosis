@@ -50,16 +50,21 @@ impl EventClass for Mushrooms {
     /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (the class's
     /// `screenNum` 0), through the constructor's own builder ([`intro_page`]). Its heal is read
     /// inline from the max HP (`temp`, :42, kept in no field), which a Fruit Juice drunk on the
-    /// page moves: rebuilt from the max HP now, a live value ([`Relabelled::LiveValue`]). The
-    /// pages after a button (`screenNum` 1 and 2) are refused.
+    /// page moves: rebuilt from the max HP now, a live value ([`Relabelled::LiveValue`]). The pages
+    /// after a button (`screenNum` 1 and 2) have one button each.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
-        if Self::f(g).screen_num != 0 {
-            return Err("a page after the first");
+        match Self::f(g).screen_num {
+            0 => {
+                intro_page(g);
+                return Ok(Relabelled::LiveValue);
+            }
+            1 => ev_mut(g).dialog.add_option(4, &[], false),
+            2 => ev_mut(g).dialog.add_option(3, &[], false),
+            _ => return Err("unknown event page"),
         }
-        intro_page(g);
-        Ok(Relabelled::LiveValue)
+        Ok(Relabelled::Exact)
     }
 
     /// The determinizer's re-roll (`crate::determinize`): on the page after the first button

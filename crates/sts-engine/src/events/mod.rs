@@ -28,6 +28,8 @@
 //! `update()` ([`EventClass::special_legal`]).
 
 pub mod beyond;
+mod card_dialog;
+pub use card_dialog::Picker;
 pub mod city;
 pub mod exordium;
 pub mod neow;
@@ -454,6 +456,20 @@ pub trait EventClass: Registered {
     /// citing the Java lines it mirrors (the constructor's, a `buttonEffect` page's).
     fn relabel(_g: &mut Game) -> Result<Relabelled, &'static str> {
         Err("the class's dialog is not rebuilt")
+    }
+
+    /// Not Java (the state reader; [`relabel`] asks it before the hook of that name): the current
+    /// page when it is one a card picker or a reward screen opens over: the label of its one
+    /// button, and what the button before it opened (so the screen up is checked,
+    /// `card_dialog`). `Ok(None)` for every other page.
+    fn page_under(_g: &Game) -> Result<Option<(i32, Picker)>, &'static str> {
+        Ok(None)
+    }
+
+    /// Not Java (the state reader): a decision under a hidden dialog (the Wheel's spin, Match and
+    /// Keep's board), its port-only state rebuilt; false for a page that is no such decision.
+    fn relabel_hidden(_g: &mut Game) -> Result<bool, &'static str> {
+        Ok(false)
     }
 
     /// [`EventClass::RELABEL`] for the dispatcher ([`relabels`]); not overridden.
@@ -917,6 +933,10 @@ pub fn relabel(g: &mut Game) -> Result<Relabelled, String> {
         ));
     }
     if !e.dialog.show {
+        let at = |why| format!("{}: {why}", id.java_id());
+        if !g.ui.is_screen_up && event_dispatch!(id => relabel_hidden(g)).map_err(at)? {
+            return Ok(Relabelled::Exact);
+        }
         return Err(format!(
             "{}: a hidden dialog (its buttons are not in the state)",
             id.java_id()
@@ -924,8 +944,16 @@ pub fn relabel(g: &mut Game) -> Result<Relabelled, String> {
     }
     let state: Vec<bool> = e.dialog.options.iter().map(|o| o.disabled).collect();
     ev_mut(g).dialog.options.clear();
-    let said =
-        event_dispatch!(id => relabel(g)).map_err(|why| format!("{}: {why}", id.java_id()))?;
+    let at = |why| format!("{}: {why}", id.java_id());
+    let said = if let Some((label, picker)) = event_dispatch!(id => page_under(g)).map_err(at)? {
+        card_dialog::restore(g, label, picker).map_err(at)?;
+        Relabelled::Exact
+    } else {
+        if g.ui.is_screen_up && !matches!(id, EventId::TheLibrary | EventId::Neow) {
+            return Err(format!("{}: unknown picker over the dialog", id.java_id()));
+        }
+        event_dispatch!(id => relabel(g)).map_err(at)?
+    };
     let rebuilt: Vec<bool> = ev(g).dialog.options.iter().map(|o| o.disabled).collect();
     if rebuilt != state {
         return Err(format!(

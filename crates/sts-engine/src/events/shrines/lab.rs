@@ -45,12 +45,13 @@ impl EventClass for Lab {
     }
 
     /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
-    /// through the constructor's own builder ([`first_page`]). The COMPLETE page is refused.
+    /// through the constructor's own builder ([`first_page`]). Its one button opens the potions'
+    /// reward screen, whose Proceed is the map: no later page of the dialog.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
         if Self::f(g).screen != CurScreen::Intro {
-            return Err("a page after the first");
+            return Err("a page not rebuilt here");
         }
         first_page(g);
         Ok(Relabelled::Exact)

@@ -5,7 +5,7 @@
 
 use crate::cards::damage_info::DamageInfo;
 use crate::characters::abstract_player;
-use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Picker, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::enums::{DamageType, RoomPhase};
 use crate::generated::ids::{EventId, RelicId};
@@ -69,15 +69,33 @@ impl EventClass for CursedTome {
     }
 
     /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
-    /// through the constructor's own builder ([`intro_page`]). The pages after it are refused.
+    /// through the constructor's own builder ([`intro_page`]). Each reading page has one button,
+    /// the last two (the damage is the field `finalDmg`), the END page one.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
-        if Self::f(g).screen != CurScreen::Intro {
-            return Err("a page after the first");
+        match Self::f(g).screen {
+            CurScreen::Intro => intro_page(g),
+            CurScreen::Page1 => ev_mut(g).dialog.add_option(OPT_CONTINUE_1, &[], false),
+            CurScreen::Page2 => ev_mut(g).dialog.add_option(OPT_CONTINUE_2, &[], false),
+            CurScreen::Page3 => ev_mut(g).dialog.add_option(OPT_CONTINUE_3, &[], false),
+            CurScreen::LastPage => {
+                let cost = Self::f(g).final_dmg;
+                let dialog = &mut ev_mut(g).dialog;
+                dialog.add_option(OPT_TAKE, &[cost], false);
+                dialog.add_option(OPT_STOP, &[], false);
+            }
+            CurScreen::End => ev_mut(g).dialog.add_option(OPT_LEAVE, &[], false),
         }
-        intro_page(g);
         Ok(Relabelled::Exact)
+    }
+
+    /// Not Java (the state reader; [`EventClass::page_under`]): the END page under the book's
+    /// reward screen.
+    fn page_under(g: &Game) -> Result<Option<(i32, Picker)>, &'static str> {
+        let rewards = g.ui.screen == crate::generated::enums::CurrentScreen::CombatReward;
+        let end = Self::f(g).screen == CurScreen::End;
+        Ok((end && rewards).then_some((OPT_LEAVE, Picker::Reward)))
     }
 
     /// `buttonEffect(buttonPressed)` (:58-127). The sounds and body texts are display.

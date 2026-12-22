@@ -48,15 +48,15 @@ impl EventClass for TheMausoleum {
     }
 
     /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
-    /// through the constructor's own builder ([`intro_page`]: the field `percent`). The RESULT
-    /// page is refused.
+    /// through the constructor's own builder ([`intro_page`]: the field `percent`). The RESULT page
+    /// has one button.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
-        if Self::f(g).screen != CurScreen::Intro {
-            return Err("a page after the first");
+        match Self::f(g).screen {
+            CurScreen::Intro => intro_page(g),
+            CurScreen::Result => ev_mut(g).dialog.add_option(2, &[], false),
         }
-        intro_page(g);
         Ok(Relabelled::Exact)
     }
 

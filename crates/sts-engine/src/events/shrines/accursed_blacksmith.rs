@@ -2,7 +2,7 @@
 //! through a grid polled in `update()`), rummage (Pain and Warped Tongs), or leave.
 
 use crate::cards::{abstract_card, card_group};
-use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Picker, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::ids::{CardId, EventId, RelicId};
 use crate::relics::Relic;
@@ -42,15 +42,27 @@ impl EventClass for AccursedBlacksmith {
 
     /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (the class's
     /// `screenNum` 0), through the constructor's own builder ([`first_page`]: the master deck,
-    /// which no input of the page can change). Every later page is refused.
+    /// which no input of the page can change). The pages after it and the screens over them are
+    /// [`EventClass::page_under`]'s.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
         if Self::f(g).screen_num != 0 {
-            return Err("a page after the first");
+            return Err("a page not rebuilt here");
         }
         first_page(g);
         Ok(Relabelled::Exact)
+    }
+
+    /// Not Java (the state reader; [`EventClass::page_under`]): the last page and its upgrade grid.
+    fn page_under(g: &Game) -> Result<Option<(i32, Picker)>, &'static str> {
+        let f = Self::f(g);
+        let picker = if f.pick_card {
+            Picker::Upgrade
+        } else {
+            Picker::Closed
+        };
+        Ok((f.screen_num == 2).then_some((2, picker)))
     }
 
     // `onEnterRoom()` (:43-47): a sound.

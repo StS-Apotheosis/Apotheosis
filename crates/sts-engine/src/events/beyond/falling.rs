@@ -11,7 +11,9 @@
 
 use crate::canonical::fields::DeckCard;
 use crate::cards::{Card, CardRef, card_group};
-use crate::events::{self, EventClass, EventData, EventType, Named, OptionRow, Relabelled, ev_mut};
+use crate::events::{
+    self, EventClass, EventData, EventType, Named, OptionRow, Picker, Relabelled, ev_mut,
+};
 use crate::game::Game;
 use crate::generated::enums::CardType;
 use crate::generated::ids::EventId;
@@ -71,16 +73,23 @@ impl EventClass for Falling {
 
     /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO, the
     /// picked cards hidden and named nowhere), through the constructor's own builder
-    /// ([`intro_page`]). The CHOICE page (whose rows name the cards) and the RESULT page are
-    /// refused.
+    /// ([`intro_page`]). The CHOICE page through the button's own builder ([`card_page`], from the
+    /// cards the constructor picked: no draw); the RESULT page is [`EventClass::page_under`]'s.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
-        if Self::f(g).screen != CurScreen::Intro {
-            return Err("a page after the first");
+        match Self::f(g).screen {
+            CurScreen::Intro => intro_page(g),
+            CurScreen::Choice => card_page(g),
+            _ => return Err("unexpected dialog page"),
         }
-        intro_page(g);
         Ok(Relabelled::Exact)
+    }
+
+    /// Not Java (the state reader; [`EventClass::page_under`]): the RESULT page, once the card is
+    /// gone.
+    fn page_under(g: &Game) -> Result<Option<(i32, Picker)>, &'static str> {
+        Ok((Self::f(g).screen == CurScreen::Result).then_some((7, Picker::Closed)))
     }
 
     // `onEnterRoom()` (:36-40): a sound.
@@ -136,32 +145,8 @@ impl EventClass for Falling {
     fn button_effect(g: &mut Game, button_pressed: i32) {
         match Self::f(g).screen {
             CurScreen::Intro => {
+                card_page(g);
                 Self::f_mut(g).screen = CurScreen::Choice;
-                let f = Self::f(g);
-                let (attack, skill, power) = (f.attack, f.skill, f.power);
-                let e = ev_mut(g);
-                e.dialog.clear_all_dialogs();
-                if !skill && !power && !attack {
-                    e.dialog.add_option(8, &[], false);
-                } else {
-                    // Each card's name and `makeStatEquivalentCopy()` preview: text and display
-                    // (the rows name the card, `options`).
-                    if skill {
-                        e.dialog.add_option(1, &[], false);
-                    } else {
-                        e.dialog.add_option(2, &[], true);
-                    }
-                    if power {
-                        e.dialog.add_option(3, &[], false);
-                    } else {
-                        e.dialog.add_option(4, &[], true);
-                    }
-                    if attack {
-                        e.dialog.add_option(5, &[], false);
-                    } else {
-                        e.dialog.add_option(6, &[], true);
-                    }
-                }
             }
             CurScreen::Choice => {
                 Self::f_mut(g).screen = CurScreen::Result;
@@ -283,4 +268,33 @@ fn remove(g: &mut Game, card: DeckCard) -> DeckCard {
 /// [`Falling::relabel`]'s.
 fn intro_page(g: &mut Game) {
     ev_mut(g).dialog.add_option(0, &[], false);
+}
+
+/// Name the available card types without drawing new cards.
+fn card_page(g: &mut Game) {
+    let f = Falling::f(g);
+    let (attack, skill, power) = (f.attack, f.skill, f.power);
+    let e = ev_mut(g);
+    e.dialog.clear_all_dialogs();
+    if !skill && !power && !attack {
+        e.dialog.add_option(8, &[], false);
+    } else {
+        // Each card's name and `makeStatEquivalentCopy()` preview: text and display
+        // (the rows name the card, `options`).
+        if skill {
+            e.dialog.add_option(1, &[], false);
+        } else {
+            e.dialog.add_option(2, &[], true);
+        }
+        if power {
+            e.dialog.add_option(3, &[], false);
+        } else {
+            e.dialog.add_option(4, &[], true);
+        }
+        if attack {
+            e.dialog.add_option(5, &[], false);
+        } else {
+            e.dialog.add_option(6, &[], true);
+        }
+    }
 }

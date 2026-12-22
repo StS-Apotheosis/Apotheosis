@@ -84,18 +84,24 @@ impl EventClass for DeadAdventurer {
         e.has_focus = true;
     }
 
-    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO with
-    /// no search made), through the constructor's own builder ([`intro_page`]: the field
-    /// `encounterChance`). Every later page is refused: INTRO after a search (`randomReward()`,
-    /// :195-198, `numRewards` > 0), FAIL, SUCCESS and ESCAPE.
+    /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO with no
+    /// search made), through the constructor's own builder ([`intro_page`]: the field
+    /// `encounterChance`). INTRO after a search (`randomReward()`, :195-198, `numRewards` > 0) has
+    /// its own label with the raised chance; FAIL, SUCCESS and ESCAPE one button each.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
-        let f = Self::f(g);
-        if f.screen != CurScreen::Intro || f.num_rewards != 0 {
-            return Err("a page after the first");
+        match Self::f(g).screen {
+            CurScreen::Intro if Self::f(g).num_rewards == 0 => intro_page(g),
+            CurScreen::Intro => {
+                let chance = Self::f(g).encounter_chance;
+                let dialog = &mut ev_mut(g).dialog;
+                dialog.add_option(3, &[chance], false);
+                dialog.add_option(1, &[], false);
+            }
+            CurScreen::Fail => ev_mut(g).dialog.add_option(2, &[], false),
+            CurScreen::Success | CurScreen::Escape => ev_mut(g).dialog.add_option(1, &[], false),
         }
-        intro_page(g);
         Ok(Relabelled::Exact)
     }
 

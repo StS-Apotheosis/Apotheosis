@@ -15,7 +15,7 @@ use crate::cards::card_group;
 use crate::cards::damage_info::DamageInfo;
 use crate::characters::abstract_player;
 use crate::dungeons::abstract_dungeon;
-use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Picker, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::enums::{DamageType, RoomPhase};
 use crate::generated::ids::{CardId, EventId};
@@ -97,18 +97,50 @@ impl EventClass for GremlinWheelGame {
     }
 
     /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO before
-    /// its button: no spin armed, `startSpin` and `buttonPressed` false), through the
-    /// constructor's own builder ([`intro_page`]). The spin (its dialog hidden) and the result's
-    /// pages are refused.
+    /// its button: no spin armed, `startSpin` and `buttonPressed` false), through the constructor's
+    /// own builder ([`intro_page`]). The result's page from the field `result`; the spin (its
+    /// dialog hidden) and the page after the result are [`EventClass::page_under`]'s.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
         let f = Self::f(g);
-        if f.screen != CurScreen::Intro || f.start_spin || f.button_pressed {
-            return Err("a page after the first");
+        match f.screen {
+            CurScreen::Intro if !f.start_spin && !f.button_pressed => intro_page(g),
+            CurScreen::Complete if (0..=5).contains(&f.result) => {
+                result_button(g);
+                if Self::f(g).result == 5 {
+                    return Ok(Relabelled::LiveValue);
+                }
+            }
+            _ => return Err("unexpected spin phase"),
         }
-        intro_page(g);
         Ok(Relabelled::Exact)
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel_hidden`]): the spin. Hiding an image
+    /// dialog keeps its first button until the spin resolves.
+    fn relabel_hidden(g: &mut Game) -> Result<bool, &'static str> {
+        let f = Self::f(g);
+        let spin = f.screen == CurScreen::Intro && f.start_spin && !f.button_pressed;
+        if spin {
+            ev_mut(g).dialog.add_option(0, &[], false);
+        }
+        Ok(spin)
+    }
+
+    /// Not Java (the state reader; [`EventClass::page_under`]): the LEAVE page and what the result
+    /// opened (the relic's reward
+    /// screen, the purge grid).
+    fn page_under(g: &Game) -> Result<Option<(i32, Picker)>, &'static str> {
+        let f = Self::f(g);
+        let picker = if f.purge_result {
+            Picker::Purge
+        } else if f.result == 1 {
+            Picker::Reward
+        } else {
+            Picker::Closed
+        };
+        Ok((f.screen == CurScreen::Leave).then_some((8, picker)))
     }
 
     /// `update()` (:99-159) after `super.update()`: `updatePosition()` (display), `purgeLogic()`
@@ -216,13 +248,17 @@ fn intro_page(g: &mut Game) {
 /// `preApplyResult()` (:178-207): the result's text and button (OPTIONS 1-6; the HP loss's number
 /// is `(int)(maxHealth * hpLossPercent)`, javap i2f, fmul, f2i); the gold is paid here.
 fn pre_apply_result(g: &mut Game) {
+    result_button(g);
+    if GremlinWheelGame::f(g).result == 0 {
+        let gold = GremlinWheelGame::f(g).gold_amount;
+        abstract_player::gain_gold(g, gold);
+    }
+}
+
+// The game already paid the gold before it reported this page.
+fn result_button(g: &mut Game) {
     match GremlinWheelGame::f(g).result {
-        0 => {
-            ev_mut(g).dialog.add_option(1, &[], false);
-            // RainingGoldEffect: cosmetic
-            let gold = GremlinWheelGame::f(g).gold_amount;
-            abstract_player::gain_gold(g, gold);
-        }
+        0 => ev_mut(g).dialog.add_option(1, &[], false),
         1 => ev_mut(g).dialog.add_option(2, &[], false),
         2 => ev_mut(g).dialog.add_option(3, &[], false),
         3 => ev_mut(g).dialog.add_option(4, &[], false),

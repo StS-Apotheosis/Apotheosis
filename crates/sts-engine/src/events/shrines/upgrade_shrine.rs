@@ -2,7 +2,7 @@
 //! grid polled in `update()`, or leave; either choice completes the room.
 
 use crate::cards::{abstract_card, card_group};
-use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Picker, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::enums::RoomPhase;
 use crate::generated::ids::EventId;
@@ -44,15 +44,21 @@ impl EventClass for UpgradeShrine {
 
     /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
     /// through the constructor's own builder ([`first_page`]: the master deck, which no input of
-    /// the page can change). The COMPLETE page is refused.
+    /// the page can change). The pages after it and the screens over them are [`EventClass::page_under`]'s.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
         if Self::f(g).screen != CurScreen::Intro {
-            return Err("a page after the first");
+            return Err("a page not rebuilt here");
         }
         first_page(g);
         Ok(Relabelled::Exact)
+    }
+
+    /// Not Java (the state reader; [`EventClass::page_under`]): the COMPLETE page and its upgrade
+    /// grid.
+    fn page_under(g: &Game) -> Result<Option<(i32, Picker)>, &'static str> {
+        Ok((Self::f(g).screen == CurScreen::Complete).then_some((1, Picker::Upgrade)))
     }
 
     // `onEnterRoom()` (:36-38): music.

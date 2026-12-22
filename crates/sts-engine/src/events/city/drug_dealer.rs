@@ -5,7 +5,7 @@
 use crate::cards::{Card, abstract_card, card_group};
 use crate::characters::abstract_player;
 use crate::dungeons::abstract_dungeon;
-use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Picker, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::enums::CurrentScreen;
 use crate::generated::ids::{CardId, EventId, RelicId};
@@ -51,15 +51,27 @@ impl EventClass for DrugDealer {
     /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (the class's
     /// `screenNum` 0), through the constructor's own builder ([`first_page`]: the master deck,
     /// which no input of the page can change; its branch is also the transform's disabled flag,
-    /// which the reader checks). Every later page is refused.
+    /// which the reader checks). The pages after it and the screens over them are [`EventClass::page_under`]'s.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
         if Self::f(g).screen_num != 0 {
-            return Err("a page after the first");
+            return Err("a page not rebuilt here");
         }
         first_page(g);
         Ok(Relabelled::Exact)
+    }
+
+    /// Not Java (the state reader; [`EventClass::page_under`]): the page after a choice and its
+    /// two-card grid.
+    fn page_under(g: &Game) -> Result<Option<(i32, Picker)>, &'static str> {
+        let f = Self::f(g);
+        let picker = if f.cards_selected {
+            Picker::Closed
+        } else {
+            Picker::Pair
+        };
+        Ok((f.screen_num == 1).then_some((3, picker)))
     }
 
     /// `buttonEffect(buttonPressed)` (:43-85) on the class's `screenNum`.

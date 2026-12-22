@@ -179,13 +179,16 @@ class Pace:
     """The network's actions at least ``delay`` seconds apart while it autoplays (module docs): `wait` before each of its
     commands sleeps what is left of the delay since the previous one was sent (`sent`), so the agent's own time (a
     search's, the free-kill probe's) counts toward it; the first command waits for nothing. The delay the game reports
-    (`mod_delay`: the keys) wins over ``delay`` (the launch's) once there is one. ``clock`` and ``sleep`` are the
+    (`mod_delay`: the keys) wins over ``delay`` (the launch's) once there is one. ``macro`` (launch
+    --macro-delay): a decision out of combat also waits until that many seconds after it came up (`wait`'s ``shown``): a
+    fight paces itself by its cards' animations, a reward or a map screen is gone at once. ``clock`` and ``sleep`` are the
     tests'."""
 
     _sleep = staticmethod(time.sleep)  # (the default sleep, looked up at each call: a test replaces it here)
 
-    def __init__(self, delay: float = 0.0, log=None, clock=time.monotonic, sleep=None):
+    def __init__(self, delay: float = 0.0, log=None, clock=time.monotonic, sleep=None, macro: float = 0.0):
         self.delay = float(delay)
+        self.macro = float(macro)
         self.log = log or (lambda m: None)
         self.clock = clock
         self.sleep = sleep or (lambda s: Pace._sleep(s))
@@ -197,15 +200,16 @@ class Pace:
         d = mod_delay(msg)
         return self.delay if d is None else d
 
-    def wait(self, msg: dict | None) -> float:
-        """Sleeps before one of the network's commands at the game's message ``msg``; the seconds slept."""
+    def wait(self, msg: dict | None, shown: float | None = None) -> float:
+        """Sleeps before one of the network's commands at the game's message ``msg``; the seconds slept. ``shown``: for a
+        decision out of combat, when it came up (the clock's time): it also waits out ``macro`` from then."""
         d = self.current(msg)
         if d != self.said and (self.said is not None or d > 0):
             self.log(f"autoplay delay: {d:g} s between the network's actions")
         self.said = d
-        if d <= 0 or self.last is None:
-            return 0.0
-        left = d - (self.clock() - self.last)
+        left = d - (self.clock() - self.last) if d > 0 and self.last is not None else 0.0
+        if shown is not None and self.macro > 0:
+            left = max(left, self.macro - (self.clock() - shown))
         if left <= 0:
             return 0.0
         self.sleep(left)

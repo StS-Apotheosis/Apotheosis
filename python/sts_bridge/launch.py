@@ -135,8 +135,8 @@ game starts. A save at Neow (floor 0: the run's start, or after Neow's choice) i
 goes with a resume as with a new run (the game loads the mod, whose ``loadSeeds`` patch reseeds the loaded run's
 streams its way, and the shadow adopts them); a bot run recorded with it (its ``job.json``'s ``rng_fix``) resumes with
 it unless ``--no-rng-fix`` (`resolve_rng_fix`), and ``--resume-save`` leaves it to the flag. A save that opens in an
-event room whose dialog the engine's reader does not take yet (it takes the first page of the classes whose labels it
-rebuilds: `sts_engine::events::relabels`) ends an autoplay run at once with a note; under ``--advise`` the human plays
+event room whose dialog the engine's reader does not take (it takes the classes whose labels it rebuilds:
+`sts_engine::events::relabels`) ends an autoplay run at once with a note; under ``--advise`` the human plays
 it and the bot takes over at the next decision the reader takes. **``--resume`` with no RUN_DIR** (``./play --resume``; the user, 2026-12-09) lists the
 runs to resume and then the chosen run's saves in the terminal (`sts_bridge.picker`: the bot's runs, Run Resumer's and
 the player's run in progress in their own game folder); the save chosen is parsed as the command line's own
@@ -1019,6 +1019,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                          "default 0: as fast as the game takes them). In the game window [ and ] make it slower and "
                          "faster (0, 0.25, 0.5, 1, 2 s; the bridge mod's version 22). Your own moves are never delayed; "
                          f"a slowed-down run gets the --advise timeout ({ADVISE_TIMEOUT:.0f} s)")
+    ap.add_argument("--macro-delay", type=float, default=0.0, metavar="SECONDS",
+                    help="while the network plays, each of its decisions out of combat (a reward, the map, an event, a shop, a "
+                         "campfire) stays up at least this long before it acts (for watching and recording; default 0). It "
+                         "slows no fight; with --delay too, the longer wait of the two applies out of combat")
     ap.add_argument("--window", type=window_spec, default=None, metavar="WxH",
                     help="the game window's size, 16:9 (e.g. 1600x900); it is remembered: later launches keep it, as they "
                          "keep a 16:9 size chosen in the game's own settings; 'default' goes back to the pinned "
@@ -1179,6 +1183,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     from .advisor import MAX_DELAY
 
+    if not 0.0 <= args.macro_delay <= MAX_DELAY:  # (NaN too)
+        print(f"[launch] --macro-delay {args.macro_delay}: seconds from 0 to {MAX_DELAY:g}", flush=True)
+        return 2
     if not 0.0 <= args.delay <= MAX_DELAY:  # (NaN too)
         print(f"[launch] --delay {args.delay}: seconds from 0 to {MAX_DELAY:g}", flush=True)
         return 2
@@ -1193,7 +1200,7 @@ def main(argv: list[str] | None = None) -> int:
         facts = resume["facts"]
         # (A save at floor 0 opens at Neow's dialog, which the engine's reader takes at both of its save points. An event
         # room's save is not refused either: a `?` room's roll is redone on load and may come out a fight or a shop, or an
-        # event whose first page the reader takes; one it does not take ends an autoplay run at the attach, `agent`'s
+        # event whose dialog the reader takes; one it does not take ends an autoplay run at the attach, `agent`'s
         # `UNREADABLE`.)
         args.ascension, args.final_act = facts["ascension"], facts["final_act"]
         seed_str = facts["seed"]
@@ -1276,6 +1283,7 @@ def main(argv: list[str] | None = None) -> int:
         "fps": args.fps or 60,
         "pause": args.pause,
         "delay": args.delay,
+        **({"macro_delay": args.macro_delay} if args.macro_delay else {}),  # (left out at 0, as before)
         "actions": _actions(args.actions),
         "out": str(out),
     }

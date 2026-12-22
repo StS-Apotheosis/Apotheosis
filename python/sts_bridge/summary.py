@@ -130,7 +130,7 @@ class Phase:
                 self.choices.append(label.strip() or f"option {k}")
         elif st == "REST" and k is not None:
             options = gs.get("choice_list") or ss.get("rest_options") or []
-            self.rest = options[k] if k < len(options) else f"option {k}"
+            self.rest = campfire(gs, options[k]) if k < len(options) else f"Option {k}"
         elif st == "CHEST" and k is not None:
             self.opened = True
         elif st == "BOSS_REWARD":
@@ -139,6 +139,14 @@ class Phase:
                 self.relic_pick = relics[k]["name"] if k < len(relics) else f"relic {k}"
             elif tok[0] in ("skip", "return", "cancel", "leave", "proceed"):
                 self.relic_pick = "skip"
+
+
+def campfire(gs: dict, option) -> str:
+    """A campfire option (CommunicationMod's name for it: ``rest``, ``smith``, ...) as its button reads in the game's
+    language: the bridge mod's ``selfsts.campfire`` (version 25; public issue #17); from an older mod, or an option it
+    does not name, the English name."""
+    name = ((gs.get("selfsts") or {}).get("campfire") or {}).get(option)
+    return name.strip() if isinstance(name, str) and name.strip() else str(option).title()
 
 
 def _kind(gs: dict, cur: Phase | None) -> str:
@@ -585,7 +593,7 @@ def rows(ps: list[Phase]) -> list[Row]:
             lines.append(_join([head] + effects + _potion_uses(p)))
             lines += _offer_lines(p)
         elif p.kind == "campfire":
-            lines.append(_join([[((p.rest or "left").title(), "choice bold")]] + _effects(_net(d, p)) + _potion_uses(p)))
+            lines.append(_join([[(p.rest or "Left", "choice bold")]] + _effects(_net(d, p)) + _potion_uses(p)))
             lines += _offer_lines(p)  # Dream Catcher's
         elif p.kind == "shop":
             nd = _net(d, p)

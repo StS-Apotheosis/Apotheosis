@@ -49,16 +49,16 @@ impl EventClass for BigFish {
     }
 
     /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
-    /// through the constructor's own builder ([`intro_page`]: the field `healAmt`, the max HP's
-    /// at the build, so a Fruit Juice drunk on the page since does not move it). The RESULT page
-    /// is refused.
+    /// through the constructor's own builder ([`intro_page`]: the field `healAmt`, the max HP's at
+    /// the build, so a Fruit Juice drunk on the page since does not move it). The RESULT page has
+    /// one button.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
-        if Self::f(g).screen != CurScreen::Intro {
-            return Err("a page after the first");
+        match Self::f(g).screen {
+            CurScreen::Intro => intro_page(g),
+            CurScreen::Result => ev_mut(g).dialog.add_option(5, &[], false),
         }
-        intro_page(g);
         Ok(Relabelled::Exact)
     }
 

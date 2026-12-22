@@ -60,14 +60,15 @@ impl EventClass for MysteriousSphere {
 
     /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO, the
     /// room dialog with the Orb Walkers built and hidden), through the constructor's own builder
-    /// ([`intro_page`]). The PRE_COMBAT and END pages are refused.
+    /// ([`intro_page`]). The PRE_COMBAT and END pages have one button each.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
-        if Self::f(g).screen != CurScreen::Intro {
-            return Err("a page after the first");
+        match Self::f(g).screen {
+            CurScreen::Intro => intro_page(g),
+            CurScreen::PreCombat => ev_mut(g).dialog.add_option(2, &[], false),
+            CurScreen::End => ev_mut(g).dialog.add_option(1, &[], false),
         }
-        intro_page(g);
         Ok(Relabelled::Exact)
     }
 

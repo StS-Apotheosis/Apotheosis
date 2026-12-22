@@ -67,6 +67,25 @@ crate::java_fields! {
     }
 }
 
+/// Not Java: what the state reader asks of a board (`crate::canonical::load`, `match_seen`).
+impl Fields {
+    /// Whether the board is up (the screen PLAY).
+    pub fn board_up(&self) -> bool {
+        self.screen == CurScreen::Play
+    }
+
+    /// Whether this board (a replica's) has turned cards the player of a state has not: fewer
+    /// tries left than the state's `tries`, or as many and a card face up that is not the
+    /// state's (`up`: its place on the board), or a second one.
+    pub fn ahead_of(&self, tries: i64, up: Option<usize>) -> bool {
+        let own = self
+            .chosen_card
+            .and_then(|c| self.cards.iter().position(|&x| x == c));
+        let left = self.attempt_count as i64;
+        left < tries || left == tries && (self.second.is_some() || own.is_some() && own != up)
+    }
+}
+
 impl EventClass for GremlinMatchGame {
     /// The colorless card (A0-14) draws through `returnColorlessCard`
     /// ([`abstract_dungeon::return_colorless_card`]).
@@ -111,15 +130,53 @@ impl EventClass for GremlinMatchGame {
     /// through the constructor's own builder ([`intro_page`]): the board's port-only flags (every
     /// card face up, none seen yet: nothing flips one before PLAY) beside the loaded `cards`, and
     /// the button. `second` and `wait_pending` load at their INTRO values (none, false). The
-    /// RULE_EXPLANATION, PLAY, CLEAN_UP and COMPLETE pages are refused.
+    /// rules' page and the last one have one button; the board is [`EventClass::relabel_hidden`]'s
+    /// and CLEAN_UP is no decision.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
-        if Self::f(g).screen != CurScreen::Intro {
-            return Err("a page after the first");
+        match Self::f(g).screen {
+            CurScreen::Intro => intro_page(g),
+            CurScreen::RuleExplanation => {
+                let f = Self::f_mut(g);
+                f.flipped = vec![false; f.cards.len()];
+                f.revealed = vec![false; f.cards.len()];
+                ev_mut(g).dialog.add_option(2, &[], false);
+            }
+            CurScreen::Complete => ev_mut(g).dialog.add_option(1, &[], false),
+            CurScreen::Play | CurScreen::CleanUp => return Err("a page not rebuilt here"),
         }
-        intro_page(g);
         Ok(Relabelled::Exact)
+    }
+
+    /// Not Java (the state reader; [`EventClass::relabel_hidden`]): the board, whose port-only
+    /// flags are rebuilt from its declared fields: every card face down but `chosenCard`, and no
+    /// card remembered but that one (what the player saw and turned back is the reader's
+    /// `match_seen` hint).
+    fn relabel_hidden(g: &mut Game) -> Result<bool, &'static str> {
+        let f = Self::f_mut(g);
+        if f.screen != CurScreen::Play || f.game_done || f.attempt_count <= 0 {
+            return Ok(false);
+        }
+        if f.cards.is_empty()
+            || f.cards.len() + 2 * f.matched_cards.len() != 12
+            || f.cards_matched != f.matched_cards.len() as i32
+            || f.card_flipped != f.chosen_card.is_some()
+        {
+            return Err("inconsistent match board");
+        }
+        f.flipped = vec![true; f.cards.len()];
+        f.revealed = vec![false; f.cards.len()];
+        if f.card_flipped {
+            let pos = f
+                .cards
+                .iter()
+                .position(|c| Some(*c) == f.chosen_card)
+                .ok_or("flipped card missing from the board")?;
+            f.flipped[pos] = false;
+            f.revealed[pos] = true;
+        }
+        Ok(true)
     }
 
     /// `update()` (:92-120) after `super.update()`: `cards.update()` (display), the PLAY logic

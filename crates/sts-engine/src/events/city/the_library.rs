@@ -60,15 +60,33 @@ impl EventClass for TheLibrary {
     }
 
     /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (the class's
-    /// `screenNum` 0), through the constructor's own builder ([`first_page`]: the field
-    /// `healAmt`, the max HP's at the build). Every later page is refused.
+    /// `screenNum` 0), through the constructor's own builder ([`first_page`]: the field `healAmt`,
+    /// the max HP's at the build). Both choices leave one button on page 1, under the cards' grid
+    /// too.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
-        if Self::f(g).screen_num != 0 {
-            return Err("a page after the first");
+        let fields = Self::f(g);
+        if g.ui.screen == crate::generated::enums::CurrentScreen::Grid {
+            let grid = &g.ui.grid;
+            if fields.screen_num != 1
+                || !fields.pick_card
+                || grid.num_cards != 1
+                || grid.for_upgrade
+                || grid.for_transform
+                || grid.for_purge
+                || grid.is_just_for_confirming
+                || grid.confirm_screen_up
+                || grid.arena_target.as_ref().map(Vec::len) != Some(BOOK_CARDS)
+            {
+                return Err("inconsistent Library book grid");
+            }
         }
-        first_page(g);
+        match fields.screen_num {
+            0 => first_page(g),
+            1 => ev_mut(g).dialog.add_option(3, &[], false),
+            _ => return Err("unknown Library page"),
+        }
         Ok(Relabelled::Exact)
     }
 

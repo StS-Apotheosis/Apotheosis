@@ -23,7 +23,10 @@ network's, as in the trainer.
 **The device** (``device`` ``"auto"``: cuda, else mps, else cpu). The passes are float32 and eager on every device:
 no ``torch.compile``, no jagged layout, no tuned kernels, no bfloat16 leaves (``amp_leaf`` off, the agent's ``amp``
 off), no pinned host memory off CUDA (`Lookahead`'s ``pin`` is CUDA's), TF32 off: the portable settings, the same on
-the three devices up to their float32 rounding. **MPS** has no float64: the featurizer's float64 fractions are float32
+the three devices up to their float32 rounding. The W and V networks are loaded here and handed over (`eager_nets`): given
+their paths, `Lookahead` compiles them on CUDA, which pays at thousands of rows a pass and needs Triton, and PyTorch's
+Windows wheels have none (``TritonMissing`` at the first searched decision; reported and fixed by hewzhew, the public
+repository's pull request #16). **MPS** has no float64: the featurizer's float64 fractions are float32
 there (`mps_float32`); ``--search-device cpu`` is the float64-exact route on a Mac.
 
 **A failure stops the run** (the user, 2026-12-08: "crash loudly versus a silent fallback"; before, a decision's failure
@@ -33,7 +36,7 @@ whose search could not import played the whole run without it, seeing nothing): 
 (class ``search``, ``search_failure.json``); a player that cannot be built stops the run before its first decision.
 ``launch --search full`` checks first, before the game starts (`check`, ``python -m sts_bridge.search_torch --check
 JOB`` in the search's own interpreter): the imports, the device, the three checkpoints and the recipe, the player built
-as the agent will build it.
+as the agent will build it, and one pass through each of its networks (`TorchPlayer.dry_pass`).
 
 **Limits, refused when the player is built:** a recipe whose lines read rewards along the root's own fight (the reward
 state `Lookahead.advance` carries from step to step: reset here at each decision, which is exact for a search whose
@@ -45,6 +48,7 @@ is refused (the 97.12% recipe has ``combat_exit`` ``"w"`` and no charges).
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 
@@ -171,6 +175,18 @@ def reseed(la, seed: int, decision: int) -> None:
         x.macro_rng = np.random.default_rng(next(seeds))
 
 
+NETS = ("macro_w_net", "combat_v_net", "combat_w_net")  # the settings of a `Lookahead` that name a W or V network
+
+
+def eager_nets(kw: dict, schema, device, env) -> dict:
+    """The networks ``kw`` (a `Lookahead`'s settings) names by a path, loaded eager on every device (module docs "The
+    device"), once per file: laid over ``kw``, the search takes them as they are."""
+    from sts_train import wnet
+
+    return {k: wnet.cached(os.fspath(kw[k]), schema, device, env, compiled=False)
+            for k in NETS if isinstance(kw.get(k), (str, os.PathLike))}
+
+
 class SearchFailed(RuntimeError):
     """The full search failed at a decision (`TorchPlayer.__call__`) or could not start: the run stops (module docs).
     ``decision`` and ``kind`` (None when it could not start), ``error`` (the cause's type and text), ``trace`` (its
@@ -235,7 +251,8 @@ class TorchPlayer:
         self.ring = self.env.alloc_ring(2)
         self.env.reset(0)
         try:  # (the search loads its W and V networks as it is built: a file of before a migration beside a migrated policy)
-            self.la = Lookahead(self.env, self.agent, self.tables, self.device, pin=self.device.type == "cuda", **kw)
+            nets = eager_nets(kw, self.schema, self.device, self.env)
+            self.la = Lookahead(self.env, self.agent, self.tables, self.device, pin=self.device.type == "cuda", **{**kw, **nets})
         except ValueError as e:
             why = stale_refusal(str(e), ckpt)
             if why is None:
@@ -333,6 +350,20 @@ class TorchPlayer:
             t = {k: self._torch.from_numpy(self.ring[k][0]).to(self.device) for k in self.names}
             return int(masked_logits(self.agent(t)[0], t["mask"]).argmax(-1)[0])
 
+    def dry_pass(self) -> None:
+        """One pass through the policy and each of the search's networks on the reset env's row (`check`): a network that
+        loads but cannot run on this device or build of torch fails here, before the game starts. Reading the results
+        waits for the device, whose errors come late."""
+        torch = self._torch
+        nets = {k: n for k in NETS if (n := getattr(self.la, k)) is not None}
+        with torch.no_grad():
+            t = {k: torch.from_numpy(self.ring[k][0]).to(self.device) for k in self.obs_names + ["mask"]}
+            out = {"the policy": self.agent({k: t[k] for k in self.names})[1]}
+            out.update({k: n({x: t[x] for x in (getattr(n, "tables", None) or self.names)}) for k, n in nets.items()})
+        bad = [k for k, x in out.items() if not bool(torch.isfinite(x).all())]
+        if bad:
+            raise ValueError(f"the search's networks give no finite value on {self.device}: {', '.join(bad)}")
+
     def _clear(self) -> None:
         try:
             self.env.pool_clear()
@@ -387,6 +418,7 @@ def check(job_path) -> str:
     t0 = time.perf_counter()
     player = from_job(job, cfg)
     try:
+        player.dry_pass()
         return (f"search full: ready on {player.device} ({time.perf_counter() - t0:.1f} s to load; recipe kinds "
                 f"{player.kinds_spec})")
     finally:

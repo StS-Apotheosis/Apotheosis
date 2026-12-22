@@ -6,7 +6,7 @@
 use crate::cards::{CardRef, card_group};
 use crate::characters::abstract_player;
 use crate::creature::{self, Creature};
-use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Picker, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::enums::CardRarity;
 use crate::generated::ids::{EventId, RelicId};
@@ -55,15 +55,28 @@ impl EventClass for Bonfire {
     }
 
     /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
-    /// through the constructor's own builder ([`intro_page`]). Every later page is refused.
+    /// through the constructor's own builder ([`intro_page`]). The pages after it and the screens
+    /// over them are [`EventClass::page_under`]'s.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
         if Self::f(g).screen != CurScreen::Intro {
-            return Err("a page after the first");
+            return Err("a page not rebuilt here");
         }
         intro_page(g);
         Ok(Relabelled::Exact)
+    }
+
+    /// Not Java (the state reader; [`EventClass::page_under`]): the CHOOSE page with its purge
+    /// grid, and the last page.
+    fn page_under(g: &Game) -> Result<Option<(i32, Picker)>, &'static str> {
+        let f = Self::f(g);
+        Ok(match f.screen {
+            CurScreen::Choose if f.card_select => Some((2, Picker::Purge)),
+            CurScreen::Choose => Some((2, Picker::Closed)),
+            CurScreen::Complete => Some((1, Picker::Closed)),
+            _ => None,
+        })
     }
 
     // `onEnterRoom()` (:34-38): a sound.

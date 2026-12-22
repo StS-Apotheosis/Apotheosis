@@ -867,7 +867,10 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     from .advisor import (ADVISOR_MOD_VERSION, DECK_MOD_VERSION, HAND_WAITS, LOG_MOD_VERSION, LOST_POLLS, POLL_FRAMES, THOUGHT,
                           WIN_MOD_VERSION, WINIF_MOD_VERSION, Pace, autoplay,
                           extra_diffs, hinted, hinted_pair, idle, moves, pct, same_state, two_steps)
+    import numpy as np
+
     from . import recover
+    from .estimate import TURN
     from .recent import Recent
     from .compare import card_costs, compare
     from .recover import decision_index, input_index
@@ -893,7 +896,9 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     soul = SoulRace()
     # The autoplay's delay between the network's actions (``job["delay"]``: launch --delay; the mod's [ and ] keys
     # once it reports one): `advisor.Pace`.
-    pace = Pace(float(job.get("delay") or 0.0), log=link.log)
+    pace = Pace(float(job.get("delay") or 0.0), log=link.log, macro=float(job.get("macro_delay") or 0.0))
+    if pace.macro > 0:
+        link.log(f"autoplay delay: {pace.macro:g} s at each of the network's decisions out of combat (launch --macro-delay)")
     paced = [False]  # (the launch's marker written: ``out/paced``)
     resets = (PileResets("discard"), PileResets("exhaust"))
     if "rng" not in (msg.get("game_state") or {}):
@@ -2358,7 +2363,9 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
             # For a watcher: the network's action the autoplay's delay after its previous one (`advisor.Pace`; the
             # game's own delay, its [ and ] keys, from the decision's message), once per action. Before the look below:
             # a key pressed during the wait gives the decision to the human, as one pressed while the agent thought does.
-            if pace.wait(msg) > 0 and not paced[0]:
+            # Out of combat (``scalars.turn`` 0) the decision also stays up for launch --macro-delay.
+            shown = thought if pace.macro > 0 and int(np.asarray(sh.observation()["scalars"]).reshape(-1)[TURN]) == 0 else None
+            if pace.wait(msg, shown) > 0 and not paced[0]:
                 (out / "paced").touch()  # (launch: a run slowed down for watching takes a watcher's time)
                 paced[0] = True
             if adv is not None and time.monotonic() - thought > THOUGHT:

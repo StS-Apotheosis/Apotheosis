@@ -4,7 +4,7 @@
 
 use crate::canonical::fields::MasterCard;
 use crate::cards::{CardRef, card_group};
-use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Picker, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::enums::RoomPhase;
 use crate::generated::ids::{CardId, EventId};
@@ -72,15 +72,29 @@ impl EventClass for NoteForYourself {
 
     /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (INTRO),
     /// through the constructor's own builder ([`intro_page`]; the card offered next is the field
-    /// `obtainCard`). The CHOOSE and COMPLETE pages are refused.
+    /// `obtainCard`). The CHOOSE page has two buttons; the COMPLETE page and the grid over it are
+    /// [`EventClass::page_under`]'s.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
-        if Self::f(g).screen != CurScreen::Intro {
-            return Err("a page after the first");
+        match Self::f(g).screen {
+            CurScreen::Intro => intro_page(g),
+            CurScreen::Choose => offer_page(g),
+            _ => return Err("unexpected dialog page"),
         }
-        intro_page(g);
         Ok(Relabelled::Exact)
+    }
+
+    /// Not Java (the state reader; [`EventClass::page_under`]): the COMPLETE page and the grid of
+    /// the card to leave.
+    fn page_under(g: &Game) -> Result<Option<(i32, Picker)>, &'static str> {
+        let f = Self::f(g);
+        let picker = if f.card_select {
+            Picker::Single
+        } else {
+            Picker::Closed
+        };
+        Ok((f.screen == CurScreen::Complete).then_some((4, picker)))
     }
 
     /// `update()` (:84-93) after `super.update()`: the pick leaves the deck and becomes the note.
@@ -102,10 +116,8 @@ impl EventClass for NoteForYourself {
     fn button_effect(g: &mut Game, button_pressed: i32) {
         match Self::f(g).screen {
             CurScreen::Intro => {
+                offer_page(g);
                 Self::f_mut(g).screen = CurScreen::Choose;
-                let e = ev_mut(g);
-                e.dialog.update_option(0, 1, &[], false);
-                e.dialog.add_option(3, &[], false);
             }
             CurScreen::Choose => {
                 Self::f_mut(g).screen = CurScreen::Complete;
@@ -154,4 +166,11 @@ impl EventClass for NoteForYourself {
 /// [`NoteForYourself::relabel`]'s.
 fn intro_page(g: &mut Game) {
     ev_mut(g).dialog.add_option(0, &[], false);
+}
+
+/// Show the offered card and the option to leave.
+fn offer_page(g: &mut Game) {
+    let e = ev_mut(g);
+    e.dialog.update_option(0, 1, &[], false);
+    e.dialog.add_option(3, &[], false);
 }

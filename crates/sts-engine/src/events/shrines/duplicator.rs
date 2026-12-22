@@ -3,7 +3,7 @@
 //! copy of one deck card (a grid over the whole master deck, no cancel), or leave.
 
 use crate::cards::abstract_card;
-use crate::events::{self, EventClass, EventData, EventType, Relabelled, ev_mut};
+use crate::events::{self, EventClass, EventData, EventType, Picker, Relabelled, ev_mut};
 use crate::game::Game;
 use crate::generated::ids::EventId;
 use crate::screens::grid_select_screen;
@@ -37,16 +37,22 @@ impl EventClass for Duplicator {
     }
 
     /// Not Java (the state reader; [`EventClass::relabel`]): the constructor's page (the class's
-    /// `screenNum` 0), through the constructor's own builder ([`first_page`]). Every later page
-    /// is refused.
+    /// `screenNum` 0), through the constructor's own builder ([`first_page`]). The pages after it
+    /// and the screens over them are [`EventClass::page_under`]'s.
     const RELABEL: bool = true;
 
     fn relabel(g: &mut Game) -> Result<Relabelled, &'static str> {
         if Self::f(g).screen_num != 0 {
-            return Err("a page after the first");
+            return Err("a page not rebuilt here");
         }
         first_page(g);
         Ok(Relabelled::Exact)
+    }
+
+    /// Not Java (the state reader; [`EventClass::page_under`]): the last page and its one-card
+    /// grid.
+    fn page_under(g: &Game) -> Result<Option<(i32, Picker)>, &'static str> {
+        Ok((Self::f(g).screen_num == 2).then_some((1, Picker::Single)))
     }
 
     // `onEnterRoom()` (:30-32): the shrine music.
