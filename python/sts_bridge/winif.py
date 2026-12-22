@@ -5,8 +5,8 @@ ask; `sts_bridge.advisor` draws it, the bridge mod's version 19 in blue).
 **What the number is.** The two win-probability networks of the panel (`sts_bridge.wtrack`) are each valid at one kind
 of decision only: W at a map selection screen, the win-probability V at the start of a turn of a fight. Neither reads
 a state in the middle of a turn, a reward screen or a shop, so an option's value is read where one of them is valid
-again: a copy of the game takes the option, the network plays on by its greedy action (with the bridge's free-kill
-take when the job has it: what autoplay plays), and the copy stops at the first decision that is
+again: a copy of the game takes the option, the network plays on by its greedy action (what autoplay plays),
+and the copy stops at the first decision that is
 
 - a **map selection screen**: W there (``sigmoid`` of its logit);
 - a **turn start** of a fight (the fit's own rule, `turn_start`: the fight's first decision, or the turn above the
@@ -17,7 +17,7 @@ So an option in a fight is priced at the start of the next turn (or, if the figh
 its rewards), and an option out of a fight at the next map screen or at the first turn of the fight it leads into.
 
 **What is hidden is sampled, the same for every option.** Each copy first has its hidden information resampled by the
-env's determinizer (`EnvEpisode.determinize`, as the HUD's rollouts and the search: the draw order the public tracker
+env's determinizer (`EnvEpisode.determinize`, as the search: the draw order the public tracker
 does not know, every RNG stream, the run's unseen lists), so no number reads the true draw order or the game's seed. An
 estimate is the mean over `WORLDS` such worlds, and **every option is played in the same worlds** (one determinized
 copy a world, copied once per option), so the difference between two options is not the worlds' luck. Two options
@@ -28,7 +28,7 @@ engine failure) counts for nothing; an option with fewer than half its worlds de
 numbers are means over the worlds decided for all of them (`summarize`: still the same worlds for every option
 shown). Under Runic Dome the determinizer refuses a root in combat: no numbers there.
 
-**Processes** (as `sts_bridge.estimate`, whose `Mirror` and `snapshot` these workers use): the copies run in worker
+**Processes** (`sts_bridge.mirror`, whose `Mirror` and `snapshot` these workers use): the copies run in worker
 processes (``python -m sts_bridge.winif``), never in the agent's. Each keeps a mirror of the shadow's env, checked
 against the shadow's streams and observation before every job. A newer job replaces the one under way (the human
 clicked). The workers start at the first decision a human takes, so a run nobody takes over pays nothing. **The
@@ -37,7 +37,7 @@ worker does the writes, so a worker that is still starting (a pipe holds about 4
 holds up nothing but its own lines.
 
 The protocol (JSON lines; stdout carries nothing else): ``{"op": "init", "model", "w_model", "v_model", "cfg",
-"seed", "goal", "take", "policy", "values"}`` once, then ``{"op": "job", "id", <`estimate.snapshot`'s fields>,
+"seed", "goal", "policy", "values"}`` once, then ``{"op": "job", "id", <`mirror.snapshot`'s fields>,
 "options": [a, ...], "worlds": [[k, det_seed], ...], "seconds", "max_plies"}`` (``options``: the env actions to
 price; the snapshot's own ``actions`` are the env's history); the worker answers one ``{"id", "k", "a", "p", "why",
 "plies"}`` per world and option (``p`` None: cut), or ``{"id", "error"}`` for a job it cannot start.
@@ -56,9 +56,10 @@ import threading
 import time
 from pathlib import Path
 
-from .estimate import ACT, TURN, Mirror, for_worker, recoverable, simple_policy
+from .mirror import ACT, TURN, Mirror, for_worker, recoverable, simple_policy
+from .shadow import network_mask
 
-FLOOR = 3  # scalars' column (frozen: crates/sts-env/src/schema.rs; `estimate`'s ACT and TURN beside it)
+FLOOR = 3  # scalars' column (frozen: crates/sts-env/src/schema.rs; `mirror`'s ACT and TURN beside it)
 
 WORLDS = 8  # determinized worlds an estimate averages over (every option in each)
 PROCS = 4  # worker processes (`procs`)
@@ -103,14 +104,13 @@ def turn_start(turn: int, floor: int, prev_turn: int, prev_floor: int) -> bool:
 
 
 def won(terminal: str, act: int, goal: str) -> bool:
-    """Whether the env's TERMINAL outcome is the run's goal (`estimate.GOALS`)."""
+    """Whether the env's TERMINAL outcome is the run's goal (`mirror.goal_of`)."""
     return {"heart": terminal == "VICTORY" and act == 4, "act3": terminal == "VICTORY", "act1": terminal == "ACT_END"}[goal]
 
 
-def follow(ep, prev_turn: int, prev_floor: int, act: int, policy, wnet, vnet, goal: str, take=None,
+def follow(ep, prev_turn: int, prev_floor: int, act: int, policy, wnet, vnet, goal: str,
            max_plies: int = MAX_PLIES, deadline: float | None = None) -> dict:
-    """Plays ``ep`` (an `EnvEpisode` copy that has taken the option) by ``policy(obs, mask) -> action`` (``take(ep,
-    obs, mask, action)``'s kill in its place when it names one) to the first decision where a win-probability network
+    """Plays ``ep`` (an `EnvEpisode` copy that has taken the option) by ``policy(obs, mask) -> action`` to the first decision where a win-probability network
     is valid, or the run's end (module docs): ``{"p", "why", "plies"}``, ``why`` ``"map"`` (W), ``"turn"`` (V),
     ``"end"`` (0 or 1), or with ``p`` None a cut (``"plies"``, ``"truncated"``, ``"deadline"``). ``prev_turn``,
     ``prev_floor`` and ``act`` are the root's (the decision the option was taken at)."""
@@ -124,7 +124,7 @@ def follow(ep, prev_turn: int, prev_floor: int, act: int, policy, wnet, vnet, go
                 return {"p": 0.0, "why": "end", "plies": plies}
             return {"p": 1.0 if won(t, act, goal) else 0.0, "why": "end", "plies": plies}
         obs = ep.observation()
-        mask, sc = obs["mask"][0], obs["scalars"][0]
+        mask, sc = network_mask(ep, obs["mask"][0]), obs["scalars"][0]
         turn, floor, act = int(sc[TURN]), int(sc[FLOOR]), int(sc[ACT])
         if wnet.map_screen(obs, mask):
             return {"p": sigmoid(float(wnet.forward(obs, mask, stack="macro")[1])), "why": "map", "plies": plies}
@@ -135,16 +135,7 @@ def follow(ep, prev_turn: int, prev_floor: int, act: int, policy, wnet, vnet, go
             return {"p": None, "why": "plies", "plies": plies}
         if deadline is not None and time.monotonic() > deadline:
             return {"p": None, "why": "deadline", "plies": plies}
-        a = int(policy(obs, mask))
-        if take is not None:
-            try:
-                k = take(ep, obs, mask, a)
-            except BaseException as e:  # noqa: BLE001 - a panic too: this decision plays the policy's action
-                if not recoverable(e):
-                    raise
-                k = None
-            a = a if k is None else int(k)
-        ep.step(a)
+        ep.step(int(policy(obs, mask)))
         plies += 1
 
 
@@ -158,11 +149,11 @@ class World:
         self.turn, self.floor, self.act = int(sc[TURN]), int(sc[FLOOR]), int(sc[ACT])
         self.base.determinize(int(det_seed))
 
-    def line(self, action: int, policy, wnet, vnet, goal: str, take=None, max_plies: int = MAX_PLIES,
+    def line(self, action: int, policy, wnet, vnet, goal: str, max_plies: int = MAX_PLIES,
              deadline: float | None = None) -> dict:
         ep = self.base.copy()
         ep.step(int(action))
-        return follow(ep, self.turn, self.floor, self.act, policy, wnet, vnet, goal, take, max_plies, deadline)
+        return follow(ep, self.turn, self.floor, self.act, policy, wnet, vnet, goal, max_plies, deadline)
 
 
 def summarize(actions: list[int], results: list[dict], worlds: int) -> dict:
@@ -190,7 +181,7 @@ def summarize(actions: list[int], results: list[dict], worlds: int) -> dict:
     return out
 
 
-def estimate(root, actions: list[int], seeds: list[int], policy, wnet, vnet, goal: str, take=None,
+def estimate(root, actions: list[int], seeds: list[int], policy, wnet, vnet, goal: str,
              max_plies: int = MAX_PLIES) -> dict:
     """An estimate in this process (tests, tools): every option of ``actions`` in every world of ``seeds``
     (`summarize`'s result, with the lines under ``"lines"``)."""
@@ -205,7 +196,7 @@ def estimate(root, actions: list[int], seeds: list[int], policy, wnet, vnet, goa
             continue
         for a in actions:
             try:
-                results.append({"k": k, "a": int(a), **world.line(a, policy, wnet, vnet, goal, take, max_plies)})
+                results.append({"k": k, "a": int(a), **world.line(a, policy, wnet, vnet, goal, max_plies)})
             except BaseException as e:  # noqa: BLE001
                 if not recoverable(e):
                     raise
@@ -235,7 +226,7 @@ class SimpleValues:
         return bool(sc[TURN] == 0 and sc[self.kind] == self.map_kind and mk[self.options].any())
 
     def forward(self, obs, mask=None, stack=None):
-        from .estimate import obs_digest
+        from .mirror import obs_digest
 
         return None, 4.0 * int(obs_digest({k: v for k, v in obs.items() if k != "mask"})[:8], 16) / 2.0 ** 32 - 2.0
 
@@ -263,7 +254,7 @@ def worker(inp=None, out=None) -> int:
         inbox.put(None)
 
     threading.Thread(target=read, daemon=True).start()
-    policy = mirror = take = wnet = vnet = None
+    policy = mirror = wnet = vnet = None
     goal = "heart"
     job = None  # the job under way: its id, root, worlds and options left, the world in hand
     while True:
@@ -280,25 +271,18 @@ def worker(inp=None, out=None) -> int:
             if m.get("op") == "init":
                 goal = m.get("goal", goal)
                 mirror = Mirror(m["cfg"], int(m["seed"]))
-                logits = None
                 if m.get("policy", "net") == "simple":
                     policy = simple_policy
                 else:
                     from .net import Net
 
-                    net = Net.load(m["model"])
-                    policy, logits = net.greedy, net.logits
+                    policy = Net.load(m["model"]).greedy
                 if m.get("values", "net") == "simple":
                     wnet = vnet = SimpleValues()
                 else:
                     from .net import Net
 
                     wnet, vnet = Net.load(m["w_model"]), Net.load(m["v_model"])
-                if m.get("take") and logits is not None:
-                    from .take import kill_for
-
-                    def take(ep, obs, mask, a, logits=logits):
-                        return kill_for(ep, obs, mask, a, logits)
             elif m.get("op") == "job":
                 job = None  # a newer job replaces the one under way
                 try:
@@ -337,7 +321,7 @@ def worker(inp=None, out=None) -> int:
                 continue
         a = job["left"].popleft()
         try:
-            res = job["world"].line(a, policy, wnet, vnet, goal, take, job["max_plies"], job["deadline"])
+            res = job["world"].line(a, policy, wnet, vnet, goal, job["max_plies"], job["deadline"])
         except BaseException as e:  # noqa: BLE001 - that line is cut (a panic too), the worker lives on
             if not recoverable(e):
                 raise
@@ -379,7 +363,7 @@ class Client:
             env[k] = "1"
         self.err = open(log_path, "ab") if log_path else None
         self.procs, self.outbox = [], {}
-        self.sent: dict = {}  # worker pid -> the snapshot base it has the texts of (`estimate.for_worker`)
+        self.sent: dict = {}  # worker pid -> the snapshot base it has the texts of (`mirror.for_worker`)
         for _ in range(max(1, procs)):
             p = subprocess.Popen([sys.executable, "-m", "sts_bridge.winif"], stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=self.err or subprocess.DEVNULL, env=env, text=True, bufsize=1)
@@ -417,7 +401,7 @@ class Client:
 
     def submit(self, snap: dict, actions: list[int], seeds: list[int], seconds: float = SECONDS,
                max_plies: int = MAX_PLIES) -> int:
-        """Starts the estimate of ``actions`` from snapshot ``snap`` (`estimate.snapshot`), one world per seed; the
+        """Starts the estimate of ``actions`` from snapshot ``snap`` (`mirror.snapshot`), one world per seed; the
         job's id. It replaces the job under way. Returns at once (class docs); raises RuntimeError when no worker is
         alive."""
         actions = [int(a) for a in actions]
@@ -460,7 +444,7 @@ class Client:
                 continue
             if "error" in r and "k" not in r:
                 # The worker could not start the job: its whole share is lost (and its next job carries the base's
-                # texts again: `estimate.for_worker`).
+                # texts again: `mirror.for_worker`).
                 self.sent.pop(p.pid, None)
                 with self.lock:
                     pend = self.pending

@@ -611,12 +611,17 @@ class ExitSnapshots:
             raise ValueError(f"y' rows {np.flatnonzero(bad).tolist()} hold a card row after their first deck row (the "
                              "encoder writes the deck groups last out of combat): no y° for the deck item")
         n_s = (snap["deck"][..., self.c_loc] == self.loc_deck).sum(1)  # the snapshot's deck rows
+        # ycirc already copied the two tables. Gather only the snapshot rows we actually insert,
+        # copying whole card records instead of building two full tables of candidate elements.
         src = pos[None, :] - first[:, None]
-        put = has[:, None] & (src >= 0) & (src < n_s[:, None])  # [B, R]: a snapshot row lands here
-        clear = (has[:, None] & deck & ~put)[..., None]  # y''s deck rows the snapshot's do not cover
-        at = np.clip(src, 0, R - 1)[..., None]
-        out["cards"] = np.where(put[..., None], np.take_along_axis(snap["deck"], at, 1), np.where(clear, 0, ca)).astype(ca.dtype)
-        out["cards_b"] = np.where(put[..., None], np.take_along_axis(snap["deck_b"], at, 1), np.where(clear, 0, cb)).astype(cb.dtype)
+        put = has[:, None] & (src >= 0) & (src < n_s[:, None])
+        clear = has[:, None] & deck & ~put
+        ca[clear] = 0
+        cb[clear] = 0
+        b, dst = np.nonzero(put)
+        at = dst - first[b]
+        ca[b, dst] = snap["deck"][b, at]
+        cb[b, dst] = snap["deck_b"][b, at]
         sc[has, self.c_deck_size] = snap["deck_size"][has]
 
 

@@ -13,8 +13,15 @@ The random baseline needs numpy only::
     uv run python -m sts_train.eval --policy random --seeds val --n 1024 \\
         --env-config '{"sts": {"sampler": "act1_starter_weak"}}'
 
-- **Seeds.** ``--seeds val`` and ``--seeds test`` are ``sts_env.eval_seeds(master, n)`` for two
-  fixed masters (bit 63 set, so disjoint from every training seed). Env ``i`` gets the seeds
+- **Seeds.** ``--seeds val``, ``--seeds val2`` and ``--seeds test`` are ``sts_env.eval_seeds(master, n)`` for
+  three fixed masters (`SEED_MASTERS`; the seeds have bit 63 set, so they are disjoint from every training seed).
+  ``val`` is the development set: every candidate network is read on it (the paired greedy readouts, its first 80,000
+  games again and again), so the best of many candidates is flattered there. ``val2`` (2026-12-15) is a second
+  validation set held back for **one confirming read of a final pick**: no game of it was played before, and it is
+  spent by being read (once a pick is made or changed by its ``val2`` number, the set flatters that pick as ``val``
+  does, and a later confirmation wants a fresh set). ``test`` stays the report's set. All three are guarded alike, as
+  names of `SEED_MASTERS`: only a readout plays them in fastgen (its first ``fastgen.EVAL_SPAN`` games), and every
+  saved seed set is checked disjoint from their first ``EVAL_SPAN`` seeds. Env ``i`` gets the seeds
   ``i, i + N, i + 2N, …`` in its seed queue. Once its queue is empty it plays training seeds;
   those episodes are ignored (they are not in the set). A seed whose episode ended before its
   first agent decision, or that spells a trial name, has no result and is reported as missing.
@@ -204,7 +211,9 @@ The random baseline needs numpy only::
   ``turn_stall_plays`` (``--turn-stall-plays``), caps that cost a death ``caps_lose``
   (``--caps-lose``), the new-best count ``stall_best`` (``--stall-best``) and the revive fights'
   turn cap ``revive_turn_cap`` (``--revive-turn-cap``), so a checkpoint from before them plays
-  without them unless asked. A cap that
+  without them unless asked. The play cap after a spent Invincible, ``invincible_turn_plays``
+  (``--invincible-turn-plays``; a legality mask, not a loss: the user, 2026-12-17), travels the same way, and so does
+  the hard cap on a turn's cards, ``turn_card_plays`` (``--turn-card-plays``). A cap that
   costs a death still counts in ``cap_rate`` (its outcome is TURN_CAP or DECISION_CAP).
 - **The final act** (heart runs, schema 1.16; notes/design.md "Heart runs by default") follows the
   same way (`with_final_act`): ``--final-act`` when given, else the env config's
@@ -301,9 +310,10 @@ from sts_env import VecEnv, layout, rollout
 from . import character as characters
 from . import rewards, source, stats
 
-# Masters of the two evaluation seed sets ("val_seed", "test_see"). Never change them: results
-# on a set are only comparable while its seeds stay the same.
-SEED_MASTERS = {"val": 0x76616C5F73656564, "test": 0x746573745F736565}
+# Masters of the three evaluation seed sets ("val_seed", "test_see", "val2seed": module docs "Seeds"). Never change
+# them: results on a set are only comparable while its seeds stay the same.
+SEED_MASTERS = {"val": 0x76616C5F73656564, "test": 0x746573745F736565,
+                "val2": 0x76616C3273656564}  # (2026-12-15: the confirming read of a final pick, spent by being read)
 
 # Masters of the training seed sets: the games a training stage plays and saves, never an evaluation's (no name of
 # `SEED_MASTERS`; an evaluation tool's --seeds lists those alone). A stage plays a range of its set's games, first ..
@@ -330,7 +340,7 @@ Policy = Callable[[dict, int], np.ndarray]
 
 
 def seed_set(name: str, n: int) -> np.ndarray:
-    """The first ``n`` seeds of evaluation set ``name`` (``val`` or ``test``), as uint64; inside `training_seed_scope`, its
+    """The first ``n`` seeds of evaluation set ``name`` (``val``, ``val2`` or ``test``), as uint64; inside `training_seed_scope`, its
     training set's ``n`` games from the scope's first."""
     if name not in SEED_MASTERS:
         raise ValueError(f"unknown seed set {name!r} (have: {sorted(SEED_MASTERS)})")
@@ -441,13 +451,31 @@ EPISODES = ("combat", "act", "run")
 KEYS = ("ruby", "emerald", "sapphire")
 
 
+def run_decision_cap_of(config: dict) -> int:
+    """The env's run decision cap for the character ``config`` plays: `sts_env.run_decision_cap` of its ``"sts":
+    {"character"}`` (`sts_train.character.of_config`; the Ironclad's, `sts_env.RUN_DECISION_CAP`, where it names none).
+    What a run episode that names no ``decision_cap`` plays under by the env's own parser, per character since 2026-12-15
+    (the Silent's her own, higher; the numbers live in ``crates/sts-env/src/sts/mod.rs``'s ``run_decision_cap`` alone): the one rule `ppo.with_run_cap`,
+    `with_eval_cap` and `run_step_budget` read."""
+    return int(sts_env.run_decision_cap(characters.of_config(config) or characters.IRONCLAD))
+
+
+def run_turn_cap_of(config: dict) -> int:
+    """The env's run turn cap for the character ``config`` plays: `sts_env.run_turn_cap` of its ``"sts": {"character"}``
+    (the Ironclad's, `sts_env.RUN_TURN_CAP`, 30, where it names none). What a run episode that names no ``turn_cap`` plays
+    its combats under by the env's own parser, per character since 2026-12-15 (the Silent's her own, higher: the number
+    lives in ``crates/sts-env/src/sts/mod.rs``'s ``run_turn_cap`` alone): what `ppo.with_run_cap` writes into the configs a
+    checkpoint records."""
+    return int(sts_env.run_turn_cap(characters.of_config(config) or characters.IRONCLAD))
+
+
 def run_step_budget(config: dict, per_env: int) -> int:
     """The agent steps an env may need for ``per_env`` episodes of ``config`` when they are run
-    episodes (each at most its decision cap, ``decision_cap`` or `sts_env.RUN_DECISION_CAP`),
+    episodes (each at most its decision cap, ``decision_cap`` or its character's, `run_decision_cap_of`),
     else 0: `run_episodes` and `value_report` take the larger of this and their ``max_steps``."""
     if episode_of_config(config) != "run":
         return 0
-    cap = int(config.get("decision_cap") or sts_env.RUN_DECISION_CAP)
+    cap = int(config.get("decision_cap") or run_decision_cap_of(config))
     return per_env * (cap + 1) + 16
 
 
@@ -880,7 +908,7 @@ def run_episodes(
     n = max(1, min(num_envs, len(seeds)))
     config = dict(env_config)
     config.setdefault("illegal", "flag")
-    # A run episode may take its decision cap's steps (`sts_env.RUN_DECISION_CAP` by default):
+    # A run episode may take its decision cap's steps (its character's by default, `run_decision_cap_of`):
     # enough steps for each env's queue of them.
     max_steps = max(max_steps, run_step_budget(config, -(-len(seeds) // n)))
     env = VecEnv(n, num_threads, seed=0, config=config)
@@ -1680,15 +1708,19 @@ def summarize(
 def with_stall(
     config: dict, ckpt_config: dict | None, stall_turns: int | None, turn_stall_plays: int | None = None,
     caps_lose: bool | None = None, stall_best: bool | None = None, revive_turn_cap: int | None = None,
+    invincible_turn_plays: int | None = None, turn_card_plays: int | None = None,
 ) -> dict:
     """`config` with the env's loss rules (module docs): the stall rule's ``stall_turns``, the
     within-turn guard's ``turn_stall_plays``, ``caps_lose``, ``stall_best`` and ``revive_turn_cap``,
-    each the value given when not None, else the config's own, else the checkpoint's config's (off
-    when none sets it)."""
+    and with them the env's two play caps, ``invincible_turn_plays`` (after a spent Invincible) and
+    ``turn_card_plays`` (the hard cap on a turn's cards): legality masks, no loss, which travel with a
+    checkpoint as the loss rules do, each the value given when not None, else the
+    config's own, else the checkpoint's config's (off when none sets it)."""
     out = dict(config)
     rules = (("stall_turns", stall_turns), ("turn_stall_plays", turn_stall_plays),
              ("caps_lose", None if caps_lose is None else bool(caps_lose)),
-             ("stall_best", None if stall_best is None else bool(stall_best)), ("revive_turn_cap", revive_turn_cap))
+             ("stall_best", None if stall_best is None else bool(stall_best)), ("revive_turn_cap", revive_turn_cap),
+             ("invincible_turn_plays", invincible_turn_plays), ("turn_card_plays", turn_card_plays))
     for key, given in rules:
         if given is not None:
             out[key] = given
@@ -1977,7 +2009,9 @@ def played_final_act(config: dict) -> dict:
 
 def with_eval_cap(config: dict) -> dict:
     """A checkpoint's run config with a recorded ``decision_cap`` above the env's current run
-    default (`sts_env.RUN_DECISION_CAP`) lowered to it. The cap is a backstop against loops, not a
+    default for the character it plays (`run_decision_cap_of`: the config's ``"sts": {"character"}``, per character
+    since 2026-12-15, so the Silent's recorded cap stays up to her own and the Ironclad's default is `sts_env.RUN_DECISION_CAP` as
+    before) lowered to it. The cap is a backstop against loops, not a
     tuning of play (a capped run is a loss under ``caps_lose``, the trainer's default, which this
     evaluator follows from the config or the checkpoint), and ``ppo.py`` writes the default of its
     day into the configs a checkpoint records (`ppo.with_run_cap`), so a checkpoint from before the
@@ -1986,10 +2020,29 @@ def with_eval_cap(config: dict) -> dict:
     cap chosen deliberately above the default is indistinguishable from the old default and is
     lowered too; one below it is kept. A recorded ``turn_cap`` is left alone: no checkpoint ever
     recorded the old default (200 was the env's own until 2026-10-12 and never written in), so a
-    recorded value is a deliberate choice, and one that records none plays under `RUN_TURN_CAP`
-    (30) by the parser's default. Says so once on stderr. Any other config is returned as it is."""
-    cap = int(sts_env.RUN_DECISION_CAP)
-    if episode_of_config(config) != "run" or int(config.get("decision_cap") or 0) <= cap:
+    recorded value is a deliberate choice, and one that records none plays under its character's
+    (`run_turn_cap_of`: `RUN_TURN_CAP`, 30, for the Ironclad) by the parser's default. Says so once on stderr. Any other
+    config is returned as it is.
+    **The Silent's checkpoints of before her caps rose keep the caps they recorded** (the two rules above, unchanged:
+    her online stage's cycles 1 and 2 trained and recorded ``decision_cap`` 6,400 and ``turn_cap`` 30, the Ironclad's,
+    before the env's rules gave her more of each on 2026-12-15, `sts_env.run_decision_cap` and `sts_env.run_turn_cap`; a
+    recorded decision cap below the character's reads as deliberate, a recorded turn cap is never touched): an
+    evaluation of one of them by its own recorded config replays the games it trained on, cut at turn 30 and at 6,400
+    steps, which is the faithful record and reads lower than the same network under her caps (5.19% of her cycle-1 games
+    ended at turn 30, 2 of 80,000 at 6,400 steps); to read one under her caps, give the config (an ``--env-config`` that
+    names them, or one that names none: the parser's rule). The kit's configs name the caps or none at every launch (the
+    trainer's `rrc_flags` writes hers from the env's rule, its evaluation config, the dump's and the readout's name
+    none), so a run relaunched from such a checkpoint records the new caps and no cycle inherits the old ones. Her
+    stage-1 checkpoints record combat episodes' own ``turn_cap`` 30 a fight (every character's there): untouched.
+    **A play across characters keeps the checkpoint's recorded cap** (``--character silent`` over an Ironclad
+    checkpoint with no ``--env-config`` plays her under his recorded 3,000): this runs at the checkpoint's load, before
+    a tool resolves the played character, and a recorded cap below the played character's reads as deliberate (the
+    review of 2026-12-15; a character's own lineage never does this, and the kit's warm start across characters
+    writes its config itself)."""
+    if episode_of_config(config) != "run":
+        return config
+    cap = run_decision_cap_of(config)
+    if int(config.get("decision_cap") or 0) <= cap:
         return config
     print(f"eval: the checkpoint's decision cap {config['decision_cap']} lowered to the env's {cap} (a loop's backstop; "
           "a capped run is a loss)", file=sys.stderr, flush=True)
@@ -2948,6 +3001,20 @@ def search_kw_refusal(kw: dict) -> str | None:
             return f"--search-combat-hard gives the hard combat roots their own turns and ply bound, but the checkpoint's search horizon is {horizon}"
         if depth == 2:
             return "--search-combat-hard has no second ply (its lines run under the turn horizon): it needs --search-depth 1"
+    if kw.get("combat_sure") is not None:  # the sure roots of the combat search (`search`'s module docs; `critic_rows --search-kw`'s key)
+        from .search import parse_combat_hard, parse_combat_sure
+
+        try:
+            sure = parse_combat_sure(kw["combat_sure"])
+            hard = parse_combat_hard(kw.get("combat_hard"))
+        except ValueError as e:
+            return f"--search-kw: {e}"
+        if not kw.get("combat_v_net"):
+            return ("--search-kw: combat_sure compares a combat root's win probability with its threshold: it needs the "
+                    "win-probability mode (combat_v_net)")
+        least = min([int(kw.get("combat_k") or 1)] + ([hard["k"]] if hard else []))
+        if sure["k"] > least:
+            return f"--search-kw: combat_sure's k {sure['k']} (the probe's worlds) must be at most each class's K, not above {least}"
     if kw.get("macro_staged") is not None:  # the staged macro search (`search`'s module docs of that name; `critic_rows --search-kw`'s key)
         from .search import names_macro_kind, parse_staged
 
@@ -4381,6 +4448,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "the checkpoint's)",
     )
     p.add_argument(
+        "--invincible-turn-plays", type=int, default=None,
+        help="the play cap after a spent Invincible (the Heart's: once it is spent and the block covers the most the "
+        "intents can display, this many more card plays in the turn, then END_TURN alone is legal; 0: off; default: the "
+        "env config's, else the checkpoint's)",
+    )
+    p.add_argument(
+        "--turn-card-plays", type=int, default=None,
+        help="the hard cap on a turn's cards (once the game's cards-played-this-turn count is at least this number, "
+        "END_TURN alone is legal at the turn's COMBAT_TURN decisions; 0: off; default: the env config's, else the checkpoint's)",
+    )
+    p.add_argument(
         "--final-act", type=int, default=None, choices=[0, 1],
         help="1: the episodes play the final act (heart runs: the keys, Act 4, the Heart; Neow starts, and row starts "
         "from a heart file); 0: they do not (an act3-only evaluation of a heart run's checkpoint). Default: the env "
@@ -4581,7 +4659,8 @@ def main(argv: list[str] | None = None) -> dict:
     jagged_nets: list = []  # the networks on the compiled jagged CUDA path (set below; their graph caches are reported at the end)
     if policy_kind == "random":
         cfg = with_stall(env_config or DEFAULT_ENV_CONFIG, None, args.stall_turns, args.turn_stall_plays, args.caps_lose,
-                         args.stall_best, args.revive_turn_cap)
+                         args.stall_best, args.revive_turn_cap, getattr(args, "invincible_turn_plays", None),
+                             getattr(args, "turn_card_plays", None))
         cfg = with_final_act(cfg, None, None if args.final_act is None else bool(args.final_act))
         cfg, _ = characters.played(cfg, env_config, args.character, None)  # (no checkpoint: the config's own, or --character)
         check_heart_starts(cfg, "--env-config")
@@ -4729,7 +4808,8 @@ def main(argv: list[str] | None = None) -> dict:
                 raise SystemExit(f"eval.py: error: {e}") from None
         for mode in [m for m in args.modes.split(",") if m]:
             cfg = with_stall(env_config or ck_cfg, ck_cfg, args.stall_turns, args.turn_stall_plays, args.caps_lose,
-                             args.stall_best, args.revive_turn_cap)
+                             args.stall_best, args.revive_turn_cap, getattr(args, "invincible_turn_plays", None),
+                             getattr(args, "turn_card_plays", None))
             cfg = with_final_act(cfg, ck_cfg, None if args.final_act is None else bool(args.final_act))
             where = "--env-config" if env_config else f"the {'' if driver is None else 'driver '}checkpoint's env config"
             # the character (sts_train.character's rule): the checkpoint's, which a given config leaving the key out inherits;

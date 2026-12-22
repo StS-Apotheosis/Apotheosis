@@ -90,7 +90,7 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
-from . import envsizes, gauntlet, jagged, xattn
+from . import envsizes, gauntlet, indexed, jagged, xattn
 
 # The row hash's mixing constant between tables (odd, 63 bits) and its coefficients' seed.
 _MIX = 0x5851F42D4C957F2D
@@ -334,16 +334,16 @@ MIN_BATCH = 16  # dynamic shapes specialise sizes 0 and 1
 # trainer's per-type token means (quota about ORB's mean over the largest other type's mean-to-quota ratio, rounded up);
 # revisit only if the stream sits above about 6.4. It sizes the graphed passes' buffers only (a row is never truncated;
 # padding enters no sum), so no checkpoint holds it and no output depends on it.
-# INTENT's 8 (draft 17: a type an open INTENT gate alone makes) is a first guess, four a monster at MONSTER's quota of 2
+# INTENT's 8 (draft 17) is a first guess, four a monster at MONSTER's quota of 2
 # (a monster shows one NOW row and its script's NEXT outcomes, at most `spec_data.INTENT_CAP` of each; 3.7 a combat row
-# on the tests' random play): re-measure on the trainer's per-type token means once networks train with the gate open.
+# on the tests' random play): re-measure on the trainer's per-type token means.
 QUOTA = {"MONSTER": 2, "INTENT": 8, "CARD": 16, "POWER": 4, "RELIC": 8, "POTION": 4, "ORB": 6, "OPTION": 4, "MAPNODE": 8, "ACTION": 12}
 QUOTA_TOTAL = 40
 # The token types of which a batch with none gets no slot, under every rule (`_cap`, `coarse_caps`, `tight_caps`), as the
 # deck evaluator's units (`gauntlet.aux_cap`): the orb slots (draft 16), which only a Defect's rows have (three at a fight's
 # start). So a batch without one keeps the shapes of before the type: its widths, its sequence, and in its key
-# one more entry, always 0. A type not named here has its quota's slots whatever it holds. The INTENT tokens (draft 17,
-# an open gate's) likewise: a batch of decisions out of combat holds none.
+# one more entry, always 0. A type not named here has its quota's slots whatever it holds. The INTENT tokens (draft 17)
+# likewise: a batch of decisions out of combat holds none.
 NONE_STAYS_NONE = frozenset({"ORB", "INTENT"})
 
 
@@ -471,9 +471,20 @@ TIGHT_OCTAVE = 16  # there: the sequence's steps an octave
 TIGHT_DEN = 8  # there: the token types' multiplier on steps of 1/8
 
 
-def tight_steps(rows: int, top: int) -> int:
-    """``top`` for a pass of `TIGHT_ROWS` rows or more, halved with each halving of the rows below that, never under 2."""
-    edge = TIGHT_ROWS
+# The Phase 2 AMP leaves have more cards and powers than the mixed root and evaluation
+# workload. With the usual ratios a full card bag reserves extra slots in every type.
+# This alternate grid also coarsens small passes to limit graph captures. These are
+# padding estimates only. Use the measured counts and fall back for unusual mixes.
+# On tiny passes the action cap can change the policy projection's reduction order
+# (e.g. 192 slots down to 144 on an H100). Keep the original grid for those passes.
+INDEXED_MIN_ROWS = 64
+INDEXED_ROWS = 2048
+INDEXED_QUOTA = {"MONSTER": 2, "INTENT": 4, "CARD": 26, "POWER": 9, "RELIC": 10, "POTION": 2,
+                 "ORB": 1, "OPTION": 1, "MAPNODE": 1, "ACTION": 9}
+
+
+def tight_steps(rows: int, top: int, edge: int = TIGHT_ROWS) -> int:
+    """Take top steps at or above the row threshold, halving with each halving of rows down to two steps."""
     while rows < edge and top > 2:
         top //= 2
         edge //= 2
@@ -502,21 +513,72 @@ def tight_level(needs: list[tuple[int, int]], den: int) -> tuple[int, int]:
     return int(m), 1  # (the steps past 2 are whole numbers)
 
 
-def tight_caps(totals: dict[str, int], rows: int, total: int, relic_rows: int, slots: int = 0) -> tuple[dict[str, int], int]:
+def tight_caps(totals: dict[str, int], rows: int, total: int, relic_rows: int, slots: int = 0, *,
+               indexed: bool = False) -> tuple[dict[str, int], int]:
     """The tight rule's ``(caps, total)`` for a graphed pass of ``rows`` (a bucket) holding ``totals`` per type and ``total``
     tokens (module comment above `TIGHT_ROWS`). Every cap holds its count and the sequence its tokens; the block's counts
     and widths and the deck evaluator's entries are `coarse_caps`'."""
     caps, _ = coarse_caps(totals, rows, total, relic_rows, slots)
     tok = [n for n in totals if n not in gauntlet.AUX and n not in gauntlet.WIDTHS and n not in xattn.NAMES]
-    k, den = tight_level([(totals[n], rows * QUOTA[n]) for n in tok if n in QUOTA], tight_steps(rows, TIGHT_DEN))
+    indexed = indexed and rows >= INDEXED_MIN_ROWS
+    quota = INDEXED_QUOTA if indexed else QUOTA
+    edge = INDEXED_ROWS if indexed else TIGHT_ROWS
+    den = tight_steps(rows, 4 if indexed else TIGHT_DEN, edge)
+    k, den = tight_level([(totals[n], rows * quota[n]) for n in tok if n in quota], den)
+    if indexed and k > 2 * den:
+        # A wider mix (e.g. an unusually large option set) gets the original token slot grid.
+        quota = QUOTA
+        k, den = tight_level([(totals[n], rows * quota[n]) for n in tok if n in quota], tight_steps(rows, TIGHT_DEN))
     for n in tok:
         if totals[n] == 0 and n in NONE_STAYS_NONE:  # (the orb slots of a batch that has none)
             caps[n] = 0
-        elif n in QUOTA:
-            caps[n] = int(-(-rows * QUOTA[n] * k // den))
+        elif n in quota:
+            caps[n] = int(-(-rows * quota[n] * k // den))
         else:  # no quota (ROOM: one a real row): a slot a row, in whole multiples of the rows
             caps[n] = int(rows * max(1, -(-int(totals[n]) // rows)))
-    return caps, tight_total(total, tight_steps(rows, TIGHT_OCTAVE))
+    return caps, tight_total(total, tight_steps(rows, TIGHT_OCTAVE, edge))
+
+
+# The frequent large leaf passes at 512 environments. Sizes here only choose
+# a cache key. A miss on any dimension runs the original uncaptured pass.
+# These are per 256 padded tokens. ROOM has one slot per padded row.
+_LARGE_QUOTA = {
+    "combat": dict(MONSTER=8, INTENT=19, CARD=106, POWER=39, RELIC=42, POTION=11, ORB=0, OPTION=1, ACTION=38),
+    "macro": dict(MONSTER=8, INTENT=20, CARD=112, POWER=31, RELIC=35, POTION=12, ORB=0, OPTION=2, ACTION=41),
+}
+
+
+def _large_plan(stack: str, n: int, total: int, totals: dict[str, int], fixed: int, w_tiles: int | None):
+    """Round a frequent shape up, never truncate a table or a W document."""
+    if not 4096 < n <= 8192 or stack not in _LARGE_QUOTA or (stack == "macro") != (w_tiles is not None):
+        return None
+    step = 512 if stack == "combat" else 1024
+    rows = -(-n // step) * step
+    extra = (rows - n) * fixed
+    tokens = -(-(total + extra) // 8192) * 8192
+    if tokens > 1 << 20:  # avoid retaining graphs for long outliers
+        return None
+    caps = {}
+    quotas = _LARGE_QUOTA[stack]
+    for name, size in totals.items():
+        if name == "ROOM":
+            cap = rows
+        elif name in quotas:
+            cap = 0 if size == 0 and name in NONE_STAYS_NONE else quotas[name] * (tokens // 256)
+        else:
+            return None
+        if cap < size:
+            return None
+        caps[name] = cap
+    if w_tiles is not None:
+        # Empty graph input rows also have turn 0. Their adjacent documents
+        # form one interval, starting up to 15 tokens into its first tile.
+        need = w_tiles + ((extra + 30) // 16 if extra else 0)
+        w_tiles = -(-need // 1024) * 1024
+        if w_tiles * 16 > tokens:
+            return None
+    return rows, tokens, caps, w_tiles
+
 
 
 def cache_summary(agent) -> dict | None:
@@ -652,7 +714,8 @@ class StaticRunner:
     same passes as "coarse", those of up to ``coarse_rows`` rows, by its own rule)."""
 
     def __init__(self, agent, graph_batch: int = 4096, dedup: str = "grad", max_graphs: int = 512, key_mode: str = "fine",
-                 coarse_rows: int = COARSE_ROWS, sizes: str = "device"):
+                 coarse_rows: int = COARSE_ROWS, sizes: str = "device", fused_tables: bool = False,
+                 large_graphs: int = 0):
         if dedup not in ("grad", "always", "never"):
             raise ValueError(f"dedup must be grad, always or never, not {dedup!r}")
         if key_mode not in ("fine", "coarse", "tight"):
@@ -661,6 +724,7 @@ class StaticRunner:
             raise ValueError(f"sizes must be env or device, not {sizes!r}")
         self.agent = agent
         self.graph_batch = int(graph_batch)
+        self.large_graphs = int(large_graphs)
         self.dedup = dedup
         self.max_graphs = int(max_graphs)
         self.key_mode = key_mode  # a graphed pass's padded shape: `_cap` per entry, or `coarse_caps` / `tight_caps` up to `coarse_rows`
@@ -675,6 +739,7 @@ class StaticRunner:
         # "device" is the default (the user, 2026-10-17): env measured 4.5% slower a recipe step on a 5090 (notes/design.md
         # "The row's derived tables and the env-side sizes as built").
         self.sizes_mode = sizes  # "env" or "device" (`wants_env_sizes`; not `sizes`, the method's name)
+        self.fused_tables = bool(fused_tables)  # optional integer setup and graph input gather
         self.aux_names = list(envsizes.AUX_TABLES)
         self.verify_groups = envsizes.VERIFY  # the native call's byte check of the groups (`envsizes.VERIFY`)
         self._host_sizes = None  # `envsizes.HostSizes` of the agent's featurizer, made on first use (`_host_key`)
@@ -692,10 +757,11 @@ class StaticRunner:
 
     def reset(self) -> None:
         """Drops every graph and buffer (the agent moved, or its trunk was recompiled)."""
+        self._table_plan = None
+        self._large_seen: dict[tuple, int] = {}
         self.inputs: dict[tuple, dict[str, torch.Tensor]] = {}
         self._dirty: dict[tuple, int] = {}  # per input buffer: the rows past which it is zero (`_fill`)
         self.graphs: OrderedDict[tuple, _Graph] = OrderedDict()  # least recently replayed first (`_replay`, `_capture`)
-        self.pool = None
         self.stream = None
         self.side = None
         self.captures = 0
@@ -794,6 +860,23 @@ class StaticRunner:
             return _compiled_setup(rows, key)(agent, obs, self.names, coefs, routed)
         return _setup(agent, obs, self.names, coefs, rows, routed)
 
+    def _host_setup(self, obs, rows, routed):
+        """Use the same integer reductions for a compiled CUDA pass with supported tables.
+
+        One plan per schema and device. A different layout takes the regular path. The
+        forecast used for graph capture and the learner's setup are unchanged.
+        """
+        if (self.fused_tables and self.compile_setup and self.agent.compiled and obs["mask"].is_cuda
+                and 1 < len(obs["mask"]) <= 8192):
+            from .leaf_tables import LeafTables
+
+            if self._table_plan is None:
+                self._table_plan = LeafTables.make(self.agent, self.names, obs)
+            plan = self._table_plan
+            if plan is not None and plan.accepts(self.agent, self.names, obs):
+                return plan.setup(obs, rows, routed)
+        return self.setup(obs, rows, routed)
+
     def takes_host(self, host) -> bool:
         """Whether `from_host` runs this batch (pinned host tensors or a pinned `HostBatch`, a
         CUDA agent, no gradient)."""
@@ -804,10 +887,9 @@ class StaticRunner:
         """Whether `from_host` reads a batch's sizes and groups from the env's derived tables when the batch carries
         them (``sizes="env"``; not with the deck evaluator, whose unit counts have no env column): the search then
         hands the leaf passes `aux_names` beside the agent's tables."""
-        # (nor with the INTENT gate open, encoding draft 17, on a schema whose `counts` has no column of the INTENT tokens:
-        # one of before 2.1's `counts.intent`)
+        # (nor on a schema whose `counts` has no column of the INTENT tokens: one of before 2.1's `counts.intent`)
         feat = self.agent.featurizer
-        return self.sizes_mode == "env" and not feat.gauntlet_slots and not (feat.intents and "intent" not in feat.col.get("counts", {}))
+        return self.sizes_mode == "env" and not feat.gauntlet_slots and "intent" in feat.col.get("counts", {})
 
     @staticmethod
     def has_aux(host) -> bool:
@@ -877,14 +959,29 @@ class StaticRunner:
         sizes = (total, totals, lengths, {**{n: torch.ones_like(lengths) for n in feat.fixed_types}, **counts_t}, distinct, split)
         return sizes, order, on, order_np, made
 
+    def can_defer_w(self) -> bool:
+        """Only compiled indexed AMP macro passes with the 16-key readout path.
+        A recovery may repeat a pass, so neither stack may consume randomness."""
+        a = self.agent
+        tower = getattr(a, "w_tower", None)
+        return bool(
+            a.macro_defer_w and a.d == 256 and a.compiled and a.combo_kernels and a.trunk.fused_gelu
+            and tower is not None and tower.inputs is None and len(tower.blocks) > 0
+            and a.cfg.value_token and a.indexed_bags and a.amp_encoder == 2 and a.gauntlet is None and a.xattn is None
+            and a.trunk.block_kernel == "attn_flex" and a.trunk.attn == "flex_tuned" and not self.wants_env_sizes()
+            and not any(b.drop and b.training for mod in (a.trunk, tower) for b in mod.blocks)
+        )
+
     def from_host(
-        self, host: dict[str, torch.Tensor], rows: str | None = None, stack: str | None = None
+        self, host: dict[str, torch.Tensor], rows: str | None = None, stack: str | None = None, *,
+        skip_macro: bool = False, defer_w: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         with _normal_tensors():
-            return self._from_host(host, rows, stack)
+            return self._from_host(host, rows, stack, skip_macro=skip_macro, defer_w=defer_w)
 
     def _from_host(
-        self, host: dict[str, torch.Tensor], rows: str | None = None, stack: str | None = None
+        self, host: dict[str, torch.Tensor], rows: str | None = None, stack: str | None = None, *,
+        skip_macro: bool = False, defer_w: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """The pass of a batch in pinned host memory (`takes_host`): copied to the GPU and its
         tokens counted on a side stream, so the call's one host sync waits for that copy alone,
@@ -897,9 +994,14 @@ class StaticRunner:
         sync. ``stack``: the two stacks' routing (module docs). Returns ``(logits, value, mask)``
         (the mask on the device); after a deduplicated pass ``agent.last_lengths``/``last_counts``
         are the whole batch's when it ran as one graph, else the distinct rows' (nothing reads them
-        after a leaf pass)."""
+        after a leaf pass). With ``skip_macro`` the caller will discard every macro row's logits and
+        value and a separately routed macro pass may be omitted (zeros in those output rows).
+        With ``defer_w``, return NaN for any omitted in-combat W. That caller retains the public
+        inputs until its next wave can no longer require the value as a fallback."""
         agent = self.agent
         agent.check_stack(stack)
+        if defer_w and not (stack == "macro" and agent.amp and not skip_macro and self.can_defer_w()):
+            raise ValueError("deferred W needs an indexed AMP macro pass")
         dev = next(agent.parameters()).device
         cur = torch.cuda.current_stream(dev)
         if self.side is None:
@@ -928,7 +1030,7 @@ class StaticRunner:
             else:
                 # The row groups, their order (before the sync: only a slice after it), the combat rows
                 # and the numbers, then the call's one host sync (it waits for the side stream alone).
-                parts, lengths, counts, one, groups, order, on = self.setup(obs, rows, self._on_wanted(stack))
+                parts, lengths, counts, one, groups, order, on = self._host_setup(obs, rows, self._on_wanted(stack) or defer_w)
                 order = () if order is None else order
                 total, totals, lengths, counts, distinct, split = self._read_sizes(
                     parts, lengths, counts, one, groups is not None, on is not None, False
@@ -942,6 +1044,20 @@ class StaticRunner:
         prof = self.profile
         ev = prof.begin_pass() if prof is not None else None
         deduped = rows == "dedup" and distinct[1] and distinct[0] < B
+        combat = None if split is None else split[1 if deduped else 0]
+        w_tiles = None
+        if defer_w:
+            n, tokens = (distinct[0], distinct[2]) if deduped else (B, total)
+            # A retained document can straddle up to 15 extra tokens per end.
+            # Count after dedup and use the same one host read as the regular pass.
+            bound = tokens - combat[1] + 30 * (n - combat[0])
+            tiles = max(128, ((bound + 511) // 512) * 32)
+            if n > self.graph_batch and tiles * 16 <= tokens * 0.8:
+                w_tiles = tiles
+            split = on = combat = None  # all rows still use the macro stack
+        omit = skip_macro and combat is not None and self._can_skip_macro(
+            obs, distinct[0] if deduped else B, distinct[2] if deduped else total, distinct[3] if deduped else totals, combat
+        )
         if deduped:
             sel, inv = order[0][: distinct[0]], order[1]
             if split is None and distinct[0] <= self.graph_batch:
@@ -954,7 +1070,6 @@ class StaticRunner:
                 agent.last_lengths, agent.last_counts = lengths, counts
                 shape = (True, rows_run, *self._last_shape)
             else:
-                sub = {k: v.index_select(0, sel) for k, v in obs.items()}
                 if order_np is not None:  # the env's sizes: the diagnostics on the host
                     sel_np = order_np[: distinct[0]]
                     sub_counts = {k: c[sel_np] for k, c in counts.items()}
@@ -963,13 +1078,13 @@ class StaticRunner:
                     sub_counts = {k: c.index_select(0, sel) for k, c in counts.items()}
                     sub_lengths = lengths.index_select(0, sel)
                 sub_on = None if on is None else on.index_select(0, sel)
-                logits, value, shape = self._pass(sub, distinct[0], distinct[2], distinct[3], sub_lengths, sub_counts,
-                                                  stack, sub_on, None if split is None else split[1])
+                logits, value, shape = self._pass(obs, distinct[0], distinct[2], distinct[3], sub_lengths, sub_counts,
+                                                  stack, sub_on, combat, sel, omit, w_tiles)
                 logits, value = logits.index_select(0, inv), value.index_select(0, inv)
         else:
-            logits, value, shape = self._pass(obs, B, total, totals, lengths, counts, stack, on, None if split is None else split[0])
+            logits, value, shape = self._pass(obs, B, total, totals, lengths, counts, stack, on, combat, skip_macro=omit, w_tiles=w_tiles)
         if prof is not None:
-            prof.end_pass(ev, B, total, shape, distinct, deduped)
+            prof.end_pass(ev, B, total, shape, distinct, deduped, combat[1] if omit else None)
         return logits, value, obs["mask"]
 
     def _on(self, obs: dict[str, torch.Tensor], stack: str | None) -> torch.Tensor | None:
@@ -982,20 +1097,54 @@ class StaticRunner:
         (`TransformerAgent.split_routing`)."""
         return self.agent.split_routing and stack is None
 
-    def _pass(self, obs, B: int, total: int, totals: dict[str, int], lengths, counts, stack: str | None = None, on=None, split=None):
+    def _large(self, obs, n, total, totals, which, sel, w_tiles=None):
+        """Capture a repeating shape only after two opportunities to use it.
+
+        Called for a compiled, routed leaf without gradients. Keep training,
+        FP32, smaller keys and uncommon shapes on their ordinary paths.
+        """
+        a = self.agent
+        if not (self.graph_batch == 4096 and a.split_routing and a.amp and a.compiled and a.indexed_bags
+                and a.amp_encoder == 2 and a.trunk.block_kernel == "attn_flex" and obs["mask"].is_cuda):
+            return None
+        plan = _large_plan(which, n, total, totals, len(a.featurizer.fixed_types), w_tiles)
+        if plan is None:
+            return None
+        rows, tokens, caps, width = plan
+        key = (rows, tokens, True, tuple(caps.values()), obs["mask"].device, width, which)
+        hits = self._large_seen.get(key, 0)
+        if hits < 2:
+            self._large_seen[key] = hits + 1
+            return None
+        inp = self._fill(obs, n, rows, sel)
+        logits, value, _ = self._replay(obs, n, rows, tokens, caps, inp=inp, stack=which, large_key=key)
+        return logits, value, (True, rows, *self._last_shape)
+
+    def _pass(self, obs, B: int, total: int, totals: dict[str, int], lengths, counts, stack: str | None = None, on=None, split=None,
+              src=None, skip_macro: bool = False, w_tiles: int | None = None):
         """`_from_host`'s pass of ``B`` rows on the device: exact above ``graph_batch``, else
         graphed; under ``stacks="two"`` with no stack named each sub-batch its own (`split`:
         ``on`` the combat rows, ``split`` their numbers from `sizes`). Returns ``(logits, value,
         shape)``, ``shape`` = (graphed, rows run, tokens run, token-type slots run) for the
         profile. (The search's pass: the advantage head's A, which the graphs hold when the agent has the head, is not
         read.)"""
-        if split is not None:
-            logits, value, _, shape = self.split(obs, B, total, totals, lengths, counts, on, split, graphs_ok=True, dedup=False)
-            return logits, value, shape
         agent = self.agent
+        if split is not None:
+            # Compose the representatives (src) with the stable stack selection on the indices alone.
+            logits, value, _, shape = self._split(obs, B, total, totals, on, split, graphs_ok=True, dedup=False,
+                                                  src=src, skip_macro=skip_macro)
+            agent.last_lengths, agent.last_counts = lengths, counts
+            return logits, value, shape
+        if self.large_graphs >= 2 and stack == "macro" and w_tiles is not None:
+            large = self._large(obs, B, total, totals, stack, src, w_tiles)
+            if large is not None:
+                agent.last_lengths, agent.last_counts = lengths, counts
+                return large
+        if src is not None:
+            obs = {k: v.index_select(0, src) for k, v in obs.items()}
         if B > self.graph_batch:
             cap = jagged.round_total(total)
-            logits, value = agent.forward_jagged(obs, totals, cap, stack=stack, max_docs=B + cap - total)
+            logits, value = agent.forward_jagged(obs, totals, cap, stack=stack, max_docs=B + cap - total, w_tiles=w_tiles)
             return logits, value, (False, B, cap, sum(totals.values()))
         rows = bucket(B, MIN_BATCH)
         total += (rows - B) * len(agent.featurizer.fixed_types)  # the empty samples' tokens
@@ -1024,7 +1173,8 @@ class StaticRunner:
         return out
 
     def _split(self, obs, B: int, total: int, totals: dict[str, int], on, split, graphs_ok: bool, dedup: bool, extra=None,
-               adv: bool = False):
+               adv: bool = False, src=None, skip_macro: bool = False):
+        # src, when given, names the B representatives in obs for a deduplicated host pass.
         agent = self.agent
         if B == 0:  # nothing to route: no pass at all (a pure pass would run the padding tokens alone)
             from .model import ACTIONS
@@ -1039,15 +1189,18 @@ class StaticRunner:
         ew = agent.encoder.weight()  # once per routed call: with gradients its assembly is ~200 kernels and their backward
         if extra is not None:
             return self._split_extra(obs, B, on, parts, graphs_ok, dedup, ew, extra)
+        if skip_macro and n_c == 0:
+            p = next(agent.parameters())
+            return p.new_zeros(B, obs["mask"].shape[1]), agent._value_zeros(p, B), None, (False, 0, 0, 0)
         if n_c in (0, B):
             which = "combat" if n_c == B else "macro"
-            return self._one(obs, B, total, totals, which, graphs_ok, dedup, ew, adv)
+            return self._one(obs, B, total, totals, which, graphs_ok, dedup, ew, adv, src)
         sel_c, sel_m = agent.split_rows(on, n_c)
         logits = value = advs = None
         shapes = []
         for (which, n, tok, tot), sel in zip(parts, (sel_c, sel_m)):
-            sub = {k: v.index_select(0, sel) for k, v in obs.items()}
-            lg, v, ad, shape = self._one(sub, n, tok, tot, which, graphs_ok, dedup, ew, adv)
+            idx = sel if src is None else src.index_select(0, sel)
+            lg, v, ad, shape = self._one(obs, n, tok, tot, which, graphs_ok, dedup, ew, adv, idx)
             if logits is None:  # (a critic's output: [B], or [B, M] inside `TransformerAgent.value_logits`)
                 logits, value = lg.new_zeros(B, lg.shape[1]), v.new_zeros(B, *v.shape[1:])
                 advs = lg.new_zeros(B, lg.shape[1]) if adv else None
@@ -1056,6 +1209,8 @@ class StaticRunner:
             if adv:
                 advs = advs.index_copy(0, sel, ad)
             shapes.append(shape)
+            if skip_macro:  # combat went first. Leave zeros on the closed rows.
+                break
         # The profile's one record per call: graphed when both parts were (a call with one graphed
         # and one exact part, a sub-batch above `graph_batch`, is recorded as exact; rare).
         return logits, value, advs, (all(s[0] for s in shapes), *(sum(s[i] for s in shapes) for i in (1, 2, 3)))
@@ -1091,7 +1246,7 @@ class StaticRunner:
         return logits, value, (all(s[0] for s in shapes), *(sum(s[i] for s in shapes) for i in (1, 2, 3))), w
 
     def _one(self, obs, B: int, total: int, totals: dict[str, int], which: str, graphs_ok: bool, dedup: bool, ew: torch.Tensor,
-             adv: bool = False):
+             adv: bool = False, sel=None):
         """`split`'s pass of one stack over ``B`` rows: graphed (`_replay`) or exact
         (`TransformerAgent.forward_jagged` with the stack, ``ew`` the call's embedding weight):
         ``(logits, value, A or None, shape)`` (``A`` with ``adv``).
@@ -1101,8 +1256,17 @@ class StaticRunner:
         if graphs_ok and 0 < B <= self.graph_batch:
             rows = bucket(B, MIN_BATCH)
             total += (rows - B) * len(agent.featurizer.fixed_types)
-            logits, value, ad = self._replay(obs, B, rows, total, totals, stack=which, adv=adv)
+            # The stack is explicit, so routing reads no turns. The graph inputs are the only copy of these rows.
+            inp = self._fill(obs, B, rows, sel)
+            logits, value, ad = self._replay(obs, B, rows, total, totals, inp=inp, stack=which, adv=adv)
             return logits, value, ad, (True, rows, *self._last_shape)
+        if self.large_graphs and which == "combat" and graphs_ok and not adv and not dedup and B > self.graph_batch:
+            large = self._large(obs, B, total, totals, which, sel)
+            if large is not None:
+                logits, value, shape = large
+                return logits, value, None, shape
+        if sel is not None:
+            obs = {k: v.index_select(0, sel) for k, v in obs.items()}
         cap = jagged.round_total(total)  # (the documents of the exact pass: the rows and the padding tokens, `forward_jagged`'s max_docs)
         out = agent.forward_jagged(obs, totals, cap, dedup=dedup, stack=which, ew=ew, adv=adv, max_docs=B + cap - total)
         logits, value, ad = out if adv else (*out, None)
@@ -1197,6 +1361,12 @@ class StaticRunner:
         inp = self._buffers(rows, obs)
         key = (rows, obs["mask"].device)
         dirty = self._dirty.get(key, rows)
+        if self.fused_tables and obs["mask"].is_cuda and (sel is not None or B < dirty):
+            from .leaf_tables import gather
+
+            if gather(self.names, obs, inp, B, max(B, dirty), sel):
+                self._dirty[key] = B
+                return inp
         for k, buf in inp.items():
             if sel is None:
                 buf[:B].copy_(obs[k])
@@ -1207,9 +1377,53 @@ class StaticRunner:
         self._dirty[key] = B
         return inp
 
+    def _graph_key(self, obs, rows, total, totals, which):
+        """Key and caps for a graph of this stack and padded row count, without running it."""
+        agent = self.agent
+        if self.key_mode != "fine" and rows <= self.coarse_rows:  # the coarse or the tight rule (the module comments at `COARSE_ROWS`, `TIGHT_ROWS`)
+            args = totals, rows, total, obs["relics"].shape[1], agent.featurizer.gauntlet_slots
+            if self.key_mode == "tight":
+                share = agent.amp and getattr(agent, "indexed_bags", False) and agent.amp_encoder == 2
+                caps, total = tight_caps(*args, indexed=share)
+            else:
+                caps, total = coarse_caps(*args)
+        else:
+            # The deck evaluator's units (``--gauntlet``) round on their own (`gauntlet.aux_cap`: none stays none).
+            caps = {name: _cap(name, n, rows, obs, agent.featurizer.gauntlet_slots) for name, n in totals.items()}
+            total = jagged.round_total(fit(total, rows * QUOTA_TOTAL))
+        key = (rows, total, bool(agent.amp), tuple(caps.values()), obs["mask"].device, which)
+        return key, caps, total
+
+    def _macro_norm_from_first_graph(self, obs, rows, total, totals, caps):
+        """Use the original grid once, before capturing any indexed macro pass.
+
+        Only the tight grid can change with indexed bags. The compact W
+        variant compiles later on larger inputs but uses the same mixers.
+        """
+        if self.key_mode == "tight" and rows <= self.coarse_rows:
+            caps, _ = tight_caps(totals, rows, total, obs["relics"].shape[1], self.agent.featurizer.gauntlet_slots)
+        return indexed.small_macro_mixers(rows, caps)
+
+    def _can_skip_macro(self, obs, n, total, totals, combat):
+        """Only omit replays. The first batch to compile a dynamic pass can affect Inductor's
+        choice of reduction kernels. Keep the captures, even when discarding their outputs."""
+        n_c, t_c, caps_c = combat
+        n_m = n - n_c
+        if n_m <= 0 or n_m > self.graph_batch:
+            return False
+        agent = self.agent
+        for mod in (agent.trunk_m or agent.trunk, agent.w_tower):
+            if mod is not None and any(b.drop and b.training for b in mod.blocks):
+                return False  # a dropout must consume its random draws
+        rows = bucket(n_m, MIN_BATCH)
+        tokens = total - t_c + (rows - n_m) * len(agent.featurizer.fixed_types)
+        counts = {k: combine_width(k, v, caps_c[k], int.__sub__) for k, v in totals.items()}
+        key, _, _ = self._graph_key(obs, rows, tokens, counts, "macro")
+        return key in self.graphs
+
     def _replay(
         self, obs, B: int, rows: int, total: int, totals: dict[str, int], inp=None, stack: str | None = None, gather=None,
-        adv: bool = False,
+        adv: bool = False, large_key: tuple | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
         """The graphed pass of ``B`` samples padded to ``rows`` (``total`` tokens with the empty
         samples', ``totals`` per type), its value routed by ``stack`` after the replay (module
@@ -1222,18 +1436,18 @@ class StaticRunner:
         agent = self.agent
         if inp is None:
             inp = self._fill(obs, B, rows, None if gather is None else gather[0])
-        if self.key_mode != "fine" and rows <= self.coarse_rows:  # the coarse or the tight rule (the module comments at `COARSE_ROWS`, `TIGHT_ROWS`)
-            rule = tight_caps if self.key_mode == "tight" else coarse_caps
-            caps, total = rule(totals, rows, total, obs["relics"].shape[1], agent.featurizer.gauntlet_slots)
-        else:
-            # The deck evaluator's units (``--gauntlet``) round on their own (`gauntlet.aux_cap`: none stays none).
-            caps = {name: _cap(name, n, rows, obs, agent.featurizer.gauntlet_slots) for name, n in totals.items()}
-            total = jagged.round_total(fit(total, rows * QUOTA_TOTAL))
+        which = stack if agent.split_routing else None
+        if large_key is None:
+            key, caps, total = self._graph_key(obs, rows, total, totals, which)
+        else:  # _large already passed rounded sizes and the W width as part of the key
+            key, caps = large_key, totals
+        if (which == "macro" and agent.amp and getattr(agent, "macro_defer_w", False)
+                and agent.combo_kernels and agent._small_macro_mixers is None):
+            first = self._macro_norm_from_first_graph(obs, rows, total, totals, caps)
+            object.__setattr__(agent, "_small_macro_mixers", first)
         self._last_shape = (total, sum(caps.values()))  # what the graph runs (the profile's)
         w = agent.encoder.weight()  # refreshed outside the graph, which reads it in place
         moved = agent._fused_refresh()  # the fused blocks' bfloat16 weights likewise (`model.fused_refresh`); True: reallocated
-        which = stack if agent.split_routing else None
-        key = (rows, total, bool(agent.amp), tuple(caps.values()), obs["mask"].device, which)
         self._cap_names = tuple(caps)  # the key's cap values in this order (`cache_dump`)
         g = self.graphs.get(key)
         if moved or (g is not None and g.weight_ptr != w.data_ptr()):
@@ -1276,8 +1490,11 @@ class StaticRunner:
         names = list(self._cap_names)
 
         def row(key):
-            rows, total, amp, caps, dev, which = key
-            return {"rows": rows, "total": total, "amp": amp, "caps": dict(zip(names, caps)), "device": str(dev), "stack": which}
+            rows, total, amp, caps, dev, *width, which = key
+            row = {"rows": rows, "total": total, "amp": amp, "caps": dict(zip(names, caps)), "device": str(dev), "stack": which}
+            if width:
+                row["w_tiles"] = width[0]
+            return row
 
         return {"cap_names": names, "keys": [row(k) for k in self.keys_seen],
                 "held": [{**row(k), "hits": g.hits, "out_bytes": self._out_bytes(g)} for k, g in self.graphs.items()],
@@ -1298,23 +1515,25 @@ class StaticRunner:
         if self.stream is None:
             self.stream = torch.cuda.Stream()
         s, agent = self.stream, self.agent
+        w_tiles = key[-2] if len(key) == 7 else None  # _large's extra key dimension
         s.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(s):
             # Warm-up on the capture stream: compiles and autotunes the trunk for these shapes and
             # creates the stream's cuBLAS workspace, none of which may happen inside a capture.
-            agent.jagged_heads(inp, caps, total, which=which)
+            agent.jagged_heads(inp, caps, total, which=which, w_tiles=w_tiles)
             graph = torch.cuda.CUDAGraph()
             # "thread_local": only this thread's unsafe CUDA calls void the capture. Under the default "global" another
             # thread's pin_memory() or copy on its own stream (distill_train's batch producer, 2026-10-22: a W-tower refit on
             # the xxxxxx died in its first mid-training capture) invalidates it; that work is no part of the graph.
-            graph.capture_begin(pool=self.pool, capture_error_mode="thread_local")
+            # The allocator releases a shared pool with its last graph (drop_graphs, or
+            # eviction with a one-entry cache). Only borrow a pool from a live graph.
+            pool = next(iter(self.graphs.values())).graph.pool() if self.graphs else None
+            graph.capture_begin(pool=pool, capture_error_mode="thread_local")
             try:
-                logits, value, value_w, adv = agent.jagged_heads(inp, caps, total, which=which)
+                logits, value, value_w, adv = agent.jagged_heads(inp, caps, total, which=which, w_tiles=w_tiles)
             finally:
                 graph.capture_end()
         torch.cuda.current_stream().wait_stream(s)
-        if self.pool is None:
-            self.pool = graph.pool()
         g = _Graph(graph, logits, value, value_w, adv, w.data_ptr())
         self.graphs[key] = g
         self.captures += 1

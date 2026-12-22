@@ -1009,6 +1009,7 @@ pub fn on_use_card(g: &mut Game, i: usize, card: CardRef, action: &mut UseCardAc
 }
 
 /// `atDamageModify(damage, card)`.
+#[inline(always)]
 pub fn at_damage_modify(g: &Game, i: usize, damage: f32, card: CardRef) -> f32 {
     relic_dispatch!(g.player.relics[i].id => at_damage_modify(g, i, damage, card))
 }

@@ -59,9 +59,9 @@ UV_PROJECT_ENVIRONMENT=.venv-torch uv sync --group bridge-torch    # torch (abou
 
 You need to download the PyTorch checkpoints first; see the **Releases** page. Their SHA-256 checksums are:
 ```
-    3be2126c930fe0f30e8faaad580848532ed80009562fd347a3516579f9579d94  pi3c10.pt
-    7a2b7e10aa4befd0e0baec9e53be8d2dbfb0c11031cc9a1f13f1a979dbfb086d  Wp3c10.pt
-    7cabac5d84896c815178263f50eac7e85e0302816a78d5dcd637c442e41ef36a  vp_c10.pt
+    856acbf725da21a6bb7c0b56ab59be86f79243c37766f4e13a1a42d772d21ae0  pi3c10.pt
+    c3474c0499c19f84f02456b9d989d68c758ba6abc8cc59f0e45e059b976b1af9  Wp3c10.pt
+    c87aebc31b07d0e5491d5a78a63d03179da0d513234d1d831083ca3a3569db25  vp_c10.pt
 ```
 Place them in `models/torch`.
 
@@ -107,10 +107,10 @@ Please file issues if you encounter bugs or setup problems. I will try to help, 
   - [CommunicationMod](https://github.com/ForgottenArbiter/CommunicationMod), version **1.2.1**: the Workshop or its
     GitHub releases.
 - **[uv](https://docs.astral.sh/uv/)** (Python 3.11 or later; uv fetches one if needed). Nothing is compiled: the
-  engine comes prebuilt from this repository's Releases page for Windows (x64), macOS (Apple silicon and Intel) and
-  Linux (x86_64, glibc 2.17 or later), and `uv sync` picks yours. Any other platform builds it from source ("Building
-  from source" below).
-- About 200 MB of disk: the networks (150 MB, with this repository), the engine and numpy (30 MB). For `--search full` only:
+  engine comes prebuilt for Windows (x64), macOS (Apple silicon) and
+  Linux (x86_64, glibc 2.17 or later), and `uv sync` picks yours. Any other platform, Intel Macs included, builds it from
+  source ("Building from source" below: install Rust and a C compiler first, then `uv sync` does the rest).
+- About 200 MB of disk (350 MB as a git clone): the networks (150 MB, with this repository), the engine and numpy (30 MB). For `--search full` only:
   its three PyTorch checkpoints (170 MB, from the Releases page) and PyTorch itself (about 1 GB; on Windows its CUDA
   build, about 2 GB to download).
 - **On macOS and Linux, a folder path without spaces** for the release folder: CommunicationMod starts the agent with a
@@ -167,8 +167,8 @@ uv sync                                          # compiles the engine (a few mi
 uv sync --reinstall-package self-sts-engine      # again after each change to crates/ or engine/
 ```
 
-`uv build --wheel engine` builds a wheel of the engine alone; `.github/workflows/wheels.yml` builds the release's
-wheels the same way, on GitHub, when a release is published.
+`uv build --wheel engine` builds a wheel of the engine alone; the release's wheels are built the same way
+(`.github/workflows/wheels.yml` is the Windows one's).
 
 ## Playing
 
@@ -221,9 +221,9 @@ repository: download `pi3c10.pt`, `Wp3c10.pt` and `vp_c10.pt` from this reposito
 `models/torch/` (beside the recipe, `recipe_full.json`), then check them with `shasum -a 256 models/torch/*.pt`
 (`sha256sum` on Linux):
 
-    3be2126c930fe0f30e8faaad580848532ed80009562fd347a3516579f9579d94  pi3c10.pt
-    7a2b7e10aa4befd0e0baec9e53be8d2dbfb0c11031cc9a1f13f1a979dbfb086d  Wp3c10.pt
-    7cabac5d84896c815178263f50eac7e85e0302816a78d5dcd637c442e41ef36a  vp_c10.pt
+    856acbf725da21a6bb7c0b56ab59be86f79243c37766f4e13a1a42d772d21ae0  pi3c10.pt
+    c3474c0499c19f84f02456b9d989d68c758ba6abc8cc59f0e45e059b976b1af9  Wp3c10.pt
+    c87aebc31b07d0e5491d5a78a63d03179da0d513234d1d831083ca3a3569db25  vp_c10.pt
 
 `./play --search full` says which file is missing if one is. To rehearse without the game, the simulator plays the same
 job:
@@ -239,10 +239,11 @@ job:
   played in the shadow and in the game, and the two are compared after every step. The network (`models/`, run in
   numpy) reads the shadow's state and picks the next action. If the game and the shadow ever disagree, the agent stops
   the run and writes `divergence.json` in the run's folder, rather than play on from a state it misreads.
-- **The networks** (`models/`): `pi3c10` plays (a transformer, 8 layers of width 256, over the game's entities: cards,
-  monsters, relics, potions, the map); `w_p3c10` and `v_c10` are the win-probability panel's estimates at map screens
-  and inside fights. The search (`--search full`) uses the same three as PyTorch checkpoints (`models/torch/`, from the
-  Releases page), `w_p3c10` and `v_c10` to judge the lines it plays out.
+- **The networks** (`models/`; `python/sts_bridge/networks.json` says which one plays which character): each is a
+  transformer, 8 layers of width 256, over the game's entities (cards, monsters, relics, potions, the map). Those
+  named `w_...` and `v_...` are the win-probability panel's estimates at map screens and inside fights. The search
+  (`--search full`) uses `pi3c10`, `w_p3c10` and `v_c10` as PyTorch checkpoints (`models/torch/`, from the Releases
+  page), the last two to judge the lines it plays out.
 
 ## What the mod changes in the game
 
@@ -277,11 +278,11 @@ the player toward the target in the Shield and Spear fight, as the game's own cl
 | Path | What |
 |---|---|
 | `play`, `play.cmd`, `setup_game.py` | start a run (macOS and Linux; Windows); find your game and the mods |
-| `models/` | the three networks (numpy weights and their metadata) |
+| `models/` | the networks (numpy weights and their metadata) |
 | `models/torch/` | the search's recipe; its three PyTorch checkpoints go here, from the Releases page (`--search full`) |
 | `mod/SelfStsBridge.jar`, `mod/SelfStsLaunch.jar`, `java/bridge-mod/` | the mod and its launcher, prebuilt, and their source |
 | `python/sts_bridge/` | the agent: the game connection, the shadow, the network in numpy, the panels |
-| `crates/`, `engine/` | the engine: the game's rules in Rust (`crates/`) and its Python package (`engine/`: `sts_env`; prebuilt for each platform by `.github/workflows/wheels.yml`) |
+| `crates/`, `engine/` | the engine: the game's rules in Rust (`crates/`) and its Python package (`engine/`: `sts_env`; prebuilt for Windows, Linux and Apple silicon) |
 | `python/sts_train/` | the modules of the trainer that the agent reads at play time: three for the network alone, and the search's code and the network's model for `--search full` (the training code is not included) |
 | `data/profile/` | the pinned game profile every run starts from, and the game jar's checksum |
 

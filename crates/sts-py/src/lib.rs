@@ -329,6 +329,9 @@ const ENV_KEYS: &[&str] = &[
     "turn_cap",
     "stall_turns",
     "turn_stall_plays",
+    "invincible_turn_plays",
+    "turn_card_plays",
+    "play_caps_hold",
     "caps_lose",
     "stall_best",
     "revive_turn_cap",
@@ -416,6 +419,87 @@ const TOY_KEYS: &[&str] = &[
     "panic_per_mille",
 ];
 
+/// The tables [`scenario_classes`] loaded, each kept until a config of this process holds it
+/// (`parse_config` lets go of it there), so the env built next on the same file shares the table
+/// (`Scenarios::load` reuses a live one) instead of reading the file a second time. At most
+/// [`KEPT_MAX`], the oldest dropped first.
+static KEPT: std::sync::Mutex<Vec<Scenarios>> = std::sync::Mutex::new(Vec::new());
+const KEPT_MAX: usize = 4;
+
+/// The classes the rows of the scenario file at `path` play (each row's spec's `character`,
+/// absent: the Ironclad), as the config names of `sts.character`, in `PlayerClass::ALL` order:
+/// the env's own reading of the file, loaded and checked as a file config's
+/// (`"sampler": "file"`, `"scenarios": path`) under `content` (`sts.content`'s modes; absent:
+/// the config's default, exact). What a config's `"character"` asserts with the file sampler
+/// (one name, the key's), and what the trainer's character rule reads for a config that leaves
+/// the key out (`sts_train.character`). Raises `ValueError` as the config would (no such file,
+/// a refused row).
+#[pyfunction]
+#[pyo3(signature = (path, content=None))]
+fn scenario_classes(
+    py: Python<'_>,
+    path: PathBuf,
+    content: Option<&str>,
+) -> PyResult<Vec<&'static str>> {
+    let content = match content {
+        None => StsConfig::default().content,
+        Some(mode) => StsConfig::parse_content(mode)
+            .map_err(|e| PyValueError::new_err(format!("scenario_classes: {e}")))?,
+    };
+    let table = py
+        .detach(|| Scenarios::load(&path, content.as_deref()))
+        .map_err(|e| PyValueError::new_err(format!("scenario_classes: scenarios: {e}")))?;
+    let names = table
+        .kinds()
+        .classes()
+        .map(sts_env::sts::character_name)
+        .collect();
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if !kept.iter().any(|k| k.same_table(&table)) {
+        if kept.len() >= KEPT_MAX {
+            kept.remove(0);
+        }
+        kept.push(table);
+    }
+    Ok(names)
+}
+
+/// The decision cap of a run episode of the character `name` when its config names none (one
+/// of `sts.character`'s names; default the Ironclad, `RUN_DECISION_CAP`): the env's one rule,
+/// `sts_env::sts::run_decision_cap`, which `parse_config` applies by the config's
+/// `sts.character`. Raises `ValueError` for an unknown name, as the config would.
+#[pyfunction]
+#[pyo3(signature = (name="ironclad"))]
+fn run_decision_cap(name: &str) -> PyResult<u32> {
+    let class = sts_env::sts::parse_character(name)
+        .map_err(|e| PyValueError::new_err(format!("run_decision_cap: {e}")))?;
+    Ok(sts_env::sts::run_decision_cap(class))
+}
+
+/// The turn cap of a run episode's combats for the character `name` when its config names none
+/// (one of `sts.character`'s names; default the Ironclad, `RUN_TURN_CAP`): the env's one rule,
+/// `sts_env::sts::run_turn_cap`, which `parse_config` applies by the config's `sts.character`.
+/// Raises `ValueError` for an unknown name, as the config would.
+#[pyfunction]
+#[pyo3(signature = (name="ironclad"))]
+fn run_turn_cap(name: &str) -> PyResult<u32> {
+    let class = sts_env::sts::parse_character(name)
+        .map_err(|e| PyValueError::new_err(format!("run_turn_cap: {e}")))?;
+    Ok(sts_env::sts::run_turn_cap(class))
+}
+
+/// The caps `config` plays under, `(decision_cap, turn_cap)`, as `parse_config` resolves them:
+/// the config's own values, else the defaults (a run episode's: its character's
+/// `run_decision_cap` and `run_turn_cap`; `EnvConfig`'s otherwise). The config is parsed and
+/// checked as an env's (`ValueError` as `VecEnv` would raise; a file config loads its scenario
+/// file): what a tool or a test asks instead of restating the rule.
+#[pyfunction]
+#[pyo3(signature = (config=None))]
+fn config_caps(config: Option<&Bound<'_, PyDict>>) -> PyResult<(u32, u32)> {
+    let (env, _) = parse_config(config)?;
+    Ok((env.decision_cap, env.turn_cap))
+}
+
 fn check_keys(d: &Bound<'_, PyDict>, allowed: &[&str], what: &str) -> PyResult<()> {
     for k in d.keys() {
         let k: String = k.extract()?;
@@ -459,6 +543,15 @@ fn parse_config(cfg: Option<&Bound<'_, PyDict>>) -> PyResult<(EnvConfig, GameCon
     }
     if let Some(v) = get(d, "turn_stall_plays")? {
         env.turn_stall_plays = v;
+    }
+    if let Some(v) = get(d, "invincible_turn_plays")? {
+        env.invincible_turn_plays = v;
+    }
+    if let Some(v) = get(d, "turn_card_plays")? {
+        env.turn_card_plays = v;
+    }
+    if let Some(v) = get(d, "play_caps_hold")? {
+        env.play_caps_hold = v;
     }
     if let Some(v) = get(d, "caps_lose")? {
         env.caps_lose = v;
@@ -526,16 +619,18 @@ fn parse_config(cfg: Option<&Bound<'_, PyDict>>) -> PyResult<(EnvConfig, GameCon
             }
             // `episode` ("combat" | "act", schema 1.8; "run", M5) and `neow_fraction` (act and
             // run only); `neow_ascension` with `ascension` below. A run episode's decision cap
-            // defaults to `RUN_DECISION_CAP` and its combats' turn cap to `RUN_TURN_CAP` when the
-            // config names none.
+            // defaults to its character's (`run_decision_cap` of `sts.character`, read above:
+            // the Ironclad's `RUN_DECISION_CAP` without the key) and its combats' turn cap to
+            // its character's too (`run_turn_cap`: the Ironclad's `RUN_TURN_CAP` without the
+            // key) when the config names none, each on its own.
             if let Some(e) = get::<String>(&t, "episode")? {
                 sts.episode = Episode::parse(&e)
                     .map_err(|e| PyValueError::new_err(format!("sts config: {e}")))?;
                 if sts.episode == Episode::Run && get::<u32>(d, "decision_cap")?.is_none() {
-                    env.decision_cap = sts_env::sts::RUN_DECISION_CAP;
+                    env.decision_cap = sts_env::sts::run_decision_cap(sts.character);
                 }
                 if sts.episode == Episode::Run && get::<u32>(d, "turn_cap")?.is_none() {
-                    env.turn_cap = sts_env::sts::RUN_TURN_CAP;
+                    env.turn_cap = sts_env::sts::run_turn_cap(sts.character);
                 }
             }
             if let Some(f) = get::<f64>(&t, "neow_fraction")? {
@@ -750,6 +845,10 @@ fn parse_config(cfg: Option<&Bound<'_, PyDict>>) -> PyResult<(EnvConfig, GameCon
                     .py()
                     .detach(|| Scenarios::load(&path, content.as_deref()))
                     .map_err(|e| PyValueError::new_err(format!("sts config: scenarios: {e}")))?;
+                // (a config holds the table now: `scenario_classes`' own hold of it ends)
+                KEPT.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .retain(|k| !k.same_table(&table));
                 sts.scenarios = Some(table);
             }
             (true, None) => {
@@ -1145,12 +1244,15 @@ impl PyVecEnv {
     /// `actions[k]` (int32 [K]) through the env's own step without the autoreset; its row goes
     /// to `out`, a dict of every obs and ring table shaped `[K, ...]` (a ring slot's layout),
     /// bound for this call. Returns `(start, len)` (GIL released).
+    /// `auxiliary=false` leaves cards_draw, next_hand, counts and hashes unwritten.
+    #[pyo3(signature = (parents, actions, out, *, auxiliary=true))]
     fn pool_expand(
         &mut self,
         py: Python<'_>,
         parents: PyReadonlyArray1<'_, u32>,
         actions: PyReadonlyArray1<'_, i32>,
         out: &Bound<'_, PyDict>,
+        auxiliary: bool,
     ) -> PyResult<(u32, usize)> {
         let p = parents
             .as_slice()
@@ -1167,7 +1269,7 @@ impl PyVecEnv {
                 // untouched by Python during the call.
                 let mut view = unsafe { blk.view() };
                 let (rows, _) = view.slot(0, None);
-                with_core!(core, c => c.pool_expand(p, a, rows))
+                with_core!(core, c => c.pool_expand_with_aux(p, a, rows, auxiliary))
             })
             .map_err(core_err)?;
         Ok((r.start, r.len()))
@@ -1175,12 +1277,15 @@ impl PyVecEnv {
 
     /// Steps the pool slots `slots` (uint32 [K], distinct, of any waves) in place with
     /// `actions` (int32 [K]); row `k` of `out` is slot `slots[k]`'s (GIL released).
+    /// `auxiliary=false` leaves cards_draw, next_hand, counts and hashes unwritten.
+    #[pyo3(signature = (slots, actions, out, *, auxiliary=true))]
     fn pool_step(
         &mut self,
         py: Python<'_>,
         slots: PyReadonlyArray1<'_, u32>,
         actions: PyReadonlyArray1<'_, i32>,
         out: &Bound<'_, PyDict>,
+        auxiliary: bool,
     ) -> PyResult<()> {
         let s = slots
             .as_slice()
@@ -1194,7 +1299,7 @@ impl PyVecEnv {
             // SAFETY: as in `pool_expand`.
             let mut view = unsafe { blk.view() };
             let (rows, _) = view.slot(0, None);
-            with_core!(core, c => c.pool_step(s, a, rows))
+            with_core!(core, c => c.pool_step_with_aux(s, a, rows, auxiliary))
         })
         .map_err(core_err)
     }
@@ -2105,6 +2210,10 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(eval_seeds, m)?)?;
     m.add_function(wrap_pyfunction!(splitmix64, m)?)?;
     m.add_function(wrap_pyfunction!(force_dome_selected, m)?)?;
+    m.add_function(wrap_pyfunction!(scenario_classes, m)?)?;
+    m.add_function(wrap_pyfunction!(run_decision_cap, m)?)?;
+    m.add_function(wrap_pyfunction!(run_turn_cap, m)?)?;
+    m.add_function(wrap_pyfunction!(config_caps, m)?)?;
     m.add_function(wrap_pyfunction!(vocab_names, m)?)?;
     m.add_function(wrap_pyfunction!(export_episode, m)?)?;
     m.add_function(wrap_pyfunction!(canonical_fields_json, m)?)?;

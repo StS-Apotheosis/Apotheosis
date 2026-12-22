@@ -138,9 +138,11 @@ pass and auto-step; absolute stats never feed rewards directly.
   ``"sts": {"character": ...}``, absent: the Ironclad), the scale `hp_scale_of` it; every rule a run, its evaluation and its
   search build passes it (``hp_scale`` on `make_rule` and `Rewarder`; the search reads its env's config, as it reads
   ``heart``). **The Ironclad's scale is the constant 80.0 of before**, so its rewards do not move by a bit; the rules' own
-  default stays 80.0. A file sampler's rows may each play their own spec's class while the config names none: every row is
-  then scaled as the Ironclad (a per-row scale would read ``scalars.character``; no run mixes classes yet). The ``events``
-  mode's default weights (``hp_lost`` -1/80) are not a class's: ``--rewards`` gives them.
+  default stays 80.0. A file sampler's rows each play their own spec's class: a file config that names a character is the
+  env's assertion that every row is that class's (2026-12-14), so its scale is its rows'; one that names none is scaled as
+  the Ironclad's, and the trainer's character rule refuses it where its file holds another class's rows
+  (`sts_train.character.check_rows`; no run mixes classes, and a per-row scale would read ``scalars.character``). The
+  ``events`` mode's default weights (``hp_lost`` -1/80) are not a class's: ``--rewards`` gives them.
 - The older form is a plain dot product ``events @ w`` with weights named by event column
   (`weights_array` in numpy, `weight_vector` its torch twin): ``--reward events``.
 """
@@ -304,6 +306,36 @@ def turns_passed(turn_now, turn_next, done):
     numpy arrays and torch tensors alike (integer and comparison operators only)."""
     inc = turn_next - turn_now
     return inc * ((inc > 0) & (turn_now > 0) & (turn_next > 0) & (done == 0))
+
+
+def card_plays(actions):
+    """The card plays among flat actions (PLAY: ``[PLAY_BASE, USE_POTION_BASE)``); booleans of the actions' shape, numpy
+    and torch alike."""
+    return (actions >= PLAY_BASE) & (actions < USE_POTION_BASE)
+
+
+def cards_over(cards_now, cards_next, turn_now, turn_next, done, play, soft: int):
+    """The cards a step played past a turn's soft cap (``ppo.py --card-play-soft N --card-play-cost-hp C``; the user's
+    rule of 2026-12-17: a flow penalty for each card played after the Nth of a turn): what the step pays for, per row.
+
+    - **A step whose next decision is in the same turn** (both rows in combat, the same ``scalars.turn``, the episode going
+      on): the increase of ``scalars.cards_played_this_turn`` beyond ``soft``, ``max(next, N) - max(now, N)``. The count is
+      the game's own (what the network reads and the env's hard cap counts): a copy played by Double Tap, Burst or Echo
+      Form is a card, a card a potion or a power plays is a card, a play's hand or grid selection is charged at the step
+      after which the count has risen, END TURN and a potion that plays no card pay nothing.
+    - **A step after which the turn, the fight or the episode is over** (the next row shows another turn or no combat, or
+      ``done``): the rows no longer show what the step played, so it pays for one card when it was a card play
+      (``play``: `card_plays` of its action) at a count already at or past ``soft``, else nothing. (Its copies, and cards
+      the next turn plays before its first decision, go uncharged: at most a card or two a turn.)
+
+    So the Nth card of a turn pays nothing and the (N+1)th is the first that pays; a new turn starts at 0 again. Whole
+    numbers of the rows' shape; numpy arrays and torch tensors alike (integer and comparison operators only)."""
+    same = (turn_now > 0) & (turn_next == turn_now) & (done == 0)
+    over_now = (cards_now - soft) * (cards_now > soft)
+    over_next = (cards_next - soft) * (cards_next > soft)
+    within = (over_next - over_now) * (over_next > over_now)
+    last = play & (turn_now > 0) & (cards_now >= soft)
+    return within * same + last * (same == 0)
 
 
 def turn_start(turn, floor, prev_turn, prev_floor):

@@ -862,6 +862,7 @@ pub fn ctor(id: PowerId) -> Option<PowerCtor> {
 // Hook dispatchers: each calls the hook of the power's class.
 
 /// `atDamageGive(damage, type, card)` → `atDamageGive(damage, type)`.
+#[inline(always)]
 pub fn at_damage_give(
     g: &Game,
     p: PowerRef,

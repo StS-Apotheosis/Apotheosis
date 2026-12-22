@@ -288,6 +288,15 @@ horizon's plies, the second ply); a turn-horizon line closed at the next turn's 
 kills does not, so a settled fight's stall loses to its kill by epsilon. The out-of-combat lines never pass a
 combat turn. ``last["turns_charged"]`` counts them. 0 (the default, and every evaluation's) charges nothing.
 
+**The card play cost** (``card_cost`` and ``card_soft``; ``ppo.py --card-play-soft N --card-play-cost-hp C``, the user's
+soft cap on a turn's cards of 2026-12-17): every expanded step pays ``-card_cost`` (the reward's units: the trainer
+passes ``C / hp_scale``) for each card it plays after the Nth of its player turn (`rewards.cards_over` on the parent's
+and the child's ``scalars.cards_played_this_turn`` and ``scalars.turn`` and the step's action: the trainer's own
+definition), in every combat wave, from the root's count on (a root at 18 cards with N 20 pays from its line's third
+play). The macro lines' fights pay it where they pay the turn cost (the step chain; the asynchronous walker refuses it
+there). ``last["cards_charged"]`` counts them. 0 (the default, and every evaluation's) charges nothing and reads
+nothing.
+
 **The two chains** (``chains``; ``ppo.py --chains semi``, track C2 of
 docs/research/2026-10-09-two-stacks-design.md §5; notes/design.md "The two chains as built"): under
 ``"semi"`` the search prices its leaves as the chains train them. A **macro line** (an out-of-combat
@@ -605,6 +614,23 @@ lines' values (a leaf in its fight reads V; ``close_on_win`` V; an errored or bl
 root). The trace sets' recorded columns are not the search's: `critic_rows`' ``W`` column and its ``Gc`` (``w_circ``) stay
 the policy's.
 
+**The W judge** (``w_judge``; ``ppo.py --w-judge start``: the trainer's search alone, never a checkpoint's setting; None, the
+default, is the search above bit for bit; `sts_train.w_judge`'s module docs: the reasons, every reader of W): a frozen copy of
+the whole network (a `w_judge.WJudge`) gives W wherever a line reads it, in the policy network's units; the logits and V stay
+the policy network's. *The macro lines*: the plies run ``stack="combat"`` (one replay, the policy's logits, no W tower; the V
+of that pass is read nowhere), and the wave's rows standing at a MAP decision out of combat, and those a cut leaves with a
+bootstrap, go through the judge in one pass of their own (`_judge_rows`: launched with the wave, under ``amp_leaf`` as the
+waves are, its values in the wave's one copy; identical rows once under ``dedup``): the waypoint close's rows, the cap's, and
+the nodes a line passes, which the ceiling falls back to (which of them it will need is known only there). Every other row's
+value is NaN, and a line that closed on one is refused at the finish. *An errored or blank ply* (none in a healthy engine) is
+valued as the ceiling values a line: the last MAP node it passed, else its rewards alone; a root option that errored takes the
+judge's W at its root, passed then (`_judge_roots`). Both engines read the same waves. *The combat lines*: the exit pass runs
+the same rows, float32, through the judge, and the charges' tracker prices with it (a driver's must: refused otherwise).
+``last`` gets ``macro/judge_rows`` (the macro waves' rows it valued). **Refused, by name** (`_judge_setup`): another W beside it
+(``macro_w_net``, ``combat_exit_w_net``, ``combat_v_net``), the expert and the staged search, the waypoint log, ``w_at_x0``, a
+network without the W tower or with a V tower, ``chains`` and ``combat_exit`` other than semi and const_diff, and an
+out-of-combat kind searched without ``macro_waypoint`` and ``macro_waypoint_map``.
+
 **The win-probability mode of the combat search** (``combat_v_net``, ``combat_w_net``, ``combat_rerolls`` N; ``eval.py
 --search-combat-v-net PATH``, ``--search-combat-w-net PATH``, ``--search-combat-rerolls N``, ``critic_rows --search-kw``'s
 keys of the same names: play time only, no ``ppo.py`` flag, never a checkpoint's; None, the default, is the search above
@@ -645,8 +671,11 @@ seeds* (`reroll_seeds`): copy ``j`` of a line takes a hash of (its root world's 
 nothing else: no stream is drawn (``rng_state`` and a play journal's resume are untouched: the combat stream advances by
 N a call as before), two calls on the same rows agree, and **every option of a root's world redraws with the same N
 seeds** (common random numbers: the reward luck of a world's rerolls is shared by the options that win there, as the
-world's own draws are shared by all). ``combat_rerolls`` 0: no redraw (one plain copy in the line's own world, by the same
-replay: the copy's winning row is the line's own, byte for byte). Why rerolls at all, when a determinized world gives its
+world's own draws are shared by all). ``combat_rerolls`` 0: no redraw, the line's own world: **the line itself walks on**,
+from its own slot (it stands just past the winning action) and its own closing row (its tables copied out of the wave's block
+as it closes, `_pw_close`), so nothing is replayed, copied in the pool or simulated twice (`_own_rows`; since 2026-12-21: before,
+a plain copy of the root was replayed to the same state, 39% of the moves rd9's play search simulated; the tests hold the two
+equal bit for bit, `_reroll_replay`). Why rerolls at all, when a determinized world gives its
 options the same rewards: luck cancels only between two lines that both leave the fight in that world; a line that wins
 carries its world's reward luck (2-3 points of W a world at hallways and elites) against a line that goes on and is valued
 by V, which has it averaged out; with the rerolls both are the same kind of number. *A line still open at the ply bound*
@@ -674,16 +703,17 @@ passes: the two networks run in float32), ``pool_ahead`` and the macro search be
 ``macro_beta``; the staged search's later stages root no combat row and are built without the mode) compose. *Cost:* per
 winning line the replay (its plies before the win, pool calls alone), N copies and their walks (the winning step and a
 handful of reward plies each, policy passes), one W row a copy; the pool holds N + 1 more slots a winning line until the
-call's end. *Diagnostics* (written under the mode alone): ``combat_v/lines``; ``combat_v/rows`` (the lines valued by V)
-and ``combat_v/run`` (the rows its passes ran, the distinct ones), ``combat_v/closed_on_win`` (V at a won row);
+call's end. At N 0 the walk's reward plies alone, and no slot more. *Diagnostics* (written under the mode alone):
+``combat_v/lines``; ``combat_v/rows`` (the lines valued by V) and ``combat_v/run`` (the rows its passes ran, the distinct ones), ``combat_v/closed_on_win`` (V at a won row);
 ``combat_v/won`` and ``combat_v/lost`` (the ends valued 1 and 0); ``combat_v/rerolled`` (the lines that won their fight);
 ``combat_v/out/{error,unimplemented,open,reroll,act_end}`` (the lines without a value, by why: ``open`` after the extra
 plies, ``reroll`` no copy valued; ``act_end`` stays 0) and ``combat_v/unvalued`` (all of them),
 ``combat_v/unvalued_options`` (the root actions without a valued world); ``combat_v/open_at_bound`` (the lines that played
 past the bound), ``combat_v/extra_plies`` and ``combat_v/extra_forced`` (their plies and their forced END TURNs there;
 ``forced_boundary`` stays the bound's own); ``combat_v/p_sum`` over ``combat_v/p_lines`` = ``combat_v/p_mean``;
-``combat_v/s``; ``reroll/lines``, ``reroll/copies``, ``reroll/replay_plies``, ``reroll/walk_plies`` (the copies' steps,
-the winning one included) and ``reroll/walk_plies_max``, ``reroll/same_end`` (the copies whose winning step left the
+``combat_v/s``; ``reroll/lines``, ``reroll/copies`` (at N 0 the lines themselves), ``reroll/replay_plies`` (0 at N 0),
+``reroll/walk_plies`` (the copies' steps, the winning one included; at N 0 that one is the line's own, not simulated again)
+and ``reroll/walk_plies_max``, ``reroll/same_end`` (the copies whose winning step left the
 fight, as the line's own), ``reroll/closed/<reason>`` (the copies' closes: ``one_room``, the ends, ``ceiling``,
 ``error``), ``reroll/w_rows`` and ``reroll/w_run`` (the rows W valued and the rows its passes ran), ``reroll/p_sum`` over
 ``reroll/p_lines`` = ``reroll/p_mean`` (the copies), ``reroll/q_sd_sum`` over ``reroll/q_sd_n`` = ``reroll/q_sd`` (the
@@ -694,6 +724,25 @@ overlapping seconds and is no share of the call's wall); with
 ``combat_hard`` each class's ``left_combat``. With `line_diag` each line's record gains ``how`` (`PW_HOW`), V's logits,
 the rows V read and the rerolls' record. Unported in the bridge (`sts_bridge.search.unsearchable` refuses it by name;
 communication-mod-notes.md).
+
+**The sure roots of the combat search** (``combat_sure``, a dict ``{"above": P, "k": k}``; ``critic_rows --search-kw``'s key,
+play time only: no eval.py nor ``ppo.py`` flag, never a checkpoint's; None, the default, is the search above bit for bit;
+`parse_combat_sure`; the user, 2026-12-21: "only search when W(y) or V(x) <= 99%"): a combat root the policy already wins with
+probability above P is not searched. Under ``combat_v_net`` alone (a line's value is then a win probability; refused without
+it). *The probe* (`_sure_gen`, before the call's lines): each combat root's **greedy action** (the argmax of its masked
+logits) on its root's first k worlds, its lines the class's own (its turns and ply bound, valued as every line of the class:
+with a horizon past the fight's end, by W at the next map selection screen, so V is not read); a root whose mean over the
+worlds with a value is **strictly above** P acts by the policy: its row of the score is the masked logits, it has no searched
+q, it is flagged in ``last_unsearched`` (critic_rows records it as not searched), no other line of it is played and none of
+its K roots is determinized. A root at or below P, one without a valued world and one the determinizer refuses go on to the
+search **exactly as without the setting**: the same seeds (the probe reads the first k columns of the call's draw and draws
+nothing), so the same lines, q and score bit for bit where a row's pass does not depend on its batch; its greedy action's
+first k worlds are played twice. Why (runs/analysis/2026-12-21-search-design; the fight ladder of rd9, 23,535 decisions, every
+line to the fight's end): two thirds of the fight decisions stand above 0.99 and hold four fifths of the search's plies, and
+the search's gain there is -0.04 (0.07) points a game of +9.3. k is at most every class's K. *Diagnostics:*
+``combat_sure/roots`` (the roots probed), ``skipped``, ``lines``, ``plies``, ``p_sum`` over ``p_lines`` = ``p_mean`` (the
+probed roots' means) and ``s`` (the probe's sets' seconds); ``children``, ``plies`` and the per-class counts leave the probe
+out, ``combat_v/*`` and ``reroll/*`` hold its lines too. The bridge's torch search plays it (`critic_rows.search_kw_with`).
 
 **The rollout leaf, the ply accounting and the prior temperature** (``macro_leaf``,
 ``macro_rollout_rooms``, ``macro_ceiling``, ``macro_prior_temp``, ``macro_act_temp``; ``ppo.py --search-macro-leaf``,
@@ -1217,8 +1266,10 @@ rule under the +M close), and everything else this search's: the policy and its 
 object), ``macro_w_net_pass``, ``macro_one_pass``, ``pool_ahead``, the reward rules and the roots' reward state
 (`_share_state`). A stage runs through `_improve_call` with every other row skipped (so it roots no combat decision) and
 **the option mask** (``options``: the root's legal options the mask holds are expanded and no other, on the worlds the
-unmasked call would give them; `_macro_setup`), one call a stage over all the call's roots of that stage, after this
-search's own call has cleared the pool. *The streams* (`Lookahead.rng_state` holds them all, so a play journal's resume
+unmasked call would give them; `_macro_setup`), one call a stage over all the call's roots of that stage, **beside the
+call's fight lines** once this search's macro lines are in (since 2026-12-21; before, after its whole call: the stages' waves
+were 2.9 s of an 8.0 s call of 126 games, alone; the lines, their batches and every number are the same, the slots of all of
+them live until the call's end). *The streams* (`Lookahead.rng_state` holds them all, so a play journal's resume
 is exact wherever the plain search's is): **each stage draws N x its K seeds from its own macro stream at every call,
 with a root or without** (a plain search draws at every call), and the last stage's `Lookahead` is built with this
 search's ``det_seed``: its worlds are the ones a plain search of that seed and of its settings draws, which is all the
@@ -1238,8 +1289,8 @@ of the target describe stage 1, not the play:** ``q_gain``, ``agreement`` and ``
 their shares: the roots where stage 1's own argmax differs from the prior's, an argmax that is never played),
 ``kind/<K>/q_gain_sum`` and the improved root value (``last_root_value``, the trace's ``v_root``) are computed from
 stage 1's scores and q as without the switch; what the play did at the macro roots is ``staged/confirmed`` (the roots
-where it left the policy's pick) over ``staged/roots``. ``pool_slots`` is stage 1's call's and ``pool_slots_max`` the
-call's peak over the stages. *The record*
+where it left the policy's pick) over ``staged/roots``. ``pool_slots`` holds the later stages' slots too (they stand beside
+the call's lines until its end); ``macro/s``, ``lines/macro_s`` and ``lines/macro_tail_s`` hold their turns. *The record*
 (`Staged.last`, numpy, per root of stage 1 of the last call; None at a call without one): ``envs``, ``kind``, ``act``,
 ``g``, ``legal``, ``prior`` (``l / T``), ``q`` and ``score`` (stage 1's), ``gap``, ``by_gap``, ``by_kind``, ``sent``,
 ``leaders`` (``[R, leaders]``, -1 past a root's own), ``challenger`` (-1: none), ``led``, ``status`` (`STAGED_STATUS`
@@ -1260,7 +1311,7 @@ and words them for the play's progress line (``progress()``). *Refused, by name:
 searched; a leaf other than ``fight_end`` or rollout rooms other than ``all`` (the +M close's needs); ``macro_async``; the
 expert search; the macro cutoff (``macro_delta`` above 0: the rules read the raw q); an acting temperature other than
 the prior's; ``lookahead_sampled`` (`search_policy`: the rule is no distribution); the trainer's annealed bonuses
-(`Staged.run`: they are not passed on). **Against the labeller** (what its rules are here, where `Lookahead`'s differ):
+(`Staged.stages_gen`: they are not passed on). **Against the labeller** (what its rules are here, where `Lookahead`'s differ):
 the worlds are this process's streams' (the labeller's are keyed by the root's game seed and decision; both give the
 screen and the confirmation distinct worlds, unrelated to stage 1's); the lines are `Lookahead`'s macro lines (the
 policy's argmax through the search's own leaf pass, its batches, stack and ``amp_leaf``; the labeller's take the tuned
@@ -1632,8 +1683,12 @@ wait), applies `_to_combat_start_gen`'s bookkeeping to its rows in float32 numpy
 ceiling with the x0-free rule and the floor refund's ``lost_value``, the close reasons through `_close_reasons`, a closed
 line's value as `_close_lines`' combat-start branch forms it), closes lines (their slots released, `VecEnv.pool_release`),
 merges the fresh wave 1s' open rows into the **open set** (a struct of arrays over the open lines in line order), and
-launches the next wave over every open line (`_expand` in place: the chunking, ``pool_ahead`` and dedup apply unchanged;
-the profile's ``wave/macro/<ply>`` reads "per engine wave", the ply reported as 1 since a wave mixes plies) while the
+launches the next wave over every open line (`_expand_chunks` in place: the chunking, ``pool_ahead`` and dedup apply unchanged;
+the profile's ``wave/macro/<ply>`` reads "per engine wave", the ply reported as 1 since a wave mixes plies). With
+``macro_interleave``, a launch with more than 4,096 rows after the first chunk gives combat one extra turn once
+the second chunk's simulation has finished. The two line sets use disjoint slots and pinned tables. This does
+not advance the budget, close any line or change the chunks. Each launch still runs to completion before the
+next budget check. The engine launches while the
 budget rule says so: **another wave while the open set holds at least R lines, or more than L lines are held** (open or
 closed, awaiting their cohort); at least one wave a call while any line is open. The rule is tested **before** a turn's
 resolve (the open set and the held lines only shrink across one, so this launches at most one wave more than a check after
@@ -1694,6 +1749,7 @@ import math
 import os
 import time
 import warnings
+from collections.abc import Generator
 from concurrent.futures import ThreadPoolExecutor
 import logging
 from concurrent.futures import wait as futures_wait
@@ -1709,7 +1765,7 @@ from .combat_charges import check_settings as check_charges
 from .combat_exit import DEFAULT_CONST, DEFAULT_RESET, ExitSnapshots
 from .combat_exit import check_settings as check_exit
 from .models import NEG, masked_logits
-from .rewards import (FREE_KILL_COLUMNS, POTION_TAX_ROOM, combat_refund, elite_bonus_exit_refusal, elite_bonus_wins, turns_passed, free_kill_misses, free_kill_on, make_rule,
+from .rewards import (FREE_KILL_COLUMNS, POTION_TAX_ROOM, card_plays, cards_over, combat_refund, elite_bonus_exit_refusal, elite_bonus_wins, turns_passed, free_kill_misses, free_kill_on, make_rule,
                       KEY_COLUMNS, boss_bonus_wins, key_gains, milestone_exit_refusal, parse_forfeit_penalty, key_forfeit_on,
                       potion_actions, map_select,
                       plays_final_act, weights_array, auto_claims_potions, afterstate_nodes, discard_only_for_waiting_potion,
@@ -1721,6 +1777,8 @@ GROUP_MIN = 2048
 # The fewest rows a deduplicated wave hashes (``dedup``): below, a pass costs about the same
 # whatever its rows (graph buckets), and the hash's kernels, which the host waits for, would not pay.
 DEDUP_MIN_ROWS = 256
+# Below this many lines the thread handoff costs more than the small probe.
+PROBE_AHEAD_MIN = 512
 
 # The initial capacity of the children block, per root: the legal count's mean is 6, its
 # observed maximum 32 (a hand of 10 against 5 monsters has 51 legal inputs). The block grows
@@ -1776,6 +1834,8 @@ LINE_CLOSE = ("open", "boundary", "terminal", "truncated", "left", "error")
 # `MACRO_CHUNK_ROWS` when the agent is not compiled (eval): a wave at K 100 holds ~10^5 rows, ~10^7 tokens in one pass.
 MACRO_WHOLE_MAX = 16_384
 MACRO_CHUNK_ROWS = 8_192
+# Leave shorter tails with their first chunk. One pause per long launch was enough in the 512-env search.
+MACRO_INTERLEAVE_THRESHOLD = 4_096
 # The second W at the one room close (``macro_w_net``; module docs of that name): a wave's closing rows go through the W
 # network in passes of at most this many rows.
 W_NET_ROWS = 8_192
@@ -1890,6 +1950,28 @@ def parse_combat_hard(spec) -> dict | None:
             raise ValueError(f"combat_hard {spec!r}: c (the expansion's standard errors) must be positive, not {v!r}")
     out["c"] = c
     return out
+
+
+# The sure roots of the combat search (``combat_sure``; module docs of that name): the probe's worlds when the spec names none.
+COMBAT_SURE_K = 16
+
+
+def parse_combat_sure(spec) -> dict | None:
+    """``combat_sure`` (module docs "The sure roots of the combat search") from its spec: None is off (None); a dict with
+    ``above`` (a number strictly between 0 and 1: the win probability above which a combat root is not searched) and
+    optionally ``k`` (an integer >= 1, `COMBAT_SURE_K` when absent: the probe's worlds) gives ``{"above": P, "k": k}``.
+    ValueError on anything else."""
+    if spec is None:
+        return None
+    if not isinstance(spec, dict) or set(spec) - {"above", "k"} or "above" not in spec:
+        raise ValueError(f'combat_sure (the sure roots of the combat search) is a dict {{"above": P, "k": k}} (k optional) or None, not {spec!r}')
+    above, k = spec["above"], spec.get("k", COMBAT_SURE_K)
+    if isinstance(above, bool) or not isinstance(above, (int, float)) or not 0.0 < above < 1.0:
+        raise ValueError(f"combat_sure: above (the win probability above which a combat root is not searched) must lie strictly "
+                         f"between 0 and 1, not {above!r}")
+    if isinstance(k, bool) or not isinstance(k, int) or k < 1:
+        raise ValueError(f"combat_sure: k (the probe's worlds) must be an integer >= 1, not {k!r}")
+    return {"above": float(above), "k": int(k)}
 
 
 def format_combat_hard(hard: dict | None) -> str | None:
@@ -2610,7 +2692,10 @@ class Lookahead:
     selection screens the rerolls of a fight-winning line reach, and the rerolls N (4 when not given; 0: no redraw); a
     combat line's value, the combat roots' q and their improved root value are then win probabilities, ``beta`` their
     scale; both networks are required together, and everything in the reward's units is refused beside them
-    (`_combat_v_setup`). ``v_rows`` (``"all"``, the default: the search above bit for bit; ``"turn_start"``, ``ppo.py --v-rows
+    (`_combat_v_setup`). ``combat_sure`` (None, the default: every combat root searched; ``{"above": P, "k": k}``,
+    `parse_combat_sure`; ``critic_rows --search-kw``'s key, play time only): the sure roots of the combat search (module docs
+    of that name): a combat root whose greedy action's lines on its first k worlds win with a mean probability above P acts by
+    the policy, unsearched; needs ``combat_v_net``, k at most each class's K. ``v_rows`` (``"all"``, the default: the search above bit for bit; ``"turn_start"``, ``ppo.py --v-rows
     turn_start``: module docs "V at the turn starts only"): a combat line still open at its ply bound plays on to the turn
     boundary, so the lines read V at turn starts alone; needs ``horizon="turn"`` and ``depth`` 1. ``w_rows`` (``"all"``, the
     default; ``"map"``, ``ppo.py --w-rows map``: module docs "W at the map selection screens only"): a guard alone, the macro
@@ -2626,6 +2711,10 @@ class Lookahead:
     # The combat exit term's tracker (``combat_exit="const_diff"``), None otherwise: a class default, so
     # the flag-off paths read None whatever built the object.
     exit_snap: ExitSnapshots | None = None
+    # The W judge (``w_judge``, a `w_judge.WJudge`; module docs "The W judge"), None: the policy network's own W, the search
+    # of before (a class default too); the rows a call's macro waves passed through it.
+    w_judge = None
+    _judge_n = 0
     # The separate W in the combat exit term (``combat_exit_w_net``: a `wnet.ScaledW`), None otherwise: a class default too.
     exit_w = None
     # A diagnostic a caller turns on (``la.line_diag = True``; off: nothing recorded, the search of before): per combat
@@ -2688,6 +2777,11 @@ class Lookahead:
     # a call, the rows that pass ran, the W network read at the rerolls' map selection screens, the rerolls N, the helper
     # `Lookahead` whose one room close's walker plays the rerolled copies (`_reroll_gen`) and the call's counts.
     combat_v_net = None
+    # (the tests' lever: True walks N 0's lines on from a plain copy replayed from the root, as before 2026-12-21: `_own_rows`)
+    _reroll_replay: bool = False
+    # (the tests' lever: True runs the staged macro search's later stages after the whole call, as before 2026-12-21: `Staged`)
+    _staged_after: bool = False
+    _staged_rec: dict | None = None  # the later stages' record of the call, where they ran beside its lines (`_macro_staged_gen`)
     combat_w_net = None
     combat_rerolls: int = 0
     _cv_names: list[str] | None = None
@@ -2731,6 +2825,10 @@ class Lookahead:
     # hard set's output block.
     combat_hard: dict | None = None
     _hard_rooms: np.ndarray | None = None
+    # The sure roots of the combat search (module docs of that name): None (every combat root searched) or `parse_combat_sure`'s
+    # dict; the call's counts (``combat_sure/*``).
+    combat_sure: dict | None = None
+    _sure_stats: dict | None = None
     g_hard: int = 8
     w_at_x0: bool = True  # the macro critic is trained at fights' first decisions (module docs "The x0-free macro critic")
     floor_refund: bool = False  # the rules' floor refund (module docs "The floor refund"): off, the search of before
@@ -2756,6 +2854,7 @@ class Lookahead:
     # The pool one chunk ahead (module docs; ``ppo.py --search-pool-ahead``): off, and no worker thread, by default.
     pool_ahead: int = 0
     _ahead_exec: ThreadPoolExecutor | None = None
+    _kill_stream: torch.cuda.Stream | None = None
     # The expert search on a slice of roots (module docs; ``ppo.py --expert-frac``): none by default, the search of before.
     expert: "Expert | None" = None
     # The last call's combat roots expanded (env indices; `_improve_gen`), the rows the expert's scores replaced (bool [N];
@@ -2769,6 +2868,7 @@ class Lookahead:
     # or None (the default, and a class default: the search of before, bit for bit); the combat sets' slots of the call under
     # it (released at the call's end instead of the pool's clear).
     macro_async: bool = False
+    macro_interleave: bool = False
     _async: "MacroAsync | None" = None
     _combat_slots: list | None = None
 
@@ -2809,6 +2909,8 @@ class Lookahead:
         take_free_kills: bool = False,
         take_audit: bool = False,
         turn_cost: float = 0.0,
+        card_cost: float = 0.0,
+        card_soft: int = 0,
         close_on_win: bool = False,
         chains: str = "step",
         c_w: float = 1.0,
@@ -2849,6 +2951,7 @@ class Lookahead:
         expand_rule: str = "q",
         expand_se: str = "unpaired",
         pool_ahead: int = 0,
+        pool_skip_unused: bool = False,
         expert: dict | None = None,
         floor_refund: bool = False,
         combat_charges: str = "",
@@ -2857,15 +2960,18 @@ class Lookahead:
         macro_async: bool = False,
         macro_async_rows: int = 16384,
         macro_async_max_lines: int = 200_000,
+        macro_interleave: bool = False,
         macro_one_pass: bool = False,
         macro_staged: dict | None = None,
         combat_v_net=None,
         combat_w_net=None,
         combat_rerolls: int | None = None,
+        combat_sure: dict | None = None,
         combat_exit_w_net=None,
         combat_exit_w_scale: float | None = None,
         v_rows: str = "all",
         w_rows: str = "all",
+        w_judge=None,
     ):
         # The settings as given (every keyword; the expert search and the staged search's later stages are built from them:
         # `Expert`, `Staged`).
@@ -3206,6 +3312,13 @@ class Lookahead:
                                  "probabilities in the combat exit term) needs combat_exit_w_net (the separate W network)")
         else:
             self._exit_w_setup(combat_exit_w_net, combat_exit_w_scale, combat_exit, combat_v_net, kinds, macro_w_net, env, tables)
+        # The W judge (module docs "The W judge"): None, nothing below reads it, the search of before bit for bit.
+        if w_judge is not None:
+            self._judge_setup(w_judge, agent, chains, combat_exit, kinds, charges, refused={
+                "macro_w_net": macro_w_net is not None, "combat_exit_w_net": combat_exit_w_net is not None,
+                "combat_v_net": combat_v_net is not None, "macro_wp_log": bool(macro_wp_log), "macro_staged": staged is not None,
+                "expert": expert is not None and float(expert.get("frac") or 0.0) != 0.0, "w_at_x0": bool(w_at_x0)},
+                waypoint=bool(macro_waypoint) and bool(macro_waypoint_map))
         # The combat charges (module docs "The combat charges"; `combat_charges`): a combat line's step that changes its
         # charged state (potions, gold, max HP) pays the table's prices of its root's fight (a hallway's alone), a step that
         # ends the fight minus the potential (the trainer's rule), from the driver's tracker (``charges``: the trainer's) or
@@ -3233,7 +3346,9 @@ class Lookahead:
                     raise ValueError(f"charges (the driver's tracker) prices the charges with {theirs!r}, but this search's exit term "
                                      f"reads {mine}: the exits and the charges price with one W (module docs \"The separate W in "
                                      "the combat exit term\")")
-            if self.exit_w is None:
+            if self.w_judge is not None:
+                names_c, w_fn = list(tables) + ["mask", "scalars"], self.w_judge
+            elif self.exit_w is None:
                 names_c, w_fn = list(tables) + ["mask", "scalars"], (lambda o: agent(o, stack="macro")[1])
             else:  # (x0 kept for every table the separate W reads too)
                 names_c, w_fn = list(dict.fromkeys(list(tables) + ["mask", "scalars"] + self._xw_names)), self.exit_w
@@ -3261,6 +3376,12 @@ class Lookahead:
             raise ValueError(f"turn_cost is a cost's size: need it >= 0, not {turn_cost}")
         self.turn_cost = float(turn_cost)
         self._turns_charged = 0
+        # The card play cost (``ppo.py --card-play-soft N --card-play-cost-hp C``; module docs): -card_cost (the reward's
+        # units) per card a line's step plays after the Nth of its turn, as the trainer charges it.
+        if card_cost < 0 or card_soft < 0:
+            raise ValueError(f"card_cost is a cost's size and card_soft a count: need both >= 0, not {card_cost} and {card_soft}")
+        self.card_cost, self.card_soft = float(card_cost), int(card_soft)
+        self._cards_charged = 0
         # The turn horizon's lines close where their combat is won (``ppo.py --search-close-on-win``;
         # module docs): ``_closed_win`` marks such lines per call (root, action), for diagnostics.
         self.close_on_win = bool(close_on_win)
@@ -3282,6 +3403,7 @@ class Lookahead:
         self.tables = list(tables)
         self.names = list(dict.fromkeys(list(tables) + ["mask"] + (["monsters"] if self.rule else [])))
         self.col_turn = self.schema.col("scalars", "turn")
+        self.col_cards = self.schema.col("scalars", "cards_played_this_turn")  # (the card play cost's count)
         self.col_kind = self.schema.col("scalars", "decision_kind")
         self.terminal_code = self.schema.code("decision_kind", "TERMINAL")
         names = self.schema.enums["decision_kind"]
@@ -3370,6 +3492,7 @@ class Lookahead:
         # `wnet.cached`), the tables it reads (each one of the pool's output block), the rows passed through it.
         self.macro_w_net, self._macro_line_wz, self._w_rows = None, None, 0
         self.macro_w_net_pass, self._w_store, self._w_distinct = macro_w_net_pass, {}, 0
+        self._w_host: dict[tuple, _Block] = {}  # (`_w_block`'s host buffers)
         self._w_ran = {}
         if macro_w_net is not None:
             if self._col_heart is None:
@@ -3403,6 +3526,17 @@ class Lookahead:
                                  "is the win-probability mode's: it needs combat_v_net")
         else:
             self._combat_v_setup(combat_v_net, combat_w_net, combat_rerolls, held, hard, expert, macro_async, macro_beta)
+        # The sure roots of the combat search (module docs of that name): a threshold on a win probability, read on worlds
+        # every class's search draws.
+        self.combat_sure = parse_combat_sure(combat_sure)
+        if self.combat_sure is not None:
+            if combat_v_net is None:
+                raise ValueError("combat_sure (the sure roots of the combat search) compares a root's win probability with its "
+                                 "threshold: it needs the win-probability mode (combat_v_net), whose lines' values are probabilities")
+            least = int(combat_k) if hard is None else min(int(combat_k), hard["k"])
+            if self.combat_sure["k"] > least:
+                raise ValueError(f"combat_sure: k {self.combat_sure['k']} (the probe's worlds, the first of the root's own) must be at "
+                                 f"most each class's K, not above {least}")
         # The world check (module docs of that name): a diagnostic of the lockstep one room search; the closing rows' tables
         # it compares (every observation table and the row's ring facts, each one of the pool's output block).
         self.macro_world_check, self._wc_store, self._wc_trail = bool(macro_world_check), {}, {}
@@ -3489,6 +3623,9 @@ class Lookahead:
         if (self.macro_one_pass and macro_w_net is not None and getattr(mod, "w_tower", None) is not None and not self.w_at_x0
                 and getattr(mod, "stacks", None) == "shared" and getattr(mod, "v_tower", None) is None and not macro_wp_log):
             self.macro_stack = "combat"
+        # Under the W judge (module docs of that name) the same: a ply reads the policy's logits alone, W is the judge's.
+        if self.w_judge is not None:
+            self.macro_stack = "combat"
         rooms = ROLLOUT_ROOMS[self.macro_rollout_rooms]
         self._rollout_rooms = None if rooms is None else np.asarray([self.schema.code("room_symbol", r) for r in rooms], dtype=np.int64)
         # The dynamic leaf (module docs "The dynamic leaf"): under to_elite_boss the rooms whose fight's end closes a line
@@ -3506,7 +3643,8 @@ class Lookahead:
         # The expansion's contenders and standard error (module docs), and whether a call copies the roots' logits to the
         # host for them (`_root_logits`: an expansion on at either class of root).
         self.expand_rule, self.expand_se = str(expand_rule), str(expand_se)
-        self._needs_logits = self.combat_k_max > 0 or (self.macro_k_max > 0 and self.macro_kinds is not None)
+        self._needs_logits = (self.combat_k_max > 0 or (self.macro_k_max > 0 and self.macro_kinds is not None)
+                              or self.combat_sure is not None)
         self._ml_host = self._ml_np = None
         # The last combat search with K > 1 (tests and diagnostics): the root actions' envs ``par``
         # and actions ``act`` ``[P]``, their lines' values ``q [P, W]`` (NaN where a root action has
@@ -3573,6 +3711,18 @@ class Lookahead:
         aux = list(runner.aux_names) if runner is not None and self.pin and getattr(mod, "layout", "") == "jagged" \
             and runner.wants_env_sizes() and all(n in self.schema.obs_tables for n in runner.aux_names) else []
         self._leaf_names = list(dict.fromkeys(self.names + aux))
+        # A reduced pool row is private scratch. Keep the full row for other
+        # readers (in particular env sizing/dedup, which needs counts/hashes),
+        # separate value networks, and diagnostics that copy whole observations.
+        readers = set(first + self._leaf_names + self._wp_names)
+        if self.exit_snap is not None:
+            readers.update(self.exit_snap.needs)
+        self.pool_skip_unused = pool_skip_unused
+        self._pool_kw = {}
+        if (pool_skip_unused and hasattr(env, "POOL_AUX") and readers.isdisjoint(env.POOL_AUX)
+                and not self.macro_world_check and self.combat_v_net is None
+                and self.macro_w_net is None and self.exit_w is None):
+            self._pool_kw = {"auxiliary": False}
         self._order = list(dict.fromkeys(first + aux + self.names + list(self.schema.obs_tables) + list(self.schema.ring_tables)))
         self._blocks: dict[int, _Block] = {}
         self._grow(self.n * CHILDREN_PER_ROOT)
@@ -3602,6 +3752,9 @@ class Lookahead:
         # The asynchronous macro search (module docs "The asynchronous macro search"): the out-of-combat roots' lines run in
         # the engine's waves across calls while the env acts by the policy there; None (the default): the search of before.
         self.macro_async = bool(macro_async)
+        self.macro_interleave = bool(macro_interleave)
+        if self.macro_interleave and not self.macro_async:
+            raise ValueError("macro_interleave needs the asynchronous macro search")
         self._async = None
         self._combat_slots = []
         if int(macro_async_rows) != macro_async_rows or macro_async_rows < 0:
@@ -3674,9 +3827,9 @@ class Lookahead:
             raise ValueError(f"{mode}: the adaptive expansion (combat_k_max {s['combat_k_max']}, combat_hard's k_max "
                              f"{0 if hard is None else hard['k_max']}: margins in the reward's units over every world) is not "
                              "built for it (a world may be left out of an option's mean): use a fixed K")
-        if self.turn_cost > 0 or self.fk_penalty > 0:
-            raise ValueError(f"{mode}: turn_cost {self.turn_cost} and free_kill_penalty {self.fk_penalty} are terms in the "
-                             "reward's units: both must be 0")
+        if self.turn_cost > 0 or self.fk_penalty > 0 or self.card_cost > 0:
+            raise ValueError(f"{mode}: turn_cost {self.turn_cost}, free_kill_penalty {self.fk_penalty} and card_cost "
+                             f"{self.card_cost} are terms in the reward's units: all must be 0")
         if expert is not None and float(expert.get("frac") or 0.0) != 0.0:
             raise ValueError(f"{mode} is not built beside the expert search (expert): its second Lookahead would mix the two "
                              "units at one root")
@@ -3727,7 +3880,7 @@ class Lookahead:
                      and getattr(mod, "v_tower", None) is None)
         try:
             self._reroll = Lookahead(self.env, self.agent, self.tables, self.device, **{
-                **s, "combat_v_net": None, "combat_w_net": None, "combat_rerolls": None,
+                **s, "combat_v_net": None, "combat_w_net": None, "combat_rerolls": None, "combat_sure": None,
                 "macro_leaf": "fight_end", "macro_rollout_rooms": "all", "macro_fights": 1, "macro_one_room": True, "macro_ahead": None,
                 "macro_waypoint": False, "macro_waypoint_map": False, "macro_fork": False,
                 "macro_w_net": self.combat_w_net, "macro_w_net_pass": "call", "macro_one_pass": bool(s["macro_one_pass"]) or towerless,
@@ -3780,6 +3933,65 @@ class Lookahead:
             raise ValueError(f"{what} reads the tables {[t for t in self._xw_names if t not in held]}, which are not tables of the "
                              f"pool's rows (the observation tables {list(self.schema.obs_tables)}; the ring tables "
                              f"{list(self.schema.ring_tables)})")
+
+    def _judge_setup(self, judge, agent, chains: str, combat_exit: str, kinds, charges, refused: dict[str, bool], waypoint: bool) -> None:
+        """`__init__`'s part for the W judge (``w_judge``; module docs of that name): what it is not built beside, by name,
+        then ``w_judge``. ``refused``: the settings that would read another W, or that no test runs beside it."""
+        mod = getattr(agent, "_orig_mod", agent)
+        for name, on in refused.items():
+            if on:
+                raise ValueError(f"w_judge (W's prices from a frozen copy of the network) is not built beside {name}")
+        if not (callable(judge) and hasattr(judge, "net")):
+            raise ValueError(f"w_judge must be a `w_judge.WJudge` (net, and a call that gives W), not {judge!r}")
+        if getattr(mod, "w_tower", None) is None or getattr(mod, "stacks", None) != "shared" or getattr(mod, "v_tower", None) is not None:
+            raise ValueError("w_judge needs a network with a W tower over the shared trunk and no V tower (w_tower N, stacks='shared')")
+        if chains != "semi" or combat_exit != "const_diff":
+            raise ValueError(f"w_judge prices the two chains' W: it needs chains='semi' and combat_exit='const_diff', not {chains!r} and "
+                             f"{combat_exit!r}")
+        if names_macro_kind(kinds) and not waypoint:
+            raise ValueError("w_judge values a macro line at a MAP node alone: it needs the waypoint close with the MAP fallback "
+                             "(macro_waypoint and macro_waypoint_map)")
+        if charges is not None and charges.w_fn is not judge:
+            raise ValueError(f"charges (the driver's tracker) prices the charges with {charges.w_fn!r}, but this search's exits read the "
+                             "W judge: the exits and the charges price with one W")
+        self.w_judge = judge
+
+    def _judge_forward(self, host: dict[str, torch.Tensor], mode: str | None, amp: bool) -> torch.Tensor:
+        """The judge's W of the rows in (pinned) host memory, float32 on the device, not awaited: `_leaf_forward_host`'s macro
+        pass with the judge in the policy's place (its own compiled passes and graphs), under bfloat16 when ``amp``."""
+        agent, amp0 = self.agent, self.amp_leaf
+        self.agent, self.amp_leaf = self.w_judge.net, amp
+        try:
+            return self._leaf_forward_host(host, mode, "macro")[1].float()
+        finally:
+            self.agent, self.amp_leaf = agent, amp0
+
+    def _judge_rows(self, tables, rows: np.ndarray, mode: str | None, amp: bool) -> torch.Tensor:
+        """The judge's W of the rows ``rows`` of ``tables`` (a name to its ``[k, ...]`` array), copied out (pinned on the CUDA
+        path: the block is reused), in passes of at most `W_NET_ROWS` rows."""
+        out = []
+        for lo in range(0, len(rows), W_NET_ROWS):
+            r = rows[lo:lo + W_NET_ROWS]
+            host = {}
+            for name in self.names:
+                x = tables(name)
+                t = torch.empty((len(r), *x.shape[1:]), dtype=TORCH_DTYPE[x.dtype], pin_memory=self.pin)
+                np.take(x, r, axis=0, out=t.numpy())
+                host[name] = t
+            out.append(self._judge_forward(host, mode, amp))
+        return out[0] if len(out) == 1 else torch.cat(out)
+
+    def _root_spec(self, ring, slot: int, envs: np.ndarray) -> tuple:
+        """`_expand`'s ``v_fallback`` of a macro line set's root wave, its lines' roots ``envs``: the roots' values of the call,
+        under the W judge its W at the roots' rows instead (``("judge", ring, slot, envs)``: passed only when a root option's
+        step errored, `_judge_roots`; the ring's row stands until the window's end, after the engine's flush)."""
+        return ("root", envs) if self.w_judge is None else ("judge", ring, slot, envs)
+
+    def _judge_roots(self, ring, slot: int, envs: np.ndarray) -> np.ndarray:
+        """The judge's W at ring row ``slot`` of ``envs`` (numpy float32, a pass over the distinct ones; float32 as the roots'
+        own pass is): the errored and blank root options' fallback under the W judge."""
+        u, inv = np.unique(np.asarray(envs), return_inverse=True)
+        return self._judge_rows(lambda name: ring[name][slot], u, None, False).cpu().numpy().astype(np.float32)[inv]
 
     def _grow(self, k: int, g: int = 0) -> None:
         old = self._blocks.get(g)
@@ -3989,15 +4201,27 @@ class Lookahead:
             for _, la in self.staged.stages():
                 la.h0, la.paid = self.h0, self.paid
 
+    def _cards_kw(self, w, idx) -> dict:
+        """`_expand`'s ``parent_cards`` for rows ``idx`` of the wave ``w`` (the card play cost: the parents' counts of the
+        cards played this turn); nothing when the cost is off."""
+        return {"parent_cards": w["cards"][idx]} if self.card_cost > 0 else {}
+
     # -- the lookahead ------------------------------------------------------------------------
-    def _expand(
+    def _expand(self, *args, **kw) -> _Wave:
+        """Complete a wave in one turn. Only the async engine can pause a launch between chunks."""
+        return _run(self._expand_chunks(*args, **kw))
+
+    def _expand_chunks(
         self, parents: np.ndarray, actions: np.ndarray, h0: np.ndarray, paid: np.ndarray, v_fallback,
         in_place: bool = False, split: bool = True, g: int = 0, wave: tuple[str, int] = ("combat", 0),
-        parent_turn: np.ndarray | None = None, envs: np.ndarray | None = None, parent_chg: np.ndarray | None = None,
+        parent_turn: np.ndarray | None = None, parent_cards: np.ndarray | None = None,
+        envs: np.ndarray | None = None, parent_chg: np.ndarray | None = None,
         parent_dg: np.ndarray | None = None, tax_parent: tuple[np.ndarray, np.ndarray] | None = None,
         key_parent: np.ndarray | None = None, exit_before: np.ndarray | None = None, w_armed: np.ndarray | None = None,
-        w_floor: np.ndarray | None = None,
-    ) -> _Wave:
+        w_floor: np.ndarray | None = None, skip_exits: bool = False, probe_until: np.ndarray | None = None,
+        deferred: list[tuple[int, int, str | None]] | None = None,
+        defer_exit: bool = False, *, interleave: bool = False, stepped: bool = False,
+    ) -> Generator[None, None, _Wave]:
         """One wave: the children of the (pool slot, action) pairs, evaluated. Returns a `_Wave`
         (a dict): ``ids`` (the children's slots), ``done``/``err``/``term``/``trunc`` (numpy bool),
         ``r`` (numpy float32, the step's reward), ``logits`` and ``mask`` (torch, the children's
@@ -4023,7 +4247,10 @@ class Lookahead:
         them is numpy, the device's operations in its order), so a line set waits for its own
         leaves only. Nothing here waits for the GPU but the leaf pass's own sizes. ``envs``: the
         rows' root envs (a combat wave under the combat exit term: their pre-fight snapshots,
-        `_exit_pass`; the children that left combat alive take ``C + W(y') - W(y°)`` in `_resolve`), and under the env's
+        `_exit_pass`; the children that left combat alive take ``C + W(y') - W(y°)``). With
+        ``defer_exit`` only the caller in `_to_boundary_gen` prices these closed lines. It takes
+        the difference from a separate copy and holds their discounts until the copies finish.
+        Otherwise `_resolve` includes the difference in the wave's value. Under the env's
         reward-potion rule ``exit_before`` the parents' ``potions`` tables (the rows the exit steps leave: their claims go
         into y°, `combat_exit.ExitSnapshots.ycirc`; the wave keeps its children's as ``potions``).
         ``parent_chg`` (the combat charges: module docs "The combat charges"): the parents' in-line charge so far
@@ -4044,9 +4271,13 @@ class Lookahead:
         kept for the walker's one pass instead (`_w_store_add`) and the wave's ``wz_kept`` is ``(those rows, the index of the
         first among the line set's stored rows)``. Under ``macro_ahead`` (module docs "The floors ahead close") ``w_floor``
         instead of ``w_armed``: per row its line's closing floor (the root's floor + M); the rows that close are those at a
-        map selection screen whose floor is at least it (under either pass)."""
+        map selection screen whose floor is at least it (under either pass). ``stepped`` (an ``in_place`` wave alone): the slots
+        ``parents`` have taken ``actions`` already and line set ``g``'s block, laid out for this wave (`_wave`), holds their
+        rows: no pool call, everything after it the same (`_own_rows`)."""
         k = len(parents)
-        block = self._wave(k, g)
+        if stepped and not in_place:
+            raise ValueError("stepped: the slots have taken their actions already, so the wave is theirs in place (in_place=True)")
+        block = self._wave(k, g)  # (the views of a wave laid out before stay: the rows a ``stepped`` one was given)
         blk = self._blocks[g]
         actions = actions.astype(np.int32)
         # A wave above `chunk` rows goes in chunks: the GPU pass of one (launched, not awaited)
@@ -4068,146 +4299,205 @@ class Lookahead:
         spans = [(lo, min(k, lo + step)) for lo in range(0, k, step)]
 
         def pool(lo: int, hi: int):
+            if stepped:  # (the rows are in the block already)
+                return None
             # A chunk's rows go to its own rows of the wave's block (the chunks' rows never overlap).
             out = block if hi - lo == k else {name: arr[lo:hi] for name, arr in block.items()}
             if in_place:
-                self.env.pool_step(parents[lo:hi], actions[lo:hi], out)
+                self.env.pool_step(parents[lo:hi], actions[lo:hi], out, **self._pool_kw)
                 return None
-            return self.env.pool_expand(parents[lo:hi], actions[lo:hi], out)
+            return self.env.pool_expand(parents[lo:hi], actions[lo:hi], out, **self._pool_kw)
 
         # ``pool_ahead`` (module docs "The pool one chunk ahead"): chunk i + 1's pool call runs on a
         # worker thread (it releases the GIL) while this thread launches chunk i's leaf pass. The pool
         # calls stay one after another in chunk order, and so do the passes: the same rows, slots and
         # batches.
-        ahead = self.pool_ahead and len(spans) > 1
+        ahead = self.pool_ahead and len(spans) > 1 and not stepped
+        probed = None
         nxt = None
         try:
             for i, (lo, hi) in enumerate(spans):
                 got = pool(lo, hi) if nxt is None else self._pool_wait(nxt)
                 nxt = None
+                if interleave and i == 1 and k - lo > MACRO_INTERLEAVE_THRESHOLD:
+                    # The first chunk is on the GPU. The next chunk's pool work is complete.
+                    # Give combat one turn without leaving a worker borrowing the environment.
+                    # Macro slots and the pinned block belong to this wave across the yield.
+                    assert in_place and wave == ("macro", 1)
+                    yield
+                    if self.prof is not None:
+                        self.prof.tag, self.prof.ply = wave
                 if not in_place:
                     ids.append(got)
                 if ahead and i + 1 < len(spans):
                     nxt = self._pool_worker().submit(pool, *spans[i + 1])
+                elif probe_until is not None:
+                    # Last chunk of an in-place combat wave. The CPU now owns every
+                    # child and can probe them during the launch, on the same worker.
+                    assert in_place and i + 1 == len(spans)
+                    nxt = self._pool_worker().submit(self._probe_open, block, parents, probe_until)
                 # The chunk's tables for the leaf pass: a whole wave as one host batch, one copy to the
                 # device (speed track C3); a chunk of a wave as a table each.
                 host, mode = blk.host(lo, hi, self._leaf_names), rows if hi - lo >= DEDUP_MIN_ROWS else small
                 # The call of before where no stack is asked (a monkeypatch of the method with the old
                 # signature, as the profile's tests make, still serves).
-                lg, vv, m = self._leaf_forward_host(host, mode) if stack is None else self._leaf_forward_host(host, mode, stack)
+                if skip_exits:
+                    lg, vv, m = self._leaf_forward_host(host, mode, skip_macro=True)
+                elif (deferred is not None and hi - lo > 4096 and not block["truncated"][lo:hi].any()
+                      and not block["error_code"][lo:hi].any()):
+                    # A truncated decision can bootstrap even in combat. Keep
+                    # the ordinary pass for its chunk, and for engine errors.
+                    lg, vv, m = self._leaf_forward_host(host, mode, stack, defer_w=True)
+                    deferred.append((lo, hi, mode))
+                else:
+                    lg, vv, m = self._leaf_forward_host(host, mode) if stack is None else self._leaf_forward_host(host, mode, stack)
                 logits.append(lg)
                 v.append(vv)
                 masks.append(m)
+            # All children are available. The last worker can only be a read-only
+            # probe. Queue the actions and any exit passes, then compute rewards
+            # while the probe and GPU are running. Join before reusing the block,
+            # including on exceptions in any of those operations.
+            ids = np.asarray(parents, dtype=np.uint32) if in_place else np.concatenate(ids)
+            if self._async is not None and not in_place and wave[0] != "macro":  # the combat sets' new slots: released at the call's end
+                self._combat_slots.append(ids)
+            if len(logits) == 1:
+                logits, v, obs = logits[0], v[0], {"mask": masks[0]}
+            else:
+                logits, v, obs = torch.cat(logits), torch.cat(v), {"mask": torch.cat(masks)}
+            v = v.float().contiguous()
+            term = block["terminated"][:k].astype(bool)
+            trunc = block["truncated"][:k].astype(bool)
+            if self.cap_terminal:  # --search-cap-terminal 1: a turn-cap or decision-cap cut is an end, not bootstrapped
+                term = term | (trunc & np.isin(block["outcome"][:k], self.cap_codes))
+            err = block["error_code"][:k] != 0
+            events = block["events"][:k]
+            done = term | trunc
+            turn = block["scalars"][:k, self.col_turn].copy()
+            # A cut child whose observation holds no decision (decision_kind TERMINAL: an UNIMPLEMENTED
+            # truncation) has no value of its own (no head is trained on such a row): the parent's,
+            # as the trainer bootstraps it (`ppo.final_bootstrap`).
+            blank = trunc & ~term & (block["scalars"][:k, self.col_kind] == self.terminal_code)
+            judged = macro_wave and self.w_judge is not None
+            if judged:
+                # The W judge (module docs of that name): the rows whose W a macro line can read, those at a MAP node (its close,
+                # the ceiling's fallback) and a cut that bootstraps, through the judge (launched, not awaited); NaN elsewhere.
+                at = np.flatnonzero(~term & ~err & ~blank & (trunc | ((turn == 0) & (block["scalars"][:k, self.col_kind] == self._map_code))))
+                v = torch.full_like(v, float("nan"))
+                if len(at):
+                    self._judge_n += len(at)
+                    (at_t,) = self._h2d(torch.long, at)
+                    v[at_t] = self._judge_rows(lambda name: block[name][:k], at, rows if len(at) >= DEDUP_MIN_ROWS else small, self.amp_leaf)
+            # A combat line's leaf out of combat left it alive (a terminal's value is dropped, a blank's
+            # and an error's replaced): its routed value is W, weighed by c_w (module docs; `_resolve`),
+            # or (the combat exit term) priced C + W(y') - W(y°), y°'s W from one more macro pass.
+            exiting = self.exit_snap is not None and not macro_wave
+            # (``exit_c``, the constant alone: the rows that take C in `_resolve`; a search built without the constructor has none)
+            left = (turn == 0) if self.chains == "semi" and not macro_wave and (self.c_w != 1.0 or exiting or getattr(self, "exit_c", False)) else None
+            from sts_env.layout import END_TURN
+
+            logits, mask = logits.float(), obs["mask"] != 0
+            acts = masked_logits(logits, mask).argmax(-1).to(torch.int32)
+            pending = [acts, v.view(torch.int32)]
+            # For a turn line that left combat, the paired W pass can finish after
+            # we start the next ply. It can never influence a continuing action.
+            early = self._d2h(torch.stack(pending)) if defer_exit else None
+            exit_diff = None
+            if exiting:
+                if envs is None:
+                    raise RuntimeError("the combat exit term prices a combat wave's exits with their roots' snapshots: pass envs")
+                cand = np.flatnonzero((turn == 0) & ~term & ~err & ~blank)  # the children that left combat alive
+                before = None if exit_before is None else np.asarray(exit_before)[cand]
+                ex = (block, cand, np.asarray(envs)[cand], small) + (() if before is None else (before,))
+                out = self._exit_pass(*ex) if len(cand) else None
+                if out is not None:  # W(y') - W(y°) per row: 0 where y° is y' (the term is then exactly C)
+                    d_sel, sel = out
+                    if defer_exit:
+                        exit_diff = sel, self._d2h(d_sel)
+                    else:
+                        (sel_t,) = self._h2d(torch.long, sel)
+                        diff = torch.zeros_like(v)
+                        diff[sel_t] = d_sel
+                        pending.append(diff.view(torch.int32))
+            wz_at = None
+            if self.macro_w_net is not None and wave[0] == "macro":
+                # The second W at the one room close (module docs of that name): the rows the one room close closes on this wave,
+                # and they alone, through the W network (launched, not awaited: the logits come with the wave's values).
+                ahead = self.macro_ahead is not None
+                if (w_floor if ahead else w_armed) is None:
+                    raise RuntimeError("macro_w_net evaluates the rows the close rule closes: pass w_armed (each row's line's armed flag; "
+                                       "under macro_ahead w_floor, its line's closing floor)")
+                at_screen = map_select(turn, block["scalars"][:k, self.col_kind], block["mask"][:k], self._map_code)
+                may = (block["scalars"][:k, self.col_floor] >= np.asarray(w_floor)) if ahead else np.asarray(w_armed, dtype=bool)
+                w_rows = np.flatnonzero(at_screen & may & ~done & ~err)
+                w_kept = None
+                if len(w_rows) and self.macro_w_net_pass == "call":
+                    # One pass per call (module docs): the rows' tables kept for the walker's `_w_net_call`, no pass here.
+                    self._w_rows += len(w_rows)
+                    w_kept = (w_rows, self._w_store_add(block, k, w_rows, g))
+                elif len(w_rows):
+                    self._w_rows += len(w_rows)
+                    (rows_t,) = self._h2d(torch.long, w_rows)
+                    wz = torch.full_like(v, float("nan"))
+                    wz[rows_t] = self._w_net_rows(block, k, w_rows)
+                    pending.append(wz.view(torch.int32))
+                    wz_at = len(pending) - 1
+            pending_host = early if early is not None else self._d2h(torch.stack(pending))
+            if rule is not None:  # (the floor refund at the children whose episode ended without a bootstrap: ``term``)
+                r, h0n, paidn = rule.step(h0, paid, events, done.astype(np.float64), rule.enemy_hp(block["monsters"][:k]),
+                                          block["ep_stats"][:k], terminal=term)
+            else:
+                r, h0n, paidn = events.astype(np.float32) @ self.w, h0, paid
+            if getattr(self, "elite_bonus", 0.0):  # the annealed elite bonus (0: nothing read, the search of before)
+                eb = self._elite_bonus_rows(events, block["scalars"][:k, self.col_act], macro_wave)
+                if eb is not None:
+                    r = r + eb
+            keys = None
+            if getattr(self, "key_bonus", None) is not None or getattr(self, "boss_bonus", None) is not None:
+                # The annealed key and boss bonuses (None: nothing read, the search of before)
+                ms, keys = self._milestone_rows(block, k, done, key_parent, macro_wave)
+                if ms is not None:
+                    r = r + ms
+            if self.turn_cost > 0 and parent_turn is not None:  # the combat turn cost, as the trainer charges it
+                passed = turns_passed(parent_turn.astype(np.int64), turn.astype(np.int64), done)
+                r = r - self.turn_cost * passed
+                if wave[0] != "macro":  # the combat lines' count (a fight_end macro line's fight under "step" pays it uncounted)
+                    self._turns_charged += int(passed.sum())
+            cards = None
+            if self.card_cost > 0:  # the card play cost, as the trainer charges it (the children's counts go with the wave)
+                cards = block["scalars"][:k, self.col_cards].copy()
+                if parent_turn is not None and parent_cards is not None:
+                    over = cards_over(np.asarray(parent_cards, dtype=np.int64), cards.astype(np.int64), parent_turn.astype(np.int64),
+                                      turn.astype(np.int64), done, card_plays(np.asarray(actions)), self.card_soft)
+                    r = r - self.card_cost * over
+                    if wave[0] != "macro":
+                        self._cards_charged += int(over.sum())
+            hall = None
+            if tax_parent is not None and getattr(self, "potion_tax", 0.0):  # the hallway potion tax, as the trainer charges it
+                p_turn, p_hall = tax_parent
+                taxed = p_hall & potion_actions(actions)
+                if taxed.any():
+                    r = r - self.potion_tax * taxed
+                    self._tax_paid += int(taxed.sum())
+                # The children's segment (`rewards.HallwayFights`' room rule): a fight goes on as its parent's; a fight entered
+                # from out of combat takes the child's room.
+                hall = (turn > 0) & np.where(p_turn > 0, p_hall, block["scalars"][:k, self.col_room] == self.room_hallway)
+            chg = dg = None
+            if self.charges is not None and not macro_wave:  # the combat charges, as the trainer pays them (`_charge`)
+                if envs is None:
+                    raise RuntimeError("the combat charges price a combat wave's changes with their roots' price tables: pass envs")
+                dr, chg, dg = self._charge(block, k, np.asarray(envs), parent_chg, turn, term, err, blank, parent_dg)
+                if dr.any():
+                    r = r + dr
+            if nxt is not None:
+                job, nxt = nxt, None
+                probed = self._pool_wait(job)
         finally:
             if nxt is not None:  # a pass that raised: the worker's pool call ends before anything reuses the block
                 futures_wait([nxt])
                 err = nxt.exception()
                 if err is not None:  # the pass's error propagates; the worker's would be lost without a word
                     logging.getLogger(__name__).error("the pool call ahead failed too: %r", err)
-        ids = np.asarray(parents, dtype=np.uint32) if in_place else np.concatenate(ids)
-        if self._async is not None and not in_place and wave[0] != "macro":  # the combat sets' new slots: released at the call's end
-            self._combat_slots.append(ids)
-        if len(logits) == 1:
-            logits, v, obs = logits[0], v[0], {"mask": masks[0]}
-        else:
-            logits, v, obs = torch.cat(logits), torch.cat(v), {"mask": torch.cat(masks)}
-        v = v.float().contiguous()
-        term = block["terminated"][:k].astype(bool)
-        trunc = block["truncated"][:k].astype(bool)
-        if self.cap_terminal:  # --search-cap-terminal 1: a turn-cap or decision-cap cut is an end, not bootstrapped
-            term = term | (trunc & np.isin(block["outcome"][:k], self.cap_codes))
-        err = block["error_code"][:k] != 0
-        events = block["events"][:k]
-        done = term | trunc
-        turn = block["scalars"][:k, self.col_turn].copy()
-        # A cut child whose observation holds no decision (decision_kind TERMINAL: an UNIMPLEMENTED
-        # truncation) has no value of its own (no head is trained on such a row): the parent's,
-        # as the trainer bootstraps it (`ppo.final_bootstrap`).
-        blank = trunc & ~term & (block["scalars"][:k, self.col_kind] == self.terminal_code)
-        if rule is not None:  # (the floor refund at the children whose episode ended without a bootstrap: ``term``)
-            r, h0n, paidn = rule.step(h0, paid, events, done.astype(np.float64), rule.enemy_hp(block["monsters"][:k]),
-                                      block["ep_stats"][:k], terminal=term)
-        else:
-            r, h0n, paidn = events.astype(np.float32) @ self.w, h0, paid
-        if getattr(self, "elite_bonus", 0.0):  # the annealed elite bonus (0: nothing read, the search of before)
-            eb = self._elite_bonus_rows(events, block["scalars"][:k, self.col_act], macro_wave)
-            if eb is not None:
-                r = r + eb
-        keys = None
-        if getattr(self, "key_bonus", None) is not None or getattr(self, "boss_bonus", None) is not None:
-            # The annealed key and boss bonuses (None: nothing read, the search of before)
-            ms, keys = self._milestone_rows(block, k, done, key_parent, macro_wave)
-            if ms is not None:
-                r = r + ms
-        if self.turn_cost > 0 and parent_turn is not None:  # the combat turn cost, as the trainer charges it
-            passed = turns_passed(parent_turn.astype(np.int64), turn.astype(np.int64), done)
-            r = r - self.turn_cost * passed
-            if wave[0] != "macro":  # the combat lines' count (a fight_end macro line's fight under "step" pays it uncounted)
-                self._turns_charged += int(passed.sum())
-        hall = None
-        if tax_parent is not None and getattr(self, "potion_tax", 0.0):  # the hallway potion tax, as the trainer charges it
-            p_turn, p_hall = tax_parent
-            taxed = p_hall & potion_actions(actions)
-            if taxed.any():
-                r = r - self.potion_tax * taxed
-                self._tax_paid += int(taxed.sum())
-            # The children's segment (`rewards.HallwayFights`' room rule): a fight goes on as its parent's; a fight entered
-            # from out of combat takes the child's room.
-            hall = (turn > 0) & np.where(p_turn > 0, p_hall, block["scalars"][:k, self.col_room] == self.room_hallway)
-        chg = dg = None
-        if self.charges is not None and not macro_wave:  # the combat charges, as the trainer pays them (`_charge`)
-            if envs is None:
-                raise RuntimeError("the combat charges price a combat wave's changes with their roots' price tables: pass envs")
-            dr, chg, dg = self._charge(block, k, np.asarray(envs), parent_chg, turn, term, err, blank, parent_dg)
-            if dr.any():
-                r = r + dr
-        # A combat line's leaf out of combat left it alive (a terminal's value is dropped, a blank's
-        # and an error's replaced): its routed value is W, weighed by c_w (module docs; `_resolve`),
-        # or (the combat exit term) priced C + W(y') - W(y°), y°'s W from one more macro pass.
-        exiting = self.exit_snap is not None and not macro_wave
-        # (``exit_c``, the constant alone: the rows that take C in `_resolve`; a search built without the constructor has none)
-        left = (turn == 0) if self.chains == "semi" and not macro_wave and (self.c_w != 1.0 or exiting or getattr(self, "exit_c", False)) else None
-        from sts_env.layout import END_TURN
-
-        logits, mask = logits.float(), obs["mask"] != 0
-        acts = masked_logits(logits, mask).argmax(-1).to(torch.int32)
-        pending = [acts, v.view(torch.int32)]
-        if exiting:
-            if envs is None:
-                raise RuntimeError("the combat exit term prices a combat wave's exits with their roots' snapshots: pass envs")
-            cand = np.flatnonzero((turn == 0) & ~term & ~err & ~blank)  # the children that left combat alive
-            before = None if exit_before is None else np.asarray(exit_before)[cand]
-            ex = (block, cand, np.asarray(envs)[cand], small) + (() if before is None else (before,))
-            out = self._exit_pass(*ex) if len(cand) else None
-            if out is not None:  # W(y') - W(y°) per row: 0 where y° is y' (the term is then exactly C)
-                d_sel, sel = out
-                (sel_t,) = self._h2d(torch.long, sel)
-                diff = torch.zeros_like(v)
-                diff[sel_t] = d_sel
-                pending.append(diff.view(torch.int32))
-        wz_at = None
-        if self.macro_w_net is not None and wave[0] == "macro":
-            # The second W at the one room close (module docs of that name): the rows the one room close closes on this wave,
-            # and they alone, through the W network (launched, not awaited: the logits come with the wave's values).
-            ahead = self.macro_ahead is not None
-            if (w_floor if ahead else w_armed) is None:
-                raise RuntimeError("macro_w_net evaluates the rows the close rule closes: pass w_armed (each row's line's armed flag; "
-                                   "under macro_ahead w_floor, its line's closing floor)")
-            at_screen = map_select(turn, block["scalars"][:k, self.col_kind], block["mask"][:k], self._map_code)
-            may = (block["scalars"][:k, self.col_floor] >= np.asarray(w_floor)) if ahead else np.asarray(w_armed, dtype=bool)
-            w_rows = np.flatnonzero(at_screen & may & ~done & ~err)
-            w_kept = None
-            if len(w_rows) and self.macro_w_net_pass == "call":
-                # One pass per call (module docs): the rows' tables kept for the walker's `_w_net_call`, no pass here.
-                self._w_rows += len(w_rows)
-                w_kept = (w_rows, self._w_store_add(block, k, w_rows, g))
-            elif len(w_rows):
-                self._w_rows += len(w_rows)
-                (rows_t,) = self._h2d(torch.long, w_rows)
-                wz = torch.full_like(v, float("nan"))
-                wz[rows_t] = self._w_net_rows(block, k, w_rows)
-                pending.append(wz.view(torch.int32))
-                wz_at = len(pending) - 1
         w = _Wave(
             ids=ids, done=done, err=err, term=term, trunc=trunc, turn=turn,
             # The reward as float32: the rounding the copy to the device made before C2.
@@ -4215,13 +4505,21 @@ class Lookahead:
             kind=block["scalars"][:k, self.col_kind].copy(), outcome=block["outcome"][:k].copy(),
             won=block["events"][:k, self.col_won] > 0, end_ok=block["mask"][:k, END_TURN] != 0,
             # The actions and the raw leaf values (their bits as int32) in one copy behind an event.
-            _pending=self._d2h(torch.stack(pending)),
+            _pending=pending_host,
             _live=(~term).astype(np.float32), _blank=blank, _left=left, _vfb=v_fallback,
         )
+        if judged:
+            w["_judged"] = True  # (`_resolve`: a terminal's value is 0, not NaN)
+        if exit_diff is not None:
+            w["_exit_diff"] = exit_diff
+        if probed is not None:
+            w["_probed"] = probed
         if wz_at is not None:
             w["_wz_at"] = wz_at  # (the W network's logits' row of the pending copy: `_resolve`)
         if self.macro_w_net is not None and wave[0] == "macro" and w_kept is not None:
             w["wz_kept"] = w_kept  # (``macro_w_net_pass="call"``: the wave's closing rows and their first index in the store)
+        if cards is not None:
+            w["cards"] = cards  # (the card play cost: the next ply's parents' counts)
         if chg is not None:
             w["chg"] = chg
             if dg is not None:
@@ -4307,6 +4605,27 @@ class Lookahead:
         store["n"] = base + len(rows)
         return base
 
+    def _w_block(self, parts: list[dict[str, np.ndarray]], names: list[str], lo: int, hi: int) -> dict[str, torch.Tensor]:
+        """Rows ``lo:hi`` of a store (`_w_store_add`'s ``parts``, one after another) as the tables ``names`` on the device:
+        written once into a host buffer kept from call to call (`_Block`, pinned on the CUDA path; one per set of tables) and
+        copied from there. The buffer is free again once the caller has waited for the device after this copy."""
+        key, k = tuple(names), hi - lo
+        blk = self._w_host.get(key)
+        if blk is None or k > blk.cap:
+            blk = self._w_host[key] = _Block(self.schema, list(names), min(W_NET_CALL_ROWS, max(k, 2 * blk.cap if blk is not None else 0)), self.pin)
+        tabs, start, at = blk.views(k), 0, 0
+        for part in parts:
+            n = len(part[names[0]])
+            a, b = max(lo - start, 0), min(hi - start, n)
+            if b > a:
+                for name in names:
+                    tabs[name][at:at + b - a] = part[name][a:b]
+                at += b - a
+            start += n
+        if at != k:
+            raise RuntimeError(f"the W network's store holds {start} rows: rows {lo} to {hi} are not all there")
+        return blk.host(0, k, list(names)).to_device(self.device, list(names))[0]
+
     def _w_net_call(self, g: int = 0, combat_v: bool = False) -> np.ndarray:
         """``macro_w_net_pass="call"``: the W network's win logits of every row line set ``g`` stored (`_w_store_add`), in the
         order stored, float32 on the host, and the store emptied. The rows' identical copies are evaluated once
@@ -4324,14 +4643,11 @@ class Lookahead:
             return np.zeros(0, dtype=np.float32)
         net, what = (self.combat_v_net, "combat_v_net") if combat_v else (self.macro_w_net, "macro_w_net")
         parts, names = store["tables"], self._cv_names if combat_v else self._w_names
-        tabs = {name: parts[0][name] if len(parts) == 1 else np.concatenate([p[name] for p in parts]) for name in names}
         out, ran = [], 0
         with torch.no_grad():
             for lo in range(0, store["n"], W_NET_CALL_ROWS):
-                obs = {}
-                for name in names:
-                    t = torch.from_numpy(np.ascontiguousarray(tabs[name][lo:lo + W_NET_CALL_ROWS]))
-                    obs[name] = (t.pin_memory() if self.pin else t).to(self.device, non_blocking=self.pin)
+                # (the block's rows on the device in one copy; the wait below is past it, so the next block may take the buffer)
+                obs = self._w_block(parts, names, lo, min(lo + W_NET_CALL_ROWS, store["n"]))
                 B = obs[names[0]].shape[0]
                 rep, is_rep, n, ok = row_groups(obs, names)
                 n, ok = torch.stack([n, ok.to(torch.long)]).tolist()  # (a wait: the distinct count sizes the passes)
@@ -4578,6 +4894,9 @@ class Lookahead:
             t.numpy()[:n] = y
             t.numpy()[n:] = mod[name][changed] if name in mod else y
             host[name] = t
+        if self.w_judge is not None:  # the W judge (module docs of that name): the same rows, its W, the same precision
+            w2 = self._judge_forward(host, mode, False)
+            return w2[:n] - w2[n:], sel
         amp, self.amp_leaf = self.amp_leaf, False  # float32: the trainer's precision (docs above)
         try:
             _, w2, _ = self._leaf_forward_host(host, mode, "macro")
@@ -4616,6 +4935,16 @@ class Lookahead:
         st["exit/w_net_rows"] = st.get("exit/w_net_rows", 0.0) + float(2 * n)
         return w2[:n] - w2[n:]
 
+    def _read_copy(self, copied) -> np.ndarray:
+        """Wait for this pinned buffer alone. The exit pass can still be running."""
+        host, ev = copied
+        if ev is not None:
+            if self.prof is None:
+                ev.synchronize()
+            else:
+                self.prof.wait_event("actions", ev)
+        return host.numpy()
+
     def _resolve(self, w: _Wave) -> _Wave:
         """A wave's values on the host (speed track C2): waits for its leaf pass (the profile's
         ``actions`` site; once per wave), then, in numpy float32 and in the order the device ran
@@ -4625,21 +4954,19 @@ class Lookahead:
         actions ``_acts``."""
         if "_pending" not in w:
             return w
-        host, ev = w.pop("_pending")
-        if ev is not None:
-            if self.prof is None:
-                ev.synchronize()
-            else:
-                self.prof.wait_event("actions", ev)
-        pair = host.numpy()
+        pair = self._read_copy(w.pop("_pending"))
         acts, v = pair[0].copy(), pair[1].view(np.float32).copy()
         if w["_left"] is not None and self.exit_snap is not None:  # the combat exit term: C + (W(y') - W(y°))
+            # Under defer_exit, _to_boundary_gen replaces the provisional
+            # value C on the closed lines before reducing over worlds.
             diff = pair[2].view(np.float32) if pair.shape[0] > 2 else np.zeros_like(v)
             v = np.where(w["_left"], np.float32(self.exit_const) + diff, v)
         elif w["_left"] is not None and getattr(self, "exit_c", False):  # the constant alone: C, the leaf's W not read
             v = np.where(w["_left"], np.float32(self.exit_const), v)
         elif w["_left"] is not None:
             v = np.where(w["_left"], self.c_w * v, v)
+        if "_judged" in w:  # the W judge's wave: NaN at the rows it was not asked about, a terminal's dropped value 0
+            v = np.where(w["term"], np.float32(0.0), v)
         blank, err = w["_blank"], w["err"]
         fb = self._fallback(w["_vfb"]) if blank.any() or err.any() else None
         if blank.any():
@@ -4655,6 +4982,8 @@ class Lookahead:
 
     def _fallback(self, spec) -> np.ndarray:
         """A wave's parent values (`_expand`'s ``v_fallback``) as numpy float32."""
+        if isinstance(spec, tuple) and spec[0] == "judge":
+            return self._judge_roots(*spec[1:])  # ("judge", ring, slot, envs): the W judge at the roots' rows (`_root_spec`)
         if isinstance(spec, tuple):
             return self._root_values()[spec[1]]  # ("root", envs): the roots' values of the call
         if isinstance(spec, torch.Tensor):
@@ -4797,7 +5126,8 @@ class Lookahead:
         return fut.result()
 
     def _leaf_forward_host(
-        self, host: dict[str, torch.Tensor], rows: str | None = None, stack: str | None = None
+        self, host: dict[str, torch.Tensor], rows: str | None = None, stack: str | None = None, *,
+        skip_macro: bool = False, defer_w: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """The agent on leaves in (pinned) host memory: ``(logits, value, mask on the device)``.
         Under the jagged layout the copy and the token count go on a side stream
@@ -4813,6 +5143,10 @@ class Lookahead:
                 old = mod.amp
                 mod.amp = old or self.amp_leaf
                 try:
+                    if skip_macro:
+                        return runner.from_host(host, rows, stack, skip_macro=True)
+                    if defer_w:
+                        return runner.from_host(host, rows, stack, defer_w=True)
                     return runner.from_host(host, rows, stack)
                 finally:
                     mod.amp = old
@@ -4891,6 +5225,22 @@ class Lookahead:
         combat, at least 1 at every decision in one."""
         return (turn == 0) & (root_turn > 0)
 
+    def _skip_exits(self, root_turn: np.ndarray) -> dict:
+        """A line rooted in combat closes on every turn-zero row (`_to_boundary_gen`). Its logits are
+        unused. With const or const_diff, `_resolve` also replaces its value, even for errors and blanks.
+        The separate paired float32 pass for the difference still runs, with exactly the same rows.
+        Only the independently routed macro sub-batch can be dropped without changing a used output. Under the
+        win-probability mode (``combat_v_net``) no closed line's logits or value are read (V, W and the end rule value it,
+        `_pw_values`), so those rows are left out whatever ``pool_skip_unused``: the open lines' rows are a sub-batch of their
+        own either way, so what is read stays bit for bit."""
+        wp = getattr(self, "combat_v_net", None) is not None
+        if not (wp or getattr(self, "pool_skip_unused", False)):
+            return {}
+        replaces_w = wp or getattr(self, "exit_snap", None) is not None or getattr(self, "exit_c", False)
+        if replaces_w and self.chains == "semi" and self.pin and (root_turn > 0).all():
+            return {"skip_exits": True}
+        return {}
+
     def _to_boundary(self, ring, slot, par, act, w1):
         """`_to_boundary_gen` run to its end."""
         return _run(self._to_boundary_gen(ring, slot, par, act, w1))
@@ -4917,6 +5267,12 @@ class Lookahead:
         from sts_env.layout import END_TURN
 
         root_turn = ring["scalars"][slot][:, self.col_turn][par]
+        skip = self._skip_exits(root_turn)
+        # Only subsequent plies, and only when every turn-zero child closes
+        # the line. The first wave still needs its own final values here.
+        exit_prices = []
+        if skip and self.exit_snap is not None and self.exit_w is None and self.combat_v_net is None:
+            skip["defer_exit"] = True
         # The boundary (module docs "The combat horizon of N turns"): a line closes at the first
         # decision whose turn exceeds ``stop_turn``, the root's plus N - 1 (N 1: the root's own).
         N = self.horizon_turns if turns is None else int(turns)
@@ -4963,6 +5319,18 @@ class Lookahead:
                 if ply == P:
                     bs["open_at_bound"] = bs.get("open_at_bound", 0.0) + float(len(sel))
                 bs["bound_plies"] = bs.get("bound_plies", 0.0) + float(len(sel))
+            # A probe needs the policy only for an early return on a free first play. While the GPU
+            # still computes the policy, ask for all free plays. The same choice then follows from
+            # membership, including a forced END TURN at the bound. Keep the audit's policy-first probe.
+            ready = None
+            if "_probed" in cur:
+                rows, ahead = cur.pop("_probed")
+                if np.array_equal(rows, sel):
+                    ready = ahead
+            if ready is None and self.take_kills and not self.take_audit and "_pending" in cur:
+                ev = cur["_pending"][1]
+                if ev is not None and not ev.query():
+                    ready = self._take_probe(cur, sel)
             a = self._actions(cur)[sel]  # the argmax of the masked logits (the ply's one wait)
             if q_line is None:
                 q_line = w1["q"].copy()
@@ -4974,7 +5342,7 @@ class Lookahead:
                 a = np.where(legal_end, END_TURN, a)
             taken = None
             if self.take_kills:  # a node with a free kill plays one (module docs), the ply bound's END TURN too
-                a, taken = self._take(cur, sel, a)
+                a, taken = self._take(cur, sel, a, ready)
                 took[lines[taken]] = True
             if legal_end is not None and ply == P - 1:  # the forced END TURNs a kill did not replace
                 forced += int((legal_end & (a == END_TURN)).sum())
@@ -4987,10 +5355,17 @@ class Lookahead:
                     pv["extra_plies"] += len(sel)
                     pv["extra_forced"] += int((legal_end & (a == END_TURN)).sum())
             parent_v = cur["v"][sel]
+            rt = root_turn[lines]
+            st = rt if N == 1 else stop_turn[lines]
+            probe = {}
+            if (self.pool_ahead and self.take_kills and not self.take_audit and ply + 1 < P
+                    and len(lines) >= PROBE_AHEAD_MIN and (rt > 0).all()):
+                probe = {"probe_until": st}
             # The line's own slot stepped in place (nothing branches below the root action, so the
             # pool holds one state per line: module docs "Combat lines step in place").
             w = self._expand(cur["ids"][sel], a, cur["h0"][sel], cur["paid"][sel], parent_v, in_place=True, g=g,
-                             wave=("combat", ply + 1), parent_turn=cur["turn"][sel], **self._exit_envs(par[lines], (cur, sel)),
+                             wave=("combat", ply + 1), parent_turn=cur["turn"][sel], **skip, **probe, **self._cards_kw(cur, sel),
+                             **self._exit_envs(par[lines], (cur, sel)),
                              **self._chg_kw(cur, sel), **self._tax_kw(cur, sel), **self._key_kw(cur, sel))
             if taken is not None and len(taken):
                 self._take_stats["take/not_won"] = self._take_stats.get("take/not_won", 0.0) + float((~w["won"][taken]).sum())
@@ -4998,8 +5373,6 @@ class Lookahead:
             # Accumulate the reward; a line closes at a terminal, a cut, an error, the boundary's
             # turn or the combat's end (valued with this ply's values: `_close_lines`).
             ret[lines] += disc[lines] * w["r"]
-            rt = root_turn[lines]
-            st = rt if N == 1 else stop_turn[lines]
             won = self._won_on(w)
             left = (self._left_combat(w["turn"], rt) | won) & ~(w["done"] | w["err"])
             closed_win[lines] |= won & ~(w["done"] | w["err"])
@@ -5009,6 +5382,10 @@ class Lookahead:
                 closed = closed | (w["turn"] > cur["turn"][sel])
             c = np.flatnonzero(closed)
             closing = ("boundary", w, c, lines[c], ret[lines[c]], disc[lines[c]], parent_v[c])
+            if "_exit_diff" in w:
+                at, copied = w.pop("_exit_diff")
+                ids = lines[at]
+                exit_prices.append((ids, disc[ids], copied))
             if diag is not None:
                 self._diag_close(diag, w, c, lines, left, ply + 1)
             if pv is not None:  # the mode: how each closed line is valued, the rows V reads kept (the block is reused)
@@ -5022,6 +5399,12 @@ class Lookahead:
         if q_line is None:  # no ply ran: wave 1's values (the line set's one wait)
             q_line = w1["q"].copy()
         self._close_lines(closing, q_line)
+        # These lines are closed. The return is final and the discount was
+        # saved before advancing. Replace the provisional C with C + d at the
+        # original rounding point, before any reduction over worlds.
+        for ids, discount, copied in exit_prices:
+            diff = self._read_copy(copied)
+            q_line[ids] = ret[ids] + discount * (np.float32(self.exit_const) + diff)
         # Lines still open after the bound (END_TURN was never legal, e.g. a select screen):
         # the critic at the last leaf.
         still = np.flatnonzero(open_[idx])
@@ -5082,7 +5465,7 @@ class Lookahead:
             q_line[lines] = ret + disc * np.where(term, np.zeros_like(leaf), leaf)
         else:  # the combat-start horizon: an errored step takes the value at the parent
             value = ret + disc * np.where(term, np.zeros_like(wv), wv)
-            q_line[lines] = np.where(w["err"][c], parent, value)
+            q_line[lines] = np.where(w["err"][c] if self.w_judge is None else w["err"][c] | w["_blank"][c], parent, value)
 
     def _won_on(self, w: dict) -> np.ndarray:
         """The children of a wave whose step won their combat and whose next decision is in another
@@ -5102,7 +5485,8 @@ class Lookahead:
         rerolls value as ``fight_end``, which `_p_lines` leaves out), the index of its row among the set's rows kept for V
         (``v_at``, -1: none), the ply of the action that won its fight (``win_ply``, 0: the root's own) and its actions
         (``acts``: the root's, then one per ply, up to ``plies``), its root slot and its world's seed; the counters of the
-        plies past the bound."""
+        plies past the bound; at ``combat_rerolls`` 0 ``own``, the lines that won their fight as they closed (their lines,
+        slots and rows: `_pw_close`, `_own_rows`), None at N >= 1 (their rerolls start before the winning action)."""
         if root_ids is None or root_det is None:
             raise RuntimeError("combat_v_net: a line that wins its fight is replayed from its root slot and rerolled with seeds "
                                "from its world's: pass root_ids and root_det")
@@ -5114,13 +5498,15 @@ class Lookahead:
                 "end_out": np.full(L, -1, dtype=np.int64), "end_heart": np.zeros(L, dtype=bool), "v_at": np.full(L, -1, dtype=np.int64),
                 "win_ply": np.full(L, -1, dtype=np.int64), "acts": acts, "par": par, "root_turn": root_turn,
                 "root_ids": np.asarray(root_ids, dtype=np.uint32), "root_det": np.asarray(root_det, dtype=np.uint64),
+                "own": [] if self.combat_rerolls == 0 and not self._reroll_replay else None,
                 "open_at_bound": 0, "extra_plies": 0, "extra_forced": 0}
 
     def _pw_close(self, pv: dict, g: int, w: dict, c: np.ndarray, lines: np.ndarray, ply: int) -> None:
         """The mode's turn on the rows ``c`` of wave ``w`` that closed their lines ``lines[c]`` at ply ``ply`` (0: wave 1),
         into the set's record ``pv`` (`_pw_begin`): an engine error has no value; an episode's end takes the end rule (its
         outcome and whether the Heart was killed); a row out of combat with its episode going on (``scalars.turn`` 0: the
-        line won its fight, or left it) is valued by the rerolls, ``ply`` the ply of the action that won; every other close
+        line won its fight, or left it) is valued by the rerolls, ``ply`` the ply of the action that won (at N 0 its slot and
+        its row, every table, are kept for the walk that goes on from them); every other close
         is a turn boundary (the first decision past the stop turn, the bound's turn pass, a fight won straight into
         another's first turn) and takes V: the row's tables (the V network's own) are copied out of the wave's block now,
         while it holds them (the next wave on line set ``g`` overwrites it)."""
@@ -5136,6 +5522,9 @@ class Lookahead:
         pv["end_out"][ls[end]] = w["outcome"][c[end]]
         pv["end_heart"][ls[end]] = w["heart"][c[end]]
         pv["win_ply"][ls[out]] = ply
+        if pv["own"] is not None and out.any():  # (N 0: the line walks on from here; the next wave overwrites the block)
+            won = c[out]
+            pv["own"].append((ls[out], w["ids"][won], {name: a[won] for name, a in self._blocks[g].np.items()}))
         if self.line_diag and out.any():  # (the diagnostic's copy of the winning rows: every table of the block)
             tabs = self._blocks[g].np
             pv.setdefault("win_rows", []).append((ls[out], {name: a[c[out]] for name, a in tabs.items()}))
@@ -5196,8 +5585,9 @@ class Lookahead:
         win, its root lives until the call's end, and a step is a function of the slot and the action; no network pass).
         **The copies:** ``combat_rerolls`` N of that state, each determinized again with its seed (``VecEnv.pool_fork``;
         `reroll_seeds`: a hash of the line's root world's seed and the copy's index alone, so every option of a root's world
-        redraws alike and no stream is drawn); at N 0 one plain clone, the line's own world. **The walk:** the winning action
-        re-applied in every copy and the copy played by the policy's argmax to the next map selection screen, by the
+        redraws alike and no stream is drawn). **At N 0** no state is rebuilt: the line itself is the one copy, its slot
+        just past the winning action and its row kept as it closed (`_own_rows`). **The walk:** the winning action
+        re-applied in every copy (N >= 1) and the copy played by the policy's argmax to the next map selection screen, by the
         helper `Lookahead`'s one room close (``_reroll``: `_expand` as a macro wave stepped in place, every copy armed;
         `_to_combat_start_gen`; `_p_lines`): ``sigmoid`` of ``combat_w_net`` there (one pass of the line set's copies, identical
         rows once), the end rule where the run ends first, no value at the walker's ceiling, an engine error and an
@@ -5211,35 +5601,39 @@ class Lookahead:
         add = lambda k, x: st.__setitem__(k, st.get(k, 0.0) + float(x))  # noqa: E731
         n = len(re)
         acts, ply = pv["acts"][re], pv["win_ply"][re]
-        pre = pv["root_ids"][re].copy()
-        ok = np.ones(n, dtype=bool)
-        deep = np.flatnonzero(ply > 0)  # the lines whose win came after the root action: replayed
-        replay = 0
-        if len(deep):
-            def ended(blk: dict, k: int) -> np.ndarray:
-                return (blk["terminated"][:k] != 0) | (blk["truncated"][:k] != 0) | (blk["error_code"][:k] != 0)
+        ok, replay, failed, seeds = np.ones(n, dtype=bool), 0, [], None
+        own = pv["own"] is not None
+        if own:  # N 0: the lines' own slots and rows (in the helper's block now)
+            fids = self._own_rows(pv, g, re)
+            line_of, copy = np.arange(n), np.zeros(n, dtype=np.int64)
+        else:
+            pre = pv["root_ids"][re].copy()
+            deep = np.flatnonzero(ply > 0)  # the lines whose win came after the root action: replayed
+            if len(deep):
+                def ended(blk: dict, k: int) -> np.ndarray:
+                    return (blk["terminated"][:k] != 0) | (blk["truncated"][:k] != 0) | (blk["error_code"][:k] != 0)
 
-            blk = la._wave(len(deep), g)
-            ids = self.env.pool_expand(pre[deep], acts[deep, 0], blk)
-            alive = ~ended(blk, len(deep))
-            replay += len(deep)
-            for i in range(1, int(ply.max())):
-                sel = np.flatnonzero(alive & (ply[deep] > i))
-                if len(sel) == 0:
-                    break
-                blk = la._wave(len(sel), g)
-                self.env.pool_step(ids[sel], acts[deep[sel], i], blk)
-                alive[sel] = ~ended(blk, len(sel))
-                replay += len(sel)
-            pre[deep] = ids
-            ok[deep] = alive  # (a replay that ends or errors before the winning row is no replay of the line: none, by construction)
-        L = np.flatnonzero(ok)
-        line_of, copy = np.repeat(L, C), np.tile(np.arange(C), len(L))
-        seeds = None if N == 0 else reroll_seeds(pv["root_det"][re[L]], N).reshape(-1)
-        fids, failed = self.env.pool_fork(np.repeat(pre[L], C), seeds, strict=False)
-        good = np.ones(len(fids), dtype=bool)
-        good[failed] = False  # (a copy the determinizer refuses: none, a root it refuses is no root)
-        fids, line_of, copy = fids[good], line_of[good], copy[good]
+                blk = la._wave(len(deep), g)
+                ids = self.env.pool_expand(pre[deep], acts[deep, 0], blk)
+                alive = ~ended(blk, len(deep))
+                replay += len(deep)
+                for i in range(1, int(ply.max())):
+                    sel = np.flatnonzero(alive & (ply[deep] > i))
+                    if len(sel) == 0:
+                        break
+                    blk = la._wave(len(sel), g)
+                    self.env.pool_step(ids[sel], acts[deep[sel], i], blk)
+                    alive[sel] = ~ended(blk, len(sel))
+                    replay += len(sel)
+                pre[deep] = ids
+                ok[deep] = alive  # (a replay that ends or errors before the winning row is no replay of the line: none, by construction)
+            L = np.flatnonzero(ok)
+            line_of, copy = np.repeat(L, C), np.tile(np.arange(C), len(L))
+            seeds = None if N == 0 else reroll_seeds(pv["root_det"][re[L]], N).reshape(-1)
+            fids, failed = self.env.pool_fork(np.repeat(pre[L], C), seeds, strict=False)
+            good = np.ones(len(fids), dtype=bool)
+            good[failed] = False  # (a copy the determinizer refuses: none, a root it refuses is no root)
+            fids, line_of, copy = fids[good], line_of[good], copy[good]
         m = len(fids)
         pc = np.full((n, C), np.nan, dtype=np.float64)
         rec = None
@@ -5249,7 +5643,7 @@ class Lookahead:
             envs = pv["par"][re[line_of]]
             armed = np.ones(m, dtype=bool)  # (the root of a copy's walk is a combat row: armed from its first step)
             w1 = la._expand(fids, acts[line_of, ply[line_of]], _take(self.h0, envs), _take(self.paid, envs), np.zeros(m, dtype=np.float32),
-                            in_place=True, g=g, wave=("macro", 0), w_armed=armed)
+                            in_place=True, g=g, wave=("macro", 0), w_armed=armed, stepped=own)
             same = (w1["turn"] == 0) & ~w1["done"] & ~w1["err"]
             if self.line_diag:  # (the copies' rows after the winning step: at N 0 the lines' own, byte for byte)
                 rec = {"first": {name: a[:m].copy() for name, a in la._blocks[g].np.items()}}
@@ -5280,22 +5674,66 @@ class Lookahead:
             pv["reroll"] = {"lines": re, "line_of": line_of, "copy": copy, "replay": ply, "p_copies": pc, "seeds": seeds, **(rec or {})}
         return p
 
-    def _take(self, cur: dict, sel: np.ndarray, a: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def _own_rows(self, pv: dict, g: int, re: np.ndarray) -> np.ndarray:
+        """The lines ``re`` of a combat line set (those that won their fight, ascending) at ``combat_rerolls`` 0, as the first
+        wave of their walk (`_reroll_gen`): the rows kept as they closed (`_pw_close`) laid out in the helper's block ``g`` in
+        the lines' order, where the winning action re-applied in a replayed copy would have written them, and their slots
+        ``[len(re)]``, returned (uint32). The kept rows are dropped."""
+        kept, pv["own"] = pv["own"], None
+        slots = np.zeros(len(re), dtype=np.uint32)
+        blk = self._reroll._wave(len(re), g)
+        n = 0
+        for lines, ids, tabs in kept:
+            at = np.searchsorted(re, lines)
+            slots[at] = ids
+            for name, a in tabs.items():
+                blk[name][at] = a
+            n += len(lines)
+        if n != len(re):
+            raise RuntimeError(f"combat_rerolls 0: {n} rows kept for {len(re)} lines that won their fight")
+        return slots
+
+    def _probe_open(self, block, ids: np.ndarray, stop: np.ndarray):
+        """An in-place wave's open children, before the last chunk's pass finishes.
+        The caller checks this selection against the walk's before using the probe.
+        No actions fetched, no game advanced and no CUDA on the pool worker."""
+        k = len(ids)
+        scalars = block["scalars"][:k]
+        turn = scalars[:, self.col_turn]
+        live = ((turn > 0) & (turn <= stop) & (block["error_code"][:k] == 0)
+                & (block["terminated"][:k] == 0) & (block["truncated"][:k] == 0))
+        if self.close_on_win:
+            live &= block["events"][:k, self.col_won] <= 0
+        rows = np.flatnonzero(live)
+        return rows, self._take_probe({"ids": ids, "kind": scalars[:, self.col_kind]}, rows)
+
+    def _take_probe(self, cur: dict, sel: np.ndarray, a: np.ndarray | None = None):
+        """Probe the COMBAT_TURN nodes. With no policy available, -1 decodes to no first play
+        (StsGame.free_kill_probe), so the detector returns the entire set, with the same prefilter."""
+        cand = np.flatnonzero(cur["kind"][sel] == self.turn_code)
+        if len(cand) == 0:
+            return cand, None
+        st = self._take_stats
+        t0 = time.perf_counter()
+        plays = np.full(len(cand), -1, dtype=np.int32) if a is None else a[cand]
+        out = self.env.pool_free_kill(cur["ids"][sel[cand]], plays, self.take_audit)
+        st["take/s"] = st.get("take/s", 0.0) + time.perf_counter() - t0
+        return cand, out
+
+    def _take(self, cur: dict, sel: np.ndarray, a: np.ndarray, ready=None) -> tuple[np.ndarray, np.ndarray]:
         """The free kills of a ply's line nodes (module docs): ``cur``'s rows ``sel`` with the
         policy's actions ``a``. The COMBAT_TURN nodes are probed on the pool
-        (``VecEnv.pool_free_kill``: the prefilter, then the detector, the policy's play first);
+        (``VecEnv.pool_free_kill``, the prefilter then the detector). Either check the policy play
+        first or use the complete set computed before the play was available (`ready`). In both cases
         a node whose set is non-empty plays the policy's choice when it is in the set, else the
         set's play with the largest logit. Returns the actions and the positions in ``sel`` that
         take a kill; counts into ``_take_stats``."""
         from sts_env import layout
 
         st = self._take_stats
-        cand = np.flatnonzero(cur["kind"][sel] == self.turn_code)
-        if len(cand) == 0:
+        cand, out = self._take_probe(cur, sel, a) if ready is None else ready
+        if out is None:
             return a, cand
-        t0 = time.perf_counter()
-        out = self.env.pool_free_kill(cur["ids"][sel[cand]], a[cand], self.take_audit)
-        st["take/s"] = st.get("take/s", 0.0) + time.perf_counter() - t0
         flags, words = out[:, 3], out[:, :3]
         ran = (flags & layout.PROBE_RAN) != 0
         nonempty = (words != 0).any(1)
@@ -5304,7 +5742,7 @@ class Lookahead:
         add("take/probes", len(cand))
         add("take/ran", ran.sum())
         add("take/kills", has.sum())
-        add("take/first_free", ((flags & layout.PROBE_FIRST_FREE) != 0).sum())
+        add("take/first_free", ((flags & layout.PROBE_FIRST_FREE) != 0).sum() if ready is None else 0)
         if self.take_audit:
             add("take/audit_nodes", len(cand))
             add("take/audit_kills", nonempty.sum())
@@ -5315,14 +5753,20 @@ class Lookahead:
         rows = cand[has]
         km = layout.free_kill_mask(words[has])  # [H, 256]
         pol_in = km[np.arange(len(rows)), a[rows]]
+        if ready is not None:
+            add("take/first_free", pol_in.sum())
         a = a.copy()
         if not pol_in.all():
             r = rows[~pol_in]
-            km_t = self._to_dev(km[~pol_in])
-            lg = cur["logits"][self._to_dev(sel[r].astype(np.int64))]
-            # One host wait per ply with a replaced play (rare: about 0.5% of the probed nodes);
-            # left as it is (the review's note), since the line's next expansion needs the action.
-            a[r] = torch.where(km_t, lg, torch.full_like(lg, -1e9)).argmax(-1).cpu().numpy()
+            # _actions already waited for this wave, including its logits. Other lines' newer passes can
+            # be in flight behind it. Only wait on the small replacement argmax here. The blocking copy
+            # keeps cur and its logits alive until the side stream finishes reading them.
+            if cur["logits"].is_cuda and self._kill_stream is None:
+                self._kill_stream = torch.cuda.Stream(device=cur["logits"].device, priority=-1)
+            with torch.cuda.stream(self._kill_stream):
+                km_t = self._to_dev(km[~pol_in])
+                lg = cur["logits"][self._to_dev(sel[r].astype(np.int64))]
+                a[r] = torch.where(km_t, lg, torch.full_like(lg, -1e9)).argmax(-1).cpu().numpy()
         add("take/replaced", (~pol_in).sum())
         return a, rows
 
@@ -5421,7 +5865,7 @@ class Lookahead:
         j, a = su["j"], su["a"]
         cfl = self._ahead_floors(ring, slot)
         w_kw = {} if self.macro_w_net is None else {"w_armed": self._line_armed(su, lo)} if cfl is None else {"w_floor": cfl[le]}
-        return self._expand(su["roots"][j[lo], lk], a[lo], _take(self.h0, le), _take(self.paid, le), ("root", le),
+        return self._expand(su["roots"][j[lo], lk], a[lo], _take(self.h0, le), _take(self.paid, le), self._root_spec(ring, slot, le),
                             split=su["rollout"] or len(lo) > MACRO_WHOLE_MAX, g=g, wave=("macro", 0),
                             **self._tax_root(ring, slot, le, macro=True), **self._key_root(ring, slot, le, macro=True), **w_kw)
 
@@ -5937,6 +6381,10 @@ class Lookahead:
         envs, kinds, k_root, legal = su["envs"], su["kinds"], su["k_root"], su["legal"]
         j, a, j_t, a_t, k_opt, n_opt, rollout = su["j"], su["a"], su["j_t"], su["a_t"], su["k_opt"], su["n_opt"], su["rollout"]
         dyn = at_eb is not None
+        if self.w_judge is not None and np.isnan(q_np).any():  # (a close the judge was not asked about: never a number)
+            lost = np.unique(np.asarray(reason)[np.isnan(q_np)])
+            raise RuntimeError(f"w_judge: {int(np.isnan(q_np).sum())} macro lines closed ({', '.join(CLOSE_REASONS[c] for c in lost)}) at rows "
+                               "the judge did not value")
         fights = np.asarray(fights).astype(np.int64)  # per line the fights it played into
         entered = fights > 0  # whether it played into one (at N 1 the line's in_fight of before)
         w_root = np.where(expanded, M, k_root)  # each root's worlds in all
@@ -6431,7 +6879,7 @@ class Lookahead:
                 wz_wait = (lw, rows[:0], ls[:0])
         # Under the step chain a fight's steps pay the combat turn cost, as the trainer's reward has it (the
         # macro chain's reward has none).
-        charge = rollout and self.chains != "semi" and self.turn_cost > 0
+        charge = rollout and self.chains != "semi" and (self.turn_cost > 0 or self.card_cost > 0)
         cur = w1
         idx = np.arange(n_lines)  # the line of each row of `cur`
         ply = 0
@@ -6511,7 +6959,8 @@ class Lookahead:
             parent_v = cur["v"][sel]
             w = self._expand(cur["ids"][sel], a, _take(cur["h0"], sel), _take(cur["paid"], sel), parent_v, in_place=True,
                              split=rollout or len(sel) > MACRO_WHOLE_MAX, g=g, wave=("macro", ply + 1),
-                             **({"parent_turn": cur["turn"][sel]} if charge else {}), **self._tax_kw(cur, sel, macro=True),
+                             **({"parent_turn": cur["turn"][sel], **self._cards_kw(cur, sel)} if charge else {}),
+                             **self._tax_kw(cur, sel, macro=True),
                              **self._key_kw(cur, sel, macro=True),
                              **({} if not wnet else {"w_floor": close_floor[lines]} if self.macro_ahead is not None else {"w_armed": armed[lines]}))
             length[lines] += 1
@@ -6520,6 +6969,8 @@ class Lookahead:
             # An errored step says nothing: the parent's value at the parent's depth (t), its own
             # reward left out, as wave 1's error takes the root's value.
             at_parent = ret[lines] + disc[lines] * parent_v
+            if self.w_judge is not None:  # (the W judge, asked about the MAP nodes alone: as a line the ceiling cuts)
+                at_parent = _last_waypoint(ret[lines], wp_n[lines], wp_ret[lines], wp_disc[lines], wp_v[lines])
             # r_t at gamma^t, then the leaf's value at gamma^(t + 1) (`disc` is gamma^t before the update).
             ret[lines] += disc[lines] * w["r"]
             disc[lines] = disc[lines] * self.gamma
@@ -6680,9 +7131,13 @@ class Lookahead:
         slots only grow until the pool is cleared) for ``last``'s pool accounting (`improve`): the live
         slots (``pool_live``; ``pool_len`` counts released ids too, since the per-slot release of
         2026-10-24, and equals it where nothing was released)."""
-        live = getattr(self.env, "pool_live", None)
-        self._pool_peak = max(self._pool_peak, self.env.pool_len if live is None else live)
+        self._pool_peak = max(self._pool_peak, self._pool_live())
         self.env.pool_clear()
+
+    def _pool_live(self) -> int:
+        """The pool's live slots (`_pool_clear`)."""
+        live = getattr(self.env, "pool_live", None)
+        return self.env.pool_len if live is None else live
 
     @torch.no_grad()
     def improve(
@@ -6729,7 +7184,11 @@ class Lookahead:
             skipped = int((skip & self.searched(ring, slot) & (ring["mask"][slot] != 0).any(1)).sum())
             if not skip.any():
                 skip = None  # nothing to skip: the search of before, exactly
-        score = self._improve_call(ring, slot, ml, v_root, skip)
+        self._staged_rec = None
+        if self.staged is None or self._staged_after:
+            score = self._improve_call(ring, slot, ml, v_root, skip)
+        else:  # (the staged macro search's later stages beside this call's lines)
+            score = _run(self._improve_call_gen(ring, slot, ml, v_root, skip, staged=self.staged))
         if skipped is not None:
             self.last["skipped_finished"] = float(skipped)
         self._paid_stats(self.last)  # this call's paying line steps and FORFEIT closes (the expert's: expert/...)
@@ -6737,12 +7196,13 @@ class Lookahead:
         if self.expert is not None:  # the expert's search on its slice of this call's roots, its rows replacing theirs
             score = self.expert.run(ring, slot, ml, v_root, score)  # (and in `last_act_score` under the acting temperature)
         if self.staged is not None:  # the staged macro search: this call was its stage 1; the later stages, then the acting rows
-            self.last_act_score = self.staged.run(ring, slot, ml, v_root, score)
+            rec, self._staged_rec = self._staged_rec, None  # (they ran beside the call's lines: `_macro_staged_gen`)
+            self.last_act_score = self.staged.run(ring, slot, ml, v_root, score) if rec is None else self.staged.finish(score, rec)
         elif not self._act_split:  # the acting score is the target score, the returned tensor itself (the expert's rows in)
             self.last_act_score = score
         # The pool's accounting, after the expert's search (its slots grow the pool's capacity; the regular call's peak is its own).
-        # Under the staged macro search ``pool_slots`` stays stage 1's call's and ``pool_slots_max`` is the call's peak over
-        # the stages (each holds the pool alone: ``staged/pool_slots_max`` the later stages').
+        # Under the staged macro search ``pool_slots_max`` is the call's peak over the stages: the later stages' slots stand
+        # beside the call's lines until its end, in ``pool_slots`` too (``staged/pool_slots_max``: all of them, as a stage ended).
         cap = getattr(self.env, "pool_capacity", None)
         self.last.update({"pool_slots": float(self._pool_peak),
                           "pool_slots_max": float(max(self._pool_peak, self.last.get("staged/pool_slots_max", 0.0))),
@@ -6752,7 +7212,7 @@ class Lookahead:
     def _reset_paid(self) -> None:
         """The per-call counters of the line steps that paid the elite bonus, the potion tax, the key and boss bonuses, and of
         the macro lines a FORFEIT end closed, at 0 (`improve`'s start; the flush's, `flush_async`)."""
-        self._elite_paid = self._tax_paid = self._key_paid = self._boss_paid = self._forfeit_closed = 0
+        self._elite_paid = self._tax_paid = self._key_paid = self._boss_paid = self._forfeit_closed = self._judge_n = 0
 
     def _paid_stats(self, stats: dict) -> None:
         """The counters of `_reset_paid` into ``stats``, each where its setting is on: ``elite_bonus_rows`` (the annealed elite
@@ -6769,6 +7229,8 @@ class Lookahead:
             stats["boss_bonus_rows"] = float(self._boss_paid)
         if self.key_forfeit:
             stats["macro/closed_forfeit"] = float(self._forfeit_closed)
+        if self.w_judge is not None:  # (the W judge: the macro waves' rows it valued, module docs of that name)
+            stats["macro/judge_rows"] = float(self._judge_n)
 
     @property
     def _act_split(self) -> bool:
@@ -6845,6 +7307,17 @@ class Lookahead:
         ``skip`` takes such a row out); beside ``macro_one_world``, ``macro_world_check``, the adaptive expansion
         (``macro_k_max``) and ``macro_async`` (not built beside them: no stage that passes a mask runs them); without an
         out-of-combat kind searched."""
+        return _run(self._improve_call_gen(ring, slot, ml, v_root, skip, options=options))
+
+    def _improve_call_gen(
+        self, ring: dict[str, np.ndarray], slot: int, ml: torch.Tensor, v_root: torch.Tensor, skip: np.ndarray | None = None,
+        options: np.ndarray | None = None, clear: bool = True, staged: "Staged | None" = None,
+    ):
+        """`_improve_call` as a generator (`_interleave`): it yields where its line sets do (nowhere where no out-of-combat kind
+        is searched, nor under ``macro_async``) and returns the scores. ``clear`` False leaves the pool to the caller (a later
+        stage of the staged macro search beside stage 1's lines). ``staged`` (stage 1's call: module docs "The staged macro
+        search"): the later stages run as the macro set's continuation, beside the fights' lines (`_macro_staged_gen`), their
+        record left in ``_staged_rec`` for `Staged.finish`."""
         if options is not None:
             options = np.asarray(options, dtype=bool)
             if options.shape != tuple(ring["mask"][slot].shape):
@@ -6860,7 +7333,7 @@ class Lookahead:
         self._roots(v_root)  # the roots' values on their way to the host: the lines' fallback (speed track C2)
         self._root_logits_d2h(ml)  # with an expansion on, the roots' logits too: its rules' prior (`_root_logits`)
         if self.macro_kinds is None:  # no out-of-combat kind searched: the combat search alone, as before stage 3
-            if self.refused_surrogate:
+            if self.refused_surrogate or self.combat_sure is not None:  # (the sure roots are flagged too)
                 self.last_unsearched = np.zeros(self.n, dtype=bool)
             score = self._improve(ring, slot, ml, v_root, skip)
             qfull, legal = self._combat if self._combat is not None else (torch.zeros_like(ml), torch.zeros_like(ml, dtype=torch.bool))
@@ -6903,10 +7376,16 @@ class Lookahead:
         if macro.any():
             gens.insert(0, self._macro_gen(ring, slot, ml, v_root, np.flatnonzero(macro), seeds, mstats, g=self.groups, clear=False,
                                            **({} if options is None else {"options": options})))
+        if staged is not None:  # the staged macro search's later stages, once stage 1's macro lines are in, beside the fights'
+            if macro.any():
+                gens[0] = self._macro_staged_gen(gens[0], staged, ring, slot, ml, v_root)
+            else:  # (no root: their draws alone)
+                self._staged_rec = _run(staged.stages_gen(ring, slot, ml, v_root, None))
         times, alone = [0.0] * len(gens), [0.0] * len(gens)
-        out = _run(_interleave(gens, times, alone))
+        out = yield from _interleave(gens, times, alone)
         self._sync("improve_diag")
-        self._pool_clear()
+        if clear:
+            self._pool_clear()
         score, found = out[-1], (out[0] if macro.any() else None)
         stats, combat = {**self.last, **mstats}, self._combat
         legal = torch.zeros_like(ml, dtype=torch.bool) if combat is None else combat[1]
@@ -6915,17 +7394,12 @@ class Lookahead:
         act = None  # the acting score where it differs from the target's (the acting temperature, module docs)
         if found is not None:  # the out-of-combat rows' scores (out of place: `score` may be `ml` itself)
             envs, q_m, legal_m = found
-            envs_t = self._to_dev(envs)
+            envs_t, prior, q_t, rows_m = self._macro_rows(ml, found)
             valued = (envs_t, legal_m if self._macro_valued is None else self._macro_valued)  # None: every legal option
-            # l / T + beta * q on the legal options (the prior temperature, module docs; T 1: l itself, the score of before);
-            # q~ in q's place under the macro cutoff (module docs "The macro cutoff (delta)"; delta 0: q_m itself), in the
-            # target and the acting rows alike; ``qfull`` (`q_legal`) and the root value keep the raw q.
-            prior = ml[envs_t] if self.macro_prior_temp == 1.0 else ml[envs_t] / self.macro_prior_temp
-            q_t = self._cut_q(q_m, legal_m)
             if self._act_split:  # the acting rows, l / T_act + beta * q, built as the target's (a where on the mask) on the
                 # combat search's scores (every row but the macro roots' is the target's)
                 act = score.index_put((envs_t,), self._act_rows(ml[envs_t], legal_m, q_t))
-            score = score.index_put((envs_t,), torch.where(legal_m, prior + self.macro_beta * q_t, ml[envs_t]))
+            score = score.index_put((envs_t,), rows_m)
             qfull = qfull.index_put((envs_t,), q_m)
             legal = legal.index_put((envs_t,), legal_m)
             self._delta_stats(stats, ml[envs_t], prior, score[envs_t], (score if act is None else act)[envs_t])
@@ -6969,6 +7443,31 @@ class Lookahead:
         self.last_root_value = self._root_value(score if act is None else act, qfull, legal, valued)
         self.last_act_score = score if act is None else act
         return score
+
+    def _macro_rows(self, ml: torch.Tensor, found: tuple) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """The out-of-combat roots' rows of a call's score from the macro lines' result ``found`` (`_macro_gen`'s: the envs,
+        their q and their options): ``(envs_t, prior, q_t, rows)``. ``rows``: ``l / T + beta * q`` on the legal options (the
+        prior temperature, module docs; T 1: l itself, the score of before), ``ml`` elsewhere; q~ in q's place under the macro
+        cutoff (module docs "The macro cutoff (delta)"; delta 0: q itself), in the target and the acting rows alike (`q_legal`
+        and the root value keep the raw q)."""
+        envs, q_m, legal_m = found
+        envs_t = self._to_dev(envs)
+        prior = ml[envs_t] if self.macro_prior_temp == 1.0 else ml[envs_t] / self.macro_prior_temp
+        q_t = self._cut_q(q_m, legal_m)
+        return envs_t, prior, q_t, torch.where(legal_m, prior + self.macro_beta * q_t, ml[envs_t])
+
+    def _macro_staged_gen(self, gen, staged: "Staged", ring, slot: int, ml: torch.Tensor, v_root: torch.Tensor):
+        """Stage 1's macro lines ``gen`` (`_macro_gen`), then the staged macro search's later stages on their result
+        (`Staged.stages_gen`), as one line set of the call's interleave: the later stages need the macro lines alone, so they
+        run beside the fights' lines instead of after them. Leaves their record in ``_staged_rec``; returns ``gen``'s
+        result."""
+        found = yield from gen
+        rows = None
+        if found is not None:
+            _, _, _, score = self._macro_rows(ml, found)
+            rows = (found[1], score, found[2])
+        self._staged_rec = yield from staged.stages_gen(ring, slot, ml, v_root, rows, clear=False)
+        return found
 
     def _root_value(
         self, score: torch.Tensor, qfull: torch.Tensor, legal: torch.Tensor, valued: tuple[torch.Tensor, torch.Tensor] | None = None
@@ -7169,8 +7668,10 @@ class Lookahead:
             par_l, act_l = par[lo], act[lo]
         parents = roots[par_l, np.tile(worlds, len(par))]
         # The errored children's fallback: their roots' values (`_root_values`).
+        root_turn = ring["scalars"][slot][:, self.col_turn][par_l]
         w1 = self._expand(parents, act_l, _take(self.h0, par_l), _take(self.paid, par_l), ("root", par_l), g=g,
-                          parent_turn=ring["scalars"][slot][:, self.col_turn][par_l],
+                          parent_turn=root_turn, **(self._skip_exits(root_turn) if self.horizon == "turn" else {}),
+                          **({"parent_cards": ring["scalars"][slot][:, self.col_cards][par_l]} if self.card_cost > 0 else {}),
                           **self._exit_envs(par_l, ring["potions"][slot][par_l] if "potions" in ring else None),
                           **self._tax_root(ring, slot, par_l), **self._key_root(ring, slot, par_l))
         out = {"plies": 0, "boundary": 0, "forced": 0, "left": 0, "errors": int(w1["err"].sum()), "w1": w1}
@@ -7186,6 +7687,49 @@ class Lookahead:
             qfull[par_t, act_t] = q_t if W == 1 else q_t.view(len(par), W).nanmean(1) if pw else q_t.view(len(par), W).mean(1)
         out["q"], out["q_t"] = q_line, q_t
         return out
+
+    def _sure_gen(self, ring, slot: int, ml: torch.Tensor, envs: np.ndarray, hard_env: np.ndarray | None, det: np.ndarray):
+        """The probe of the sure roots (module docs "The sure roots of the combat search"): the greedy action of each combat
+        root ``envs`` on its first k worlds (``det``: the call's seeds, its first k columns), one line set per block as the
+        search's own first sets (the regular roots in `_partition`'s, the hard ones in theirs with their turns and ply bound).
+        Returns bool ``[N]``, the roots whose mean value over their valued worlds is above the threshold; the counts go to
+        ``_sure_stats``. A root the determinizer refuses is not probed (the search below refuses it by its own rule). Its slots
+        are the pool's until the call's end. A generator (`_interleave`)."""
+        above, k = self.combat_sure["above"], self.combat_sure["k"]
+        sure = np.zeros(self.n, dtype=bool)
+        roots = np.zeros((self.n, k), dtype=np.uint32)
+        ids, failed_idx = self.env.pool_roots(np.repeat(envs, k), det[envs, :k].reshape(-1), strict=False)
+        roots[envs] = ids.reshape(-1, k)
+        par = np.delete(envs, np.unique(np.asarray(failed_idx, dtype=np.int64) // k)) if len(failed_idx) else envs
+        act = self._root_logits(ml)[par].argmax(1)
+        is_hard = np.zeros(len(par), dtype=bool) if hard_env is None else hard_env[par]
+        reg, hrd = np.flatnonzero(~is_hard), np.flatnonzero(is_hard)
+        worlds = np.arange(k)
+        sets, idx = [], []
+        if len(reg):
+            for g, p in enumerate(self._partition(par[reg])):
+                idx.append(reg[p])
+                sets.append(self._lines_gen(ring, slot, roots, par[reg[p]], act[reg[p]], None, None, None, g, worlds, write=False, det=det))
+        if len(hrd):
+            idx.append(hrd)
+            sets.append(self._lines_gen(ring, slot, roots, par[hrd], act[hrd], None, None, None, self.g_hard, worlds, write=False,
+                                        turns=self.combat_hard["turns"], max_plies=self.combat_hard["plies"], det=det))
+        times = [0.0] * len(sets)
+        outs = yield from _interleave(sets, times, [0.0] * len(sets))
+        p = np.full(len(par), np.nan)
+        for i, o in zip(idx, outs):
+            q = o["q"].reshape(len(i), k).astype(np.float64)
+            n = (~np.isnan(q)).sum(1)
+            p[i] = np.where(n > 0, np.nansum(q, 1) / np.maximum(n, 1), np.nan)
+        sure[par[p > above]] = True  # (a NaN, no valued world, is above nothing)
+        valued = ~np.isnan(p)
+        self._sure_stats = {"combat_sure/roots": float(len(par)), "combat_sure/skipped": float(sure.sum()),
+                            "combat_sure/lines": float(len(par) * k), "combat_sure/plies": float(sum(o["plies"] for o in outs)),
+                            "combat_sure/p_sum": float(p[valued].sum()), "combat_sure/p_lines": float(valued.sum()),
+                            "combat_sure/s": float(sum(times))}
+        if self.line_diag:  # (the diagnostic's records are the search's lines alone)
+            self.last_line_close = []
+        return sure
 
     def _improve_gen(
         self, ring: dict[str, np.ndarray], slot: int, ml: torch.Tensor, v_root: torch.Tensor, exclude: np.ndarray | None = None,
@@ -7209,6 +7753,7 @@ class Lookahead:
         self._take_stats = {}
         self._took = np.zeros(mask.shape, dtype=bool) if self.take_kills and self.horizon == "turn" else None
         self._turns_charged = 0
+        self._cards_charged = 0
         self._exit_stats = {}
         self._charge_stats = {}
         self._bound_stats = {}  # (v_rows "turn_start": the lines that played on past their ply bound)
@@ -7238,6 +7783,22 @@ class Lookahead:
         if W > 1:
             det = (det + np.arange(W, dtype=np.uint64)[None, :] * np.uint64(WORLD_STRIDE)) & np.uint64((1 << 63) - 1)
         envs = np.flatnonzero(allowed) if skipped or exclude is not None else np.arange(self.n)
+        self._sure_stats = {}
+        if self.combat_sure is not None:
+            # The sure roots (module docs "The sure roots of the combat search"): probed on their greedy action, out of the
+            # search above the threshold (their rows keep the policy's logits); the others as if there were no probe.
+            sure = yield from self._sure_gen(ring, slot, ml, np.unique(par), hard_env, det)
+            if sure.any():
+                self.last_unsearched[sure] = True
+                mask[sure] = 0
+                keep = ~sure[par]
+                par, act, envs = par[keep], act[keep], envs[~sure[envs]]
+                k = len(par)
+                if k == 0:
+                    if clear:
+                        self._pool_clear()
+                    self.last = {"children": 0, "skipped_kinds": float(skipped), **self._sure_stats}
+                    return ml
         roots = np.zeros((self.n, W), dtype=np.uint32)
         if hard_env is None:
             ids, failed_idx = self.env.pool_roots(np.repeat(envs, K), det[envs, :K].reshape(-1), strict=False)
@@ -7474,7 +8035,7 @@ class Lookahead:
                     c_np, si_np, b_np = c.cpu().numpy(), si.cpu().numpy(), b.cpu().numpy()
                     w2 = self._expand(
                         w1["ids"][c_np][si_np], b_np, w1["h0"][c_np][si_np], w1["paid"][c_np][si_np], w1["v"][c_np][si_np],
-                        wave=("combat2", 0), parent_turn=w1["turn"][c_np][si_np],
+                        wave=("combat2", 0), parent_turn=w1["turn"][c_np][si_np], **self._cards_kw(w1, c_np[si_np]),
                         **self._exit_envs(par[c_np][si_np], (w1, c_np[si_np])),
                         **self._chg_kw(w1, c_np[si_np]), **self._tax_kw(w1, c_np[si_np]), **self._key_kw(w1, c_np[si_np]),
                     )
@@ -7536,6 +8097,8 @@ class Lookahead:
             self.last["free_kill_penalized"] = float(penalized)
         if self.turn_cost > 0:  # line steps charged the combat turn cost (turns passed)
             self.last["turns_charged"] = float(self._turns_charged)
+        if self.card_cost > 0:  # the cards the lines' steps paid for (the card play cost)
+            self.last["cards_charged"] = float(self._cards_charged)
         if self.exit_snap is not None:  # the combat exit term: the leaves priced, without a snapshot, passed again
             self.last.update({k: self._exit_stats.get(k, 0.0) for k in ("exit/priced", "exit/no_snapshot", "exit/pass_rows")})
             if self.exit_w is not None:  # (the separate W in the combat exit term: the rows passed through it)
@@ -7550,7 +8113,8 @@ class Lookahead:
         if self.combat_v_net is not None:
             # The win-probability mode (module docs): the call's counts (``combat_v/*``, ``reroll/*``: the line sets' sums),
             # the rows V's passes ran (the distinct ones) and the root actions without a valued world.
-            self.last.update({**self._pw_stats, "combat_v/run": float(self._cv_distinct), "combat_v/unvalued_options": float(err_opt.sum())})
+            self.last.update({**self._pw_stats, "combat_v/run": float(self._cv_distinct), "combat_v/unvalued_options": float(err_opt.sum()),
+                              **self._sure_stats})  # (``combat_sure/*``: nothing without the setting)
         if self._took is not None:  # the lines that took a free kill, and the root targets' mass on them
             took = self._to_dev(self._took) & legal
             rows = took.any(-1)
@@ -7708,7 +8272,10 @@ class Staged:
     (``screen``, None with the screen off, and ``confirm``, the last stage: ``base``'s settings with the stage's K, floors
     ahead and beta from ``spec``, `parse_staged`'s dict, the +M close in the place of ``base``'s close rule, a ceiling of
     at least `AHEAD_CEILING`, one K, every world of every option, no log), the three streams (`__init__`), and the last
-    call's record (``last``). `run` is called by `Lookahead.improve` after the regular call."""
+    call's record (``last``). `Lookahead.improve` runs the later stages beside its own call's lines (`stages_gen`, the macro
+    set's continuation in the call's interleave: `Lookahead._macro_staged_gen`), then `finish`; `run` is the two after the
+    whole call, as before 2026-12-21 (the tests' reference, `Lookahead._staged_after`: each stage has a `Lookahead`, a stream
+    and output blocks of its own, so its lines and their batches are the same either way)."""
 
     def __init__(self, base: "Lookahead", spec: dict):
         self.base, self.spec = base, dict(spec)
@@ -7721,7 +8288,7 @@ class Staged:
         base.macro_rng = np.random.default_rng(streams[0])
         common = {**base.settings, "macro_staged": None, "expert": None, "macro_k_kinds": None, "macro_k_max": 0,
                   # (the win-probability mode of the combat search is stage 1's alone: the later stages root no combat row)
-                  "combat_v_net": None, "combat_w_net": None, "combat_rerolls": None,
+                  "combat_v_net": None, "combat_w_net": None, "combat_rerolls": None, "combat_sure": None,
                   # (the +M close alone: the base's own close rule, its one world and its world check are stage 1's)
                   "macro_one_room": False, "macro_waypoint": False, "macro_fork": False, "macro_one_world": False,
                   "macro_world_check": False,
@@ -7750,22 +8317,25 @@ class Staged:
         """The later stages' ``(name, Lookahead)``, in their order: the screen (unless off), the confirmation."""
         return ([("screen", self.screen)] if self.screen is not None else []) + [("confirm", self.confirm)]
 
-    def _stage(self, la: "Lookahead", ring, slot: int, ml: torch.Tensor, v_root: torch.Tensor, roots: np.ndarray,
-               options: np.ndarray | None) -> dict:
+    def _stage_gen(self, la: "Lookahead", ring, slot: int, ml: torch.Tensor, v_root: torch.Tensor, roots: np.ndarray,
+                   options: np.ndarray | None, clear: bool = True):
         """One later stage on the roots ``roots`` (env indices) under the option mask ``options`` (None: every legal option):
         its `Lookahead._improve_call` with every other row skipped (so no combat root, and the stage's draw of N x K as at
         every call). Returns the stage's numbers at the roots it searched (``envs``, ascending: ``roots`` but those its
         determinizer refused): ``options`` (the options expanded), ``q``, ``score`` (the call's rows: ``l / T + beta * q``
         at the options) and ``valued`` (the options with a searched q), host arrays ``[r, 256]``; ``rows_t``, the acting
         rows on the device (the scores at the options, ``NEG`` elsewhere); ``envs_t``; and ``lines``, ``plies``,
-        ``stats`` (its ``macro/*`` diagnostics), ``s`` and ``pool`` (its pool slots' peak)."""
+        ``stats`` (its ``macro/*`` diagnostics), ``s`` (from its start to its end, other line sets' turns between included)
+        and ``pool`` (its pool slots' peak; ``clear`` False, the pool shared with the call's other lines and left to the
+        caller: every live slot as it ended). A generator (`_interleave`)."""
         t0 = time.perf_counter()
         skip = np.ones(la.n, dtype=bool)
         skip[roots] = False
         la._pool_peak = 0
         la._reset_paid()
-        score = la._improve_call(ring, slot, ml, v_root, skip, options=options)
-        out = {"envs": np.zeros(0, dtype=np.int64), "lines": 0.0, "plies": 0.0, "stats": {}, "pool": float(la._pool_peak)}
+        score = yield from la._improve_call_gen(ring, slot, ml, v_root, skip, options=options, clear=clear)
+        out = {"envs": np.zeros(0, dtype=np.int64), "lines": 0.0, "plies": 0.0, "stats": {},
+               "pool": float(la._pool_peak if clear else self.base._pool_live())}
         lm = la.last_macro
         if lm is not None and len(lm["envs"]):
             envs = np.asarray(lm["envs"], dtype=np.int64)
@@ -7791,16 +8361,37 @@ class Staged:
 
     @torch.no_grad()
     def run(self, ring: dict[str, np.ndarray], slot: int, ml: torch.Tensor, v_root: torch.Tensor, score: torch.Tensor) -> torch.Tensor:
-        """After stage 1's call (``score`` its returned scores; the base's `q_legal` and ``last_macro`` its numbers): the
+        """The later stages after the whole of stage 1's call (``score`` its returned scores; the base's `q_legal` and
+        ``last_macro`` its numbers), each holding the pool alone: `stages_gen` run to its end, then `finish`."""
+        lm, rows = self.base.last_macro, None
+        if lm is not None and len(lm["envs"]):
+            envs_t = self.base._to_dev(np.asarray(lm["envs"], dtype=np.int64))
+            q_all, legal_all = self.base.q_legal()
+            rows = (q_all[envs_t], score[envs_t], legal_all[envs_t])
+        return self.finish(score, _run(self.stages_gen(ring, slot, ml, v_root, rows)))
+
+    def finish(self, score: torch.Tensor, rec: dict) -> torch.Tensor:
+        """The acting scores ``[N, 256]`` (`Lookahead.last_act_score`) from stage 1's returned ``score`` and the later stages'
+        record ``rec`` (`stages_gen`): out of place (``score`` may be ``ml`` itself), the policy's own rows at every root of
+        stage 1, then the last stage's where it acts. Writes ``last`` and the ``staged/*`` diagnostics into the base's ``last``."""
+        for envs_t, rows_t in rec["puts"]:
+            score = score.index_put((envs_t,), rows_t)
+        self.last = rec["last"]
+        self.base.last.update(rec["stats"])
+        return score
+
+    def stages_gen(self, ring: dict[str, np.ndarray], slot: int, ml: torch.Tensor, v_root: torch.Tensor, rows, clear: bool = True):
+        """On stage 1's macro roots (the base's ``last_macro``; ``rows``: their q, their rows of its scores and their options,
+        ``[R, 256]`` on the device; None: no root): the
         send rule and the leaders from stage 1's q, the screen on the roots sent, the confirmation where a challenger
-        leads (module docs "The staged macro search"), each a masked `Lookahead._improve_call` of its stage. Returns the
-        acting scores ``[N, 256]`` (`Lookahead.last_act_score`): ``score`` with each of stage 1's roots' rows replaced, by
+        leads (module docs "The staged macro search"), each a masked `Lookahead._improve_call_gen` of its stage (``clear``
+        its). A generator (`_interleave`). Returns the record `finish` takes: ``puts``, the rows that replace stage 1's in the
+        acting scores: at each of stage 1's roots
         ``ml``'s own row (the policy's argmax, greedy) unless the switch is confirmed at the root (the challenger's score
-        above greedy's, strictly), then by the confirmation's scores at its two options, ``NEG`` elsewhere (its argmax:
-        the challenger); with the screen off by the last stage's scores at every legal option wherever it ran (its
-        argmax, the plain search's row). Writes
-        ``last`` and the ``staged/*`` diagnostics into the base's ``last``; each later stage draws its seeds, at a call
-        without a root of its too (`_burn`)."""
+        above greedy's, strictly), then the confirmation's scores at its two options, ``NEG`` elsewhere (its argmax:
+        the challenger); with the screen off the last stage's scores at every legal option wherever it ran (its
+        argmax, the plain search's row); ``last`` and ``stats`` (the ``staged/*`` diagnostics). Each later stage draws its
+        seeds, at a call without a root of its too (`_burn`)."""
         t0 = time.perf_counter()
         b, sp = self.base, self.spec
         if getattr(b, "elite_bonus", 0.0) or getattr(b, "potion_tax", 0.0) or b.key_bonus is not None or b.boss_bonus is not None:
@@ -7808,20 +8399,20 @@ class Staged:
                                "set_potion_tax, set_key_bonus, set_boss_bonus) are not passed to its later stages")
         stats = {f"staged/{k}": 0.0 for k in STAGED_COUNTS}
         stats.update({"staged/screen_s": 0.0, "staged/confirm_s": 0.0, "staged/pool_slots_max": 0.0})
-        self.last = None
-        act = score
+        self.last = None  # (`finish` writes the call's)
+        last, puts, shape = None, [], tuple(ml.shape)
         ran = {name: False for name, _ in self.stages()}
         lm = b.last_macro
-        if lm is not None and len(lm["envs"]):
+        if rows is not None and lm is not None and len(lm["envs"]):
             envs = np.asarray(lm["envs"], dtype=np.int64)  # stage 1's roots, ascending
+            q_rows, score_rows, legal_rows = rows
             R, rr = len(envs), np.arange(len(envs))
             envs_t = b._to_dev(envs)
-            q_all, legal_all = b.q_legal()
             ml_rows = ml[envs_t]
             prior_t = ml_rows if b.macro_prior_temp == 1.0 else ml_rows / b.macro_prior_temp  # (the score's prior, l / T)
-            host = torch.stack([prior_t, q_all[envs_t], score[envs_t]]).cpu().numpy()  # (float32, as the search holds them)
+            host = torch.stack([prior_t, q_rows, score_rows]).cpu().numpy()  # (float32, as the search holds them)
             prior, q1, s1 = host[0], host[1], host[2]
-            legal = legal_all[envs_t].cpu().numpy()
+            legal = legal_rows.cpu().numpy()
             g = ml_rows.argmax(-1).cpu().numpy().astype(np.int64)  # greedy: the prior's argmax (the first index at a tie)
             # The send rule (module docs): stage 1's gap, float64 arithmetic on its float32 q.
             other = legal.copy()
@@ -7851,11 +8442,11 @@ class Staged:
                 go = np.zeros(R, dtype=bool)
                 ask = sent & (n_lead > 0)  # (a root with no other legal option has nothing to screen)
                 if ask.any():
-                    opt = np.zeros(legal_all.shape, dtype=bool)
+                    opt = np.zeros(shape, dtype=bool)
                     opt[envs[ask], g[ask]] = True
                     at, col = np.nonzero(leaders[ask] >= 0)
                     opt[envs[ask][at], leaders[ask][at, col]] = True
-                    res = self._stage(self.screen, ring, slot, ml, v_root, envs[ask], opt)
+                    res = yield from self._stage_gen(self.screen, ring, slot, ml, v_root, envs[ask], opt, clear)
                     ran["screen"] = True
                     pos = np.searchsorted(envs, res["envs"])  # the screened roots' places among stage 1's
                     lost = ask.copy()
@@ -7881,11 +8472,11 @@ class Staged:
                     stats.update({f"staged/screen/{k}": v for k, v in res["stats"].items()})
                     go = led.copy()
                     if go.any():
-                        opt_c = np.zeros(legal_all.shape, dtype=bool)
+                        opt_c = np.zeros(shape, dtype=bool)
                         opt_c[envs[go], g[go]] = True
                         opt_c[envs[go], chal[go]] = True
             if go.any():
-                res = self._stage(self.confirm, ring, slot, ml, v_root, envs[go], opt_c)
+                res = yield from self._stage_gen(self.confirm, ring, slot, ml, v_root, envs[go], opt_c, clear)
                 ran["confirm"] = True
                 pos = np.searchsorted(envs, res["envs"])
                 lost = go.copy()
@@ -7909,29 +8500,28 @@ class Staged:
                               "staged/confirm_plies": float(res["plies"]), "staged/confirm_s": res["s"],
                               "staged/pool_slots_max": max(stats["staged/pool_slots_max"], res["pool"])})
                 stats.update({f"staged/confirm/{k}": v for k, v in res["stats"].items()})
-            # The acting rows (out of place: ``score`` may be ``ml`` itself): the policy's own at every root of stage 1; the
+            # The acting rows (`finish`): the policy's own at every root of stage 1; the
             # confirmation's where it confirmed the switch (its scores at the two options, the challenger's the larger); with
             # the screen off the last stage's wherever it ran (the plain search's rows).
-            act = score.index_put((envs_t,), ml_rows)
+            puts.append((envs_t, ml_rows))
             if rec_c is not None:
                 rows = np.arange(len(pos)) if self.screen is None else np.flatnonzero(action[pos] != g[pos])
                 if len(rows):
                     rows_t = b._to_dev(rows)
-                    act = act.index_put((res["envs_t"][rows_t],), res["rows_t"][rows_t])
+                    puts.append((res["envs_t"][rows_t], res["rows_t"][rows_t]))
             stats["staged/roots"] = float(R)
             for code, name in enumerate(STAGED_STATUS):
                 stats[f"staged/{name}"] = float((status == code).sum())
             stats.update({"staged/sent": float(sent.sum()), "staged/sent_gap": float((sent & by_gap).sum()),
                           "staged/sent_kind": float((sent & by_kind).sum()), "staged/refused": float(refused)})
-            self.last = {"envs": envs, "kind": kind, "act": act_no, "g": g, "legal": legal, "prior": prior, "q": q1, "score": s1,
-                         "gap": gap, "by_gap": by_gap, "by_kind": by_kind, "sent": sent, "leaders": leaders, "screen": rec_s,
-                         "challenger": chal, "led": led, "confirm": rec_c, "status": status, "action": action}
+            last = {"envs": envs, "kind": kind, "act": act_no, "g": g, "legal": legal, "prior": prior, "q": q1, "score": s1,
+                    "gap": gap, "by_gap": by_gap, "by_kind": by_kind, "sent": sent, "leaders": leaders, "screen": rec_s,
+                    "challenger": chal, "led": led, "confirm": rec_c, "status": status, "action": action}
         for name, la in self.stages():
             if not ran[name]:
                 self._burn(la)
         stats["staged/s"] = time.perf_counter() - t0
-        b.last.update(stats)
-        return act
+        return {"puts": puts, "last": last, "stats": stats}
 
     @staticmethod
     def totals(acc: dict[str, float]) -> dict[str, int]:
@@ -8091,7 +8681,7 @@ class _Cohort:
 
     __slots__ = ("cid", "t", "call", "su", "ml_t", "ml_np", "ml_src", "v_np", "v_src", "tax", "key", "h0", "paid", "lo", "lk", "le",
                  "q", "length", "reason", "fp", "fights", "stood", "at_eb", "err", "open", "phase", "expanded", "would", "n1", "lines2", "w1",
-                 "w1_base", "root_ids", "wpp", "wpn", "wpyp", "ract", "forka", "wplog", "lout", "lheart")
+                 "w1_base", "root_ids", "wpp", "wpn", "wpyp", "ract", "forka", "wplog", "lout", "lheart", "row")
 
     def __init__(self, cid: int, t: int, call: int, su: dict, dyn: bool, wp: bool = False, fork: bool = False, log: bool = False):
         self.cid, self.t, self.call, self.su = cid, t, call, su
@@ -8122,6 +8712,7 @@ class _Cohort:
         self.w1, self.w1_base = None, 0
         self.ml_t = self.ml_np = self.ml_src = self.v_np = self.v_src = self.h0 = self.paid = self.root_ids = None
         self.tax = self.key = {}
+        self.row = None  # the call's ring and slot (the W judge at an errored root option: `Lookahead._root_spec`)
 
     def extend(self, lo2: np.ndarray, lk2: np.ndarray, le2: np.ndarray) -> None:
         """The expansion's second set appended to the line table (its per-line arrays at their birth values)."""
@@ -8169,6 +8760,10 @@ class MacroAsync:
         # The output blocks: the in-place waves' (lockstep's macro block) and the wave 1s' apart, since a wave 1 is launched
         # while an in-place wave may still be in flight (a block is written by the pool only once its last wave was waited for).
         self.g_wave, self.g_w1 = la.groups, la.groups + 1
+        # Wave one has its own buffer. The two in-place buffers alternate only
+        # while we need the previous public rows to recover a deferred W.
+        self._parent_w = None
+        self._spare = la.groups + 3  # groups + 2 belongs to the hard combat set
         self._cid = 0
         self._reset()
 
@@ -8263,7 +8858,8 @@ class MacroAsync:
         # tax tracker's flags with the envs): the wave 1s of both sets take theirs from here.
         co.h0, co.paid = _take(la.h0, envs), _take(la.paid, envs)
         co.tax, co.key = la._tax_root(ring, slot, envs, macro=True), la._key_root(ring, slot, envs, macro=True)
-        self._launch_w1(co, su["roots"][su["j"][co.lo], co.lk], su["a"][co.lo], co.lo, ("root", co.le))
+        co.row = (ring, slot)
+        self._launch_w1(co, su["roots"][su["j"][co.lo], co.lk], su["a"][co.lo], co.lo, la._root_spec(ring, slot, co.le))
         # The roots' slots: the first sets' are cloned (`pool_expand` returned with the children made) and released now; the
         # expansion's extra worlds (K to M - 1) stay until the cohort's first sets close (`_settle`: cloned by the second set's
         # wave 1, or released unused).
@@ -8325,7 +8921,8 @@ class MacroAsync:
         """The engine's turns (`_interleave`): each tests the budget rule (``budget``: after a launch, before the resolve: the
         rule's counts only shrink across one, so this launches at most one wave more than a check after it would), absorbs
         the wave in flight and the fresh wave 1s, settles and finalizes cohorts, and launches the next wave over every open
-        line (``budget`` False: until nothing is open); it yields after each launch (and while only fresh wave 1s wait for
+        line (``budget`` False: until nothing is open). It may pause once during a launch to let combat advance,
+        without rechecking the budget until that launch is complete. It yields after each launch (and while only fresh wave 1s wait for
         their passes). A wave launched by the call's last turn stays in flight, never waited for in its call (resolved by the
         next call's first turn, or the flush's); a fresh wave 1 may stay unmerged the same way (`_launch_w1` resolves it
         before its block is written again)."""
@@ -8339,7 +8936,12 @@ class MacroAsync:
                     break
                 yield  # the fresh wave 1s' passes run (and the combat set takes a turn)
                 continue
-            if not self.launch():  # every open line stopped at the cap or the ceiling: nothing to step
+            # Only a complete launch advances the budget rule. The flush runs without combat.
+            if budget and self.la.macro_interleave:
+                started = yield from self._launch(True)
+            else:
+                started = self.launch()
+            if not started:  # every open line stopped at the cap or the ceiling
                 continue
             launched = True
             yield
@@ -8427,6 +9029,10 @@ class MacroAsync:
         self._host_s += time.perf_counter() - t0
 
     def launch(self) -> bool:
+        """Finish one launch in this turn."""
+        return _run(self._launch(False))
+
+    def _launch(self, interleave: bool) -> Generator[None, None, bool]:
         """The next in-place wave over every open line (`_to_combat_start_gen`'s turn: the lines at the cap or the ceiling
         valued where they stand and closed first; the rest stepped by the policy's next action, `Lookahead._expand` in place,
         the wave left in flight as ``pending``). False when every open line stopped (nothing launched)."""
@@ -8485,16 +9091,62 @@ class MacroAsync:
         kw = {}
         if rollout and la.chains != "semi" and la.turn_cost > 0:  # the step chain: a fight's steps pay the combat turn cost
             kw["parent_turn"] = o.turn
+        if rollout and la.chains != "semi" and la.card_cost > 0:
+            raise RuntimeError("the card play cost (card_cost) is not built for the asynchronous macro lines under the step chain "
+                               "(their walker keeps no count of a line's cards); use --chains semi, where the macro chain's "
+                               "reward has no combat cost, or --search-macro-async 0")
         if getattr(la, "potion_tax", 0.0) and la.chains != "semi":  # `_tax_kw`'s rows: the lines' own turn and hallway flag
             kw["tax_parent"] = (o.turn, o.hall)
         if la._pays_keys(True) and o.keys is not None:  # `_key_kw`'s rows
             kw["key_parent"] = o.keys
         self._host_s += time.perf_counter() - t0
-        self.pending = la._expand(o.slot, o.act, o.h0, o.paid, o.v, in_place=True, split=rollout or o.n > MACRO_WHOLE_MAX, g=self.g_wave,
-                                  wave=("macro", 1), **kw)
+        # In this walker a fight continues through its last in-combat decision.
+        # Waypoints and cap closes are out of combat. The ceiling uses a stored
+        # waypoint or just rewards. Only an error or blank *next* child could
+        # require the value at an in-combat parent.
+        if (getattr(la, "pool_skip_unused", False) and la.amp_leaf and la.pin and rollout
+                and la.macro_waypoint and la.macro_one_pass and la.macro_stack == "macro"
+                and not la._map_close and not la.macro_wp_log and la._rollout_rooms is None and la.macro_w_net is None
+                and o.n > 4096):
+            runner = getattr(getattr(la.agent, "_orig_mod", la.agent), "static", None)
+            if runner is not None and getattr(runner, "can_defer_w", lambda: False)():
+                kw["deferred"] = []
+        kw.update(in_place=True, split=rollout or o.n > MACRO_WHOLE_MAX, g=self.g_wave, wave=("macro", 1))
+        if interleave:
+            self.pending = yield from la._expand_chunks(o.slot, o.act, o.h0, o.paid, o.v, interleave=True, **kw)
+        else:
+            self.pending = la._expand(o.slot, o.act, o.h0, o.paid, o.v, **kw)
+        if self._parent_w is not None:
+            self._recover_parent_w(self.pending)
+            self._parent_w = None
+        if kw.get("deferred"):
+            # The line identifiers survive compaction, new cohorts and slot reuse.
+            # append and compact replace both arrays without modifying the old ones.
+            self._parent_w = o.cid, o.line, la._blocks[self.g_wave], kw["deferred"]
+            self.g_wave, self._spare = self._spare, self.g_wave
         self._waves += 1
         self._rows += o.n
         return True
+
+    def _recover_parent_w(self, w: _Wave) -> None:
+        """Before resolving a failed child, evaluate its original parent chunk.
+        This updates both the open rows and the fallback that _resolve reads.
+        There is no asynchronous copy from this buffer left when we reuse it.
+        """
+        o, la = self.open, self.la
+        need = np.flatnonzero((w["err"] | w["_blank"]) & (o.turn > 0))
+        if len(need) == 0:
+            return
+        assert w["_vfb"] is o.v
+        cid, line, block, spans = self._parent_w
+        old = {(int(c), int(l)): i for i, (c, l) in enumerate(zip(cid, line))}
+        at = np.array([old.get((int(o.cid[i]), int(o.line[i])), -1) for i in need])
+        for lo, hi, mode in spans:
+            sel = (at >= lo) & (at < hi)
+            if sel.any():
+                # The whole chunk keeps the original grouping and input order.
+                _, v, _ = la._leaf_forward_host(block.host(lo, hi, la._leaf_names), mode, "macro")
+                o.v[need[sel]] = v.detach().float().cpu().numpy()[at[sel] - lo]
 
     def _after_wave(self, w: _Wave) -> None:
         """A resolved in-place wave's rows (the open set's, in order) through `_to_combat_start_gen`'s per-ply bookkeeping:
@@ -8510,6 +9162,8 @@ class MacroAsync:
         o.fp += ~ooc_now
         # An errored step says nothing: the parent's value at the parent's depth (t), its own reward left out.
         at_parent = o.ret + o.disc * o.v
+        if la.w_judge is not None:  # (the W judge, asked about the MAP nodes alone: as a line the ceiling cuts)
+            at_parent = _last_waypoint(o.ret, o.wp_n, o.wp_ret, o.wp_disc, o.wp_v)
         # r_t at gamma^t, then the leaf's value at gamma^(t + 1) (`disc` is gamma^t before the update).
         o.ret += o.disc * w["r"]
         o.disc = o.disc * la.gamma
@@ -8560,7 +9214,8 @@ class MacroAsync:
         if len(c):
             wv, term = w["v"][c], w["term"][c]
             value = o.ret[c] + o.disc[c] * np.where(term, np.zeros_like(wv), wv)
-            self._close(c, np.where(w["err"][c], at_parent[c], value), rs[c], None if eb is None else eb[c], None if fa is None else fa[c])
+            lost = w["err"][c] if la.w_judge is None else w["err"][c] | w["_blank"][c]  # (a blank row's parent may be no MAP node)
+            self._close(c, np.where(lost, at_parent[c], value), rs[c], None if eb is None else eb[c], None if fa is None else fa[c])
         o.current(w)
         if len(c):
             o.compact(~closed)
@@ -8615,7 +9270,8 @@ class MacroAsync:
                         lo2, lk2, le2 = la._macro_second(su, expanded)
                         co.extend(lo2, lk2, le2)
                         co.w1_base = co.n1
-                        self._launch_w1(co, su["roots"][su["j"][lo2], lk2], su["a"][lo2], lo2, co.v_np[su["j"][lo2]])
+                        self._launch_w1(co, su["roots"][su["j"][lo2], lk2], su["a"][lo2], lo2,
+                                        co.v_np[su["j"][lo2]] if la.w_judge is None else la._root_spec(*co.row, le2))
                         co.phase = 2
                 self.release(co.root_ids)  # the extra worlds (K to M - 1): the second set's wave 1 cloned them, or nothing will
                 co.root_ids = None
@@ -8678,6 +9334,12 @@ class MacroAsync:
         self._age_max = max(self._age_max, age)
         del self.cohorts[co.cid]
         self._host_s += time.perf_counter() - t0
+
+
+def _last_waypoint(ret: np.ndarray, n: np.ndarray, wp_ret: np.ndarray, wp_disc: np.ndarray, wp_v: np.ndarray) -> np.ndarray:
+    """The lines' values at the last waypoint each passed (``n`` of them), its rewards ``ret`` alone where it passed none: the
+    ceiling's rule, and under the W judge an errored or blank ply's (both walkers; a copy: the walkers step ``ret`` in place)."""
+    return np.where(n > 0, wp_ret + wp_disc * wp_v, ret)
 
 
 def _run(gen):

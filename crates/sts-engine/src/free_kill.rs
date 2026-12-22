@@ -391,6 +391,18 @@ impl Verdict {
 /// Plays `input` on a clone of `g` (in `scratch`) to the win point and judges it (module docs).
 /// `before` is [`RunState::of`]`(g)`.
 pub fn play_verdict(g: &Game, scratch: &mut Game, input: Input, before: &RunState) -> Verdict {
+    verdict_cached(g, scratch, input, &mut Some(*before))
+}
+
+// Most probes find no win. Hash the original run's deck, potions and relics
+// only on the first winning play that reaches the comparison. Only the clone
+// moves, so every play in a probe shares the same unmodified `g`.
+fn verdict_cached(
+    g: &Game,
+    scratch: &mut Game,
+    input: Input,
+    before: &mut Option<RunState>,
+) -> Verdict {
     let Input::Play { hand, .. } = input else {
         return Verdict::Illegal;
     };
@@ -423,7 +435,7 @@ pub fn play_verdict(g: &Game, scratch: &mut Game, input: Input, before: &RunStat
     if let Some(v) = post_kill_verdict(scratch.fk.post_kill, scratch.fk.kill, &win) {
         return v;
     }
-    match before.diff(&win) {
+    match before.get_or_insert_with(|| RunState::of(g)).diff(&win) {
         Some(ch) => Verdict::Changed(ch),
         None => Verdict::Free,
     }
@@ -1242,12 +1254,25 @@ impl Detector {
     /// judged first and, when free, alone ([`Probe::first_free`]); and a hand card identical to an
     /// earlier one ([`same_card`]) takes that card's verdict for the same target.
     pub fn probe(&mut self, g: &Game, first: Option<Input>) -> Probe {
+        input::legal_inputs_into(g, &mut self.legal);
+        self.probe_loaded(g, first)
+    }
+
+    /// The same probe when the caller has already enumerated the legal inputs of
+    /// this decision. `legal` must be the complete engine list at `g`, including
+    /// plays masked by the caller. The set in `raw` follows that list's order.
+    pub fn probe_with_legal(&mut self, g: &Game, first: Option<Input>, legal: &[Input]) -> Probe {
+        self.legal.clear();
+        self.legal.extend_from_slice(legal);
+        self.probe_loaded(g, first)
+    }
+
+    fn probe_loaded(&mut self, g: &Game, first: Option<Input>) -> Probe {
         self.raw.clear();
         self.verdicts.clear();
         self.post_kill = 0;
         self.ai_reads.clear();
         self.exempt.clear();
-        input::legal_inputs_into(g, &mut self.legal);
         if !self.legal.contains(&Input::End) {
             return Probe::default();
         }
@@ -1258,7 +1283,7 @@ impl Detector {
                 first_free: false,
             };
         }
-        let before = RunState::of(g);
+        let mut before = None;
         let first = first.filter(|f| matches!(f, Input::Play { .. }) && self.legal.contains(f));
         // 0 unknown, 1 free, 2 not free
         let mut known = [[0u8; PROBE_TARGETS]; PROBE_HANDS];
@@ -1270,7 +1295,7 @@ impl Detector {
             _ => None,
         };
         if let Some(f) = first {
-            let free = play_verdict(g, &mut self.scratch, f, &before).is_free();
+            let free = verdict_cached(g, &mut self.scratch, f, &mut before).is_free();
             if free {
                 self.raw.push(f);
                 return Probe {
@@ -1297,13 +1322,14 @@ impl Detector {
                 let twin_input = Input::Play { hand: twin, target };
                 verdict = known[twin][t];
                 if verdict == 0 && self.legal.contains(&twin_input) {
-                    let free = play_verdict(g, &mut self.scratch, twin_input, &before).is_free();
+                    let free =
+                        verdict_cached(g, &mut self.scratch, twin_input, &mut before).is_free();
                     verdict = if free { 1 } else { 2 };
                     known[twin][t] = verdict;
                 }
             }
             if verdict == 0 {
-                let free = play_verdict(g, &mut self.scratch, input, &before).is_free();
+                let free = verdict_cached(g, &mut self.scratch, input, &mut before).is_free();
                 verdict = if free { 1 } else { 2 };
             }
             if let Some((h, t)) = at {

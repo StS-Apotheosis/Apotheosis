@@ -65,7 +65,9 @@ import json
 import numpy as np
 
 from sts_env._native import EngineEpisode, EnvEpisode
+from sts_env.layout import END_TURN
 
+from .networks import PLAY_CAPS
 from .recover import decision_index, input_index  # noqa: F401 - the run's indexes across adoptions (re-exported)
 
 _MASK64 = (1 << 64) - 1
@@ -105,7 +107,7 @@ def env_config(ascension: int, base: dict | None = None, stop: str = "act_end", 
     ``final_act`` whatever ``base`` says (a heart-run checkpoint plays an act3-only run too), off
     written as ``false`` (the env's own default plays the final act in act and run episodes since
     track HEART-ROWS; module docs). ``free_kill`` True turns the env's free-kill export on
-    (``sts.free_kill``: the HUD's detector, `sts_bridge.hud`; no network input, the detector plays
+    (``sts.free_kill``: training's free-kill detector; the bridge keeps it off; no network input, the detector plays
     only clones); None keeps ``base``'s. The caps are ``base``'s (a run checkpoint records the
     training defaults, the decision cap 3,000 and the turn cap 30 since 2026-10-12): the mirror
     plays by the same rules as training and evaluation, and a real fight that passes the cap ends
@@ -114,8 +116,17 @@ def env_config(ascension: int, base: dict | None = None, stop: str = "act_end", 
     forfeit (``sts.key_forfeit``, schema 1.25, a training rule) is always off: the real game plays a
     run on whether or not its keys can still be held, and the evaluation never forfeits either. So is
     Runic Dome forced (``sts.force_runic_dome``, a training rule): the real game's boss chests are the
-    network's to choose at. The
-    rules of play are ``base``'s, its keys or their absence kept as they are: a key left out plays the
+    network's to choose at.
+
+    The play caps (``invincible_turn_plays``, ``turn_card_plays``: the user's rules of 2026-12-17 for the Silent; an export's
+    ``env_config`` or its table entry's ``caps``, `sts_bridge.networks`) bind the network alone. In training the env ends a
+    capped turn itself, an auto-step, which the bridge would send to the real game after a human's play too
+    (`sts_bridge.advisor`). So the shadow's env holds them (``play_caps_hold``: the same code reads and counts them and masks
+    nothing), and `Shadow.mask` and `Shadow.choose` give END TURN where one binds: the network's inputs are the masked env's,
+    with one agent decision more a capped turn, and a human plays on past a cap. The network's play in copies of the env sees
+    the caps too: `network_mask` (the advisor's second click, its win rates), `lines_config` (a search's lines).
+
+    The rules of play are ``base``'s, its keys or their absence kept as they are: a key left out plays the
     env's default, on for all four since 2026-11-01 (Match and Keep by rule since 2026-10-31), as in
     every other component, and only an explicit ``false`` turns a rule off. The reward-potion convention
     (``sts.auto_claim_potions``, 2026-10-20): the env claims each reward potion a free slot can hold as an
@@ -144,7 +155,25 @@ def env_config(ascension: int, base: dict | None = None, stop: str = "act_end", 
         sts["free_kill"] = bool(free_kill)
     sts.pop("key_forfeit", None)  # a training rule: the real game never forfeits (module docs)
     sts.pop("force_runic_dome", None)  # a training rule: the real game's chests are the player's (module docs)
+    if any(cfg.get(k) for k in PLAY_CAPS):
+        cfg["play_caps_hold"] = True  # the network's END TURN, never an auto-step of the env's (module docs)
     return cfg
+
+
+def lines_config(cfg: dict) -> dict:
+    """The shadow's env config for a search's own envs, where the network alone plays: the play caps mask there as in
+    training (`env_config` "The play caps")."""
+    return {k: v for k, v in cfg.items() if k != "play_caps_hold"}
+
+
+def network_mask(env, mask: np.ndarray) -> np.ndarray:
+    """The mask of the network's decision in ``env`` (an `EnvEpisode`, or a copy of the shadow's), ``mask`` the env's own there:
+    END_TURN alone where a held play cap binds (`env_config` "The play caps")."""
+    if not env.play_capped():
+        return mask
+    out = np.zeros_like(mask)
+    out[END_TURN] = 1
+    return out
 
 
 class Shadow:
@@ -214,8 +243,24 @@ class Shadow:
         return self.env.inputs()
 
     def mask(self) -> np.ndarray:
-        """The legal mask of the env's current decision (``ACTION_COUNT`` bytes)."""
-        return self._obs["mask"][0]
+        """The legal mask of the network's decision (``ACTION_COUNT`` bytes): the env's, or END_TURN alone where a play
+        cap binds (module docs "The play caps"). A human may play on: their move is then one the mask leaves out
+        (`step`'s ``unmasked``)."""
+        return network_mask(self.env, self._obs["mask"][0])
+
+    def cap_name(self) -> str | None:
+        """The play cap that binds at the current decision, in words for the advisor's display, or None."""
+        if not self.env.play_capped():
+            return None
+        hard = int(self.cfg.get("turn_card_plays") or 0)
+        if hard and len(self.replica_state()["am"]["cards_played_this_turn"]) >= hard:
+            return f"{hard}-card limit"
+        return f"{self.cfg['invincible_turn_plays']}-card Heart limit"
+
+    def choose(self, player) -> int:
+        """The action of ``player`` (``player(shadow) -> action``) at the current decision; where a play cap binds END_TURN,
+        unasked: a search reads the env's own mask at its root."""
+        return END_TURN if self.env.play_capped() else player(self)
 
     def observation(self) -> dict[str, np.ndarray]:
         """The env's observation tables at the current decision (batch dimension 1)."""
@@ -407,7 +452,7 @@ def simulate(seed: int, ascension: int, choose, env_base: dict | None = None, st
     under the final act, whether the Heart died (``heart_killed``). ``free_kill``: `env_config`'s."""
     sh = Shadow(seed, ascension, env_base, stop, final_act, free_kill)
     while not sh.done:
-        sh.step(choose(sh))
+        sh.step(sh.choose(choose))
     for x in sh.take_inputs():
         sh.replica.act(x)
     st = sh.replica_state()

@@ -59,9 +59,6 @@ PORTAL_LOG_EVERY = 30.0  # seconds between the hold's log lines after its first 
 PEEK_SCREENS = frozenset({"MASTER_DECK_VIEW", "SETTINGS", "INPUT_SETTINGS", "GAME_DECK_VIEW", "DISCARD_VIEW",
                           "EXHAUST_VIEW", "MAP", "CARD_REWARD", "FTUE"})
 
-# The bridge mod's first version with the HUD's overlay (java/bridge-mod HudOverlay); an older one
-# just drops the packets.
-HUD_MOD_VERSION = 5
 # The first version with the win-probability panel (`sts_bridge.wtrack`); an older one drops its datagrams.
 W_MOD_VERSION = 10
 # The bridge mod's version that reports the cards whose soul has not landed (``selfsts.souls``: `PileResets`).
@@ -499,23 +496,12 @@ def run_shadow(job: dict, link: Link) -> dict:
     prediction (``predicted``) makes the engine's own three sets, so a run may leave it after such
     an input, as after any resync.
 
-    ``job["hud_port"]`` (``launch --hud``; left out by default since 2026-10-08): the HUD (`sts_bridge.hud`):
-    before each action the free-kill set (the detector run on a copy of the shadow's env, whose own
-    config never runs it) and the win estimates' snapshots go
-    to the HUD's thread, which feeds the bridge mod's overlay over UDP. It changes no play
-    (tests/test_hud.py).
-
-    ``job["w_model"]`` (``launch --w-model``, by default the default display's W export, `launch.DEFAULT_W_MODEL`): the
+    ``job["w_model"]`` (``launch --w-model``, by default the W beside the network in `sts_bridge.networks`' table): the
     win-probability display (`sts_bridge.wtrack`): at every map selection screen a second numpy network's W(y) on
     the shadow's observation, recorded in ``w.ndjson`` and sent to the bridge mod's overlay at ``job["w_port"]``
     (version 10 draws it); with ``job["v_model"]`` (``launch --v-model``, by default the default display's
     win-probability V) also at the start of each of the player's turns in a fight, from that third network, and
     the run's own end as the last point. Display only: it changes no play (tests/test_wtrack.py).
-
-    ``job["take_free_kills"]`` (``launch``'s default; ``--no-take-free-kills`` off; the network's
-    policy only): the bridge plays a free kill where the network's action would draw the
-    training's free-kill penalty (`sts_bridge.take`), in the prediction too. Each take is logged,
-    marked in its step (``free_kill_taken``) and listed in the result (``free_kills_taken``).
 
     ``job["final_act"]`` (default off; ``launch``'s default on, ``--act3-only`` off): a heart run,
     the shadow under the final act (`shadow` module docs) against a game whose profile turned it on
@@ -535,9 +521,7 @@ def run_shadow(job: dict, link: Link) -> dict:
     ``search_combat_k`` and ``search_horizon_turns`` override the export's settings (`search.configure`; a job's
     ``search_macro_complete``, ``search_macro_act_expanded`` and ``search_macro_top_fixed`` from before 2026-11-06 are
     ignored: every legal option is searched), ``search_procs``
-    worker processes run a root's lines, ``search_seed`` seeds the determinizations. The free-kill
-    taker applies after the search's choice (the user's rule: where the action played would pass up a
-    free kill, the kill). A search failure plays the network's action for that decision (logged and
+    worker processes run a root's lines, ``search_seed`` seeds the determinizations. A search failure plays the network's action for that decision (logged and
     counted); a search that cannot start leaves the run to the network (logged). The result's
     ``search`` holds the settings and the cost per decision kind; the step of a searched decision's
     first input says ``search`` (its seconds, and whether it changed the network's choice). With the
@@ -563,14 +547,12 @@ def run_shadow(job: dict, link: Link) -> dict:
 
     from .recover import decision_index
     from .shadow import Shadow, character_of, simulate, with_character
-    from .take import Taker
 
     out = Path(job["out"])
     policy = job.get("policy", "random")
     stop = job.get("stop", "act_end")
     full = stop == "none"
     final_act = bool(job.get("final_act", False))
-    take = policy == "net" and bool(job.get("take_free_kills", False))
     env_base = job.get("env_config")  # a replay job may carry the env config its actions were recorded under
     if policy == "net" and final_act:
         from .net import heart_run_refusal
@@ -582,10 +564,11 @@ def run_shadow(job: dict, link: Link) -> dict:
         # G4: the trained network, greedy (``Net.greedy``'s tie rule: notes/design.md), in
         # numpy, under the env config its run trained with (``agent.json``).
         from .net import Net, model_files
+        from .networks import with_caps
 
         net = Net.load(job["model"])
         meta = json.loads(model_files(job["model"])[0].read_text())
-        env_base = meta["env_config"]
+        env_base = with_caps(meta["env_config"], job.get("caps"))
         trained = tuple(meta["schema"]["version"])
         exported = character_of(env_base)
         if job.get("character", exported) != exported:
@@ -596,7 +579,6 @@ def run_shadow(job: dict, link: Link) -> dict:
         def choose(sh) -> int:
             return int(net.greedy(sh.observation(), sh.mask()))
 
-        logits = net.logits
     else:
         rng = np.random.default_rng(job.get("policy_seed", 0))
         # ``replay``: the job's actions first (a repro), then the biased random policy.
@@ -641,8 +623,7 @@ def run_shadow(job: dict, link: Link) -> dict:
     predicted = None
     if policy == "net" and predict:
         # The simulator's prediction for this seed (greedy and the search are deterministic): with a
-        # faithful shadow the real run must end the same way (the free kills taken alike, by a taker
-        # of its own; the search with the run's seeds, by a player of its own).
+        # faithful shadow the real run must end the same way (the search with the run's seeds, by a player of its own).
         ahead_choose = choose
         if player is not None:
             try:
@@ -651,13 +632,8 @@ def run_shadow(job: dict, link: Link) -> dict:
                 player.close()
                 return search_stopped(e, out, link)
         try:  # a failing prediction ends the run (as before the search): its workers and the run's stop first
-            ahead = Taker(ahead_choose, logits) if take else ahead_choose
-            predicted = simulate(job["seed_long"], job["ascension"], ahead, env_base=env_base, stop=stop,
+            predicted = simulate(job["seed_long"], job["ascension"], ahead_choose, env_base=env_base, stop=stop,
                                  final_act=final_act, free_kill=False)
-            if take:
-                # The decisions of its takes (the run's must be the same), and any that did not end a fight.
-                predicted["free_kills_taken"] = [t["decision"] for t in ahead.taken]
-                predicted["free_kills_unended"] = sum(t["ended"] is False for t in ahead.taken)
             if ahead_choose is not choose:
                 predicted["search"] = {k: ahead_choose.summary()[k] for k in ("searched", "changed", "seconds", "failures")}
         except SearchFailed as e:  # (the full search failed in the prediction: the run's stop, as in the run itself)
@@ -678,11 +654,8 @@ def run_shadow(job: dict, link: Link) -> dict:
                                       if player is not None else "off unless asked for (launch --predict)"))
     if player is not None:
         choose = player
-    taker = Taker(choose, logits, log=link.log) if take else None
-    hud_on = bool(job.get("hud_port"))
-    # The shadow's env never runs the free-kill detector, whatever the checkpoint's config says: the
-    # HUD and the taker run it on copies (`take.detect`), so the env the network plays is the same
-    # with the HUD on and off by construction (the review, 2026-10-07; the HUD off, the default, means no extra work).
+    # The shadow's env never runs the free-kill detector, whatever the checkpoint's config says
+    # (training's: no network reads its columns, tests/test_shadow_rules.py).
     sh = Shadow(job["seed_long"], job["ascension"], env_base=env_base, stop=stop, final_act=final_act,
                 free_kill=False)
     if policy == "net":
@@ -699,14 +672,6 @@ def run_shadow(job: dict, link: Link) -> dict:
             link.log(f"the network's schema {trained} is older than the env's {live}: it reads the map paths at its own "
                      "columns (since 1.20 green_key counts Wing Boots' charges, which it never saw)")
     steps = open(out / "steps.ndjson", "a", buffering=1)
-    hud = None
-    if hud_on:
-        from .hud import from_job
-
-        try:
-            hud = from_job(job, sh, link)
-        except Exception:  # the HUD is for watching: never stop the run over it
-            link.log("HUD off: " + traceback.format_exc())
     wtrack = None
     if job.get("w_model"):
         from .wtrack import from_job as w_from_job
@@ -725,7 +690,7 @@ def run_shadow(job: dict, link: Link) -> dict:
             link.log("advisor off: " + traceback.format_exc())
     result = {"ok": False, "why": "the agent stopped"}
     try:
-        result = _play(job, link, sh, taker or choose, taker, hud, out, steps, full, final_act, predicted, player, wtrack,
+        result = _play(job, link, sh, choose, out, steps, full, final_act, predicted, player, wtrack,
                        adv)
     finally:
         if job.get("resume"):
@@ -746,12 +711,10 @@ def run_shadow(job: dict, link: Link) -> dict:
                 player.close()
             except Exception:  # noqa: BLE001 - the record must never cost the result
                 link.log("search summary failed: " + traceback.format_exc())
-        if hud is not None:
-            hud.finish(result)
     return result
 
 
-def search_stopped(e: "SearchFailed", out: Path, link, sh=None, taker=None) -> dict:
+def search_stopped(e: "SearchFailed", out: Path, link, sh=None) -> dict:
     """The run's result when the full search failed or could not start (`search_torch.SearchFailed`): class
     ``search``, the error and its traceback in ``search_failure.json``, the reason in the log (and so in the launch's
     terminal)."""
@@ -765,8 +728,6 @@ def search_stopped(e: "SearchFailed", out: Path, link, sh=None, taker=None) -> d
         from .recover import decision_index
 
         res["decisions"] = decision_index(sh)
-    if taker is not None:
-        res["free_kills_taken"] = taker.finish(sh)
     return res
 
 
@@ -817,10 +778,10 @@ def _search_player(job: dict, net, search_kw: tuple, final_act: bool, stop: str,
     return player
 
 
-def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predicted, player=None, wtrack=None,
+def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=None, wtrack=None,
           adv=None) -> dict:
-    """`run_shadow`'s loop (its docs), with the HUD (``hud``, or None) and the W display (``wtrack``, or None)
-    told of each decision and the free kills ``choose`` took (``taker``, the `take.Taker` it is, or None) and the
+    """`run_shadow`'s loop (its docs), with the W display (``wtrack``, or None)
+    told of each decision and the
     search's decisions (``player``, the `search.Player` inside ``choose``, or None) recorded.
 
     **The advisor** (``adv``, `advisor.Advisor`, or None: the loop as before): at each decision the game's
@@ -870,7 +831,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     import numpy as np
 
     from . import recover
-    from .estimate import TURN
+    from .mirror import TURN
     from .recent import Recent
     from .compare import card_costs, compare
     from .recover import decision_index, input_index
@@ -930,9 +891,6 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     if full and job.get("open_portal") and not mod.get("portal_open"):
         link.log(f"the bridge mod is version {mod.get('version', 1)}: Secret Portal's gate stays shut and the agent holds "
                  "on the Act-3 map for it (version 8 opens it: rebuild with java/bridge-mod/build.sh)")
-    if hud is not None and mod.get("version", 1) < HUD_MOD_VERSION:
-        link.log(f"the bridge mod is version {mod.get('version', 1)}: no overlay in the game window (the HUD needs "
-                 f"version {HUD_MOD_VERSION}: rebuild it with java/bridge-mod/build.sh); the run plays on")
     if wtrack is not None and mod.get("version", 1) < W_MOD_VERSION:
         link.log(f"the bridge mod is version {mod.get('version', 1)}: no win-probability panel in the game window (it "
                  f"needs version {W_MOD_VERSION}: rebuild it with java/bridge-mod/build.sh); w.ndjson records the series, "
@@ -980,7 +938,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     if recovery != "off" or check_every or adopt_every or attach or refusal_on:
         ask = getattr(link, "canon_request", None)  # (the fake game's end of the wire: tests/fake_game.py)
         if ask is None and job.get("canon_port"):
-            from .hud import Sender
+            from .overlay import Sender
 
             ask = Sender(job["canon_port"]).send
         if mod.get("version", 1) < CANON_MOD_VERSION:
@@ -1044,7 +1002,6 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
             "decisions": decision_index(sh),
             "inputs_applied": input_index(sh),
             "engine_kind": sh.replica.kind,
-            **({"free_kills_taken": taker.finish(sh)} if taker is not None else {}),
             **(rq.result(sh, bool(check_every)) if rq is not None else {}),
             **extra,
         }
@@ -1393,8 +1350,6 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
         opened.update(recover.STATIC_SCREENS.values())  # (the static screens' fields are the game's own from here)
         unsent_own = False
         sh.adoptions[-1]["why"] = p["why"]  # (lost, autoplay or adopt_every: the summary tells them apart)
-        if unsent and taker is not None and taker.last(sh) is not None:
-            taker.taken.pop()  # (the take at the decision whose action never reached the game: the agent chooses again)
         tracker, ethereal, soul, tr = HazardTracker(), EtherealOrder(), SoulRace(), Translator()
         resets = (PileResets("discard"), PileResets("exhaust"))
         diffs = [got.why] if got.outcome == "mismatch" else explained(carrier)
@@ -1883,7 +1838,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                 if rq is not None:
                     rq.back_in_step()  # (followed again by a move: a reply on its way dropped, the failures start again)
                 steps_ = found if found[0][3] is None else found[:1]
-                from .hud import describe
+                from .labels import describe
 
                 # Out of a fight, a choice of the human's that is not the network's is said in the log panel's row; on
                 # the map, which has no row of its own, with the node the human took.
@@ -2036,7 +1991,6 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     tr = Translator()
     saw_screens(sh.replica_state()["ui"])
     pending = sh.take_inputs()
-    took = None  # the free kill the bridge took at the last decision (its first input's step says so)
     searched = None  # the search at the last decision (its first input's step says so)
     humans: list = []  # the human's moves not yet taken (`advise`)
     # The human's move whose input is the next: (its input, the game's message after it or None, how the env took it).
@@ -2248,9 +2202,6 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                     step["unsettled"] = True  # (the pause loop's to explain, or the agent lost track)
                 if held:
                     step["soul_hold"] = held
-                if took is not None:
-                    step["free_kill_taken"] = {"chosen": took["chosen"], "took": took["took"]}
-                    took = None
                 if searched is not None:
                     step["search"] = searched
                     searched = None
@@ -2307,8 +2258,6 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                     result["character"] = sh.character
                 if rq is not None:
                     result.update(rq.result(sh, bool(check_every)))
-                if taker is not None:
-                    result["free_kills_taken"] = taker.finish(sh)
                 if full:
                     result.update(act=st["run"]["act"], portal_wait=round(portal_wait, 1), mod=mod.get("version", 1),
                                   portal_open=bool(mod.get("portal_open")))
@@ -2357,9 +2306,9 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
             n_rec = len(player.records) if player is not None else 0
             thought = time.monotonic()
             try:
-                a = choose(sh)
+                a = sh.choose(choose)
             except SearchFailed as e:  # (the full search: the run stops, `search_torch` module docs)
-                return search_stopped(e, out, link, sh=sh, taker=taker)
+                return search_stopped(e, out, link, sh=sh)
             # For a watcher: the network's action the autoplay's delay after its previous one (`advisor.Pace`; the
             # game's own delay, its [ and ] keys, from the decision's message), once per action. Before the look below:
             # a key pressed during the wait gives the decision to the human, as one pressed while the agent thought does.
@@ -2374,31 +2323,11 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                 if now is None:
                     return report("the game closed stdin or left the run")
                 if not autoplay(now):
-                    if taker is not None and taker.last(sh) is not None:
-                        taker.taken.pop()
                     msg, pending = now, []
                     continue
-            took = taker.last(sh) if taker is not None else None
             if player is not None and len(player.records) > n_rec and player.records[-1].get("searched"):
                 r = player.records[-1]
                 searched = {"s": round(r["seconds"], 4), "changed": bool(r["changed"])}
-            if took is not None:
-                from .estimate import recoverable
-                from .hud import Labeler
-
-                try:  # the game's names (env copies); a label must never stop the bridge
-                    label = Labeler(sh.env, sh.replica.kind, msg.get("game_state") or {})
-                    names = (label(took["chosen"]), label(a))
-                except BaseException as e:  # noqa: BLE001 - a panic too
-                    if not recoverable(e):
-                        raise
-                    names = (f"action {took['chosen']}", f"action {a}")
-                who = "search" if player is not None and player.records and player.records[-1].get("searched") else "network"
-                link.log(f"free kill: the {who} chose {names[0]}; the bridge plays {names[1]} "
-                         f"(floor {took['floor']}, turn {took['turn']}, decision {took['decision']})")
-            if hud is not None:
-                hud.decision(sh, msg, a, took["chosen"] if took is not None else None,
-                             search=player.hud() if player is not None else None)
             action_start = sh.replica.step  # the replica has applied every input so far
             sh.step(a)
             pending = sh.take_inputs()
@@ -2409,7 +2338,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
             # while the human holds the run (`before_auto`), then the decision is the human's or the network's.
             msg, relost = e.msg, e.lost
             pending = sh.take_inputs()
-            humans, human, took, searched = [], None, None, None
+            humans, human, searched = [], None, None
             # Out of a loss under the human's hand (``held``) the inputs in hand are the human's: the auto chain at the
             # adopted decision goes by the human's rules, an env's own end there (a cap) and a still-lost adoption are
             # `lost_run`, never a result that closes the game. A key pressed while the agent was lost hands the run to

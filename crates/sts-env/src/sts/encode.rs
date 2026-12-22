@@ -72,12 +72,29 @@ use sts_engine::generated::ids::{EventId, PowerId, RelicId};
 use sts_engine::settle::DecisionKind as EngineKind;
 use sts_engine::ui::campfire::CampfireOptionKind;
 
-/// A card-table row: the `cards` columns then the `cards_b` columns. Its derived order is the
+/// A card-table row: the `cards` columns then the `cards_b` columns. Its order is the
 /// lexicographic order of the public columns, which orders the groups of a pile.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CardRow {
     pub a: [i16; CARD_COLS],
     pub b: [u8; CARD_B_COLS],
+}
+
+impl PartialOrd for CardRow {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for CardRow {
+    #[inline]
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        // Different card ids settle most comparisons before the rest of the row.
+        self.a[0]
+            .cmp(&other.a[0])
+            .then_with(|| self.a[1..].cmp(&other.a[1..]))
+            .then_with(|| self.b.cmp(&other.b))
+    }
 }
 
 /// Reusable buffers of the encoder (no allocation per step once warmed up).
@@ -377,6 +394,10 @@ fn put_relic_row(x: &mut [i16], r: &super::view::RelicPublic) {
     x[rc::GRAYSCALE] = r.grayscale as i16;
     x[rc::AUX0] = sat16(r.aux[0]);
     x[rc::AUX1] = sat16(r.aux[1]);
+    // Schema 2.2: Orange Pellets' "still needed this turn" bits (`view::relic_need`).
+    x[rc::NEED_ATTACK] = r.need[0] as i16;
+    x[rc::NEED_SKILL] = r.need[1] as i16;
+    x[rc::NEED_POWER] = r.need[2] as i16;
 }
 
 /// Writes every table of `obs` except `mask` and `hand_dmg` (the env writes those), zeroing
@@ -509,17 +530,23 @@ pub fn encode(
     lap.mark(Sec::EncScalars);
     // ---- cards ------------------------------------------------------------------------
     let mut row = MAX_HAND;
+    let draw_tables = !obs.next_hand.is_empty();
     if in_combat {
         // The draw odds and the next turn's sampled hands (schema 1.21): fed the hand, the known
         // draw-pile cards and the piles' sorted keys below, written after the card rows.
-        s.draw
-            .begin(v.next_draw(), p.energy_master, v.draw_pile().len());
+        if draw_tables {
+            s.draw
+                .begin(v.next_draw(), p.energy_master, v.draw_pile().len());
+        }
         // The hand is kept at the turn's end under Runic Pyramid or the Equilibrium power (the
         // Defect's; J:actions/common/DiscardAtEndOfTurnAction.java:33 tests both).
-        let pyramid = v.has_relic(RelicId::RunicPyramid) || v.has_power(PowerId::Equilibrium);
+        let pyramid = draw_tables
+            && (v.has_relic(RelicId::RunicPyramid) || v.has_power(PowerId::Equilibrium));
         for (h, c) in v.hand().enumerate() {
             let mut r = card_row(&c, Loc::Hand, h as i16);
-            s.draw.hand(&r, pyramid);
+            if draw_tables {
+                s.draw.hand(&r, pyramid);
+            }
             if h >= MAX_HAND {
                 overflow += 1;
                 continue;
@@ -615,7 +642,9 @@ pub fn encode(
         let draw = &mut s.draw;
         v.for_each_known_draw(|c, pos| {
             let mut r = card_row(&c, Loc::Draw, sat16(pos as i32));
-            draw.known(&r, pos);
+            if draw_tables {
+                draw.known(&r, pos);
+            }
             if row < CARD_ROWS {
                 r.a[cc::COUNT] = 1;
                 r.b[cb::POS_KNOWN] = 1;
@@ -628,12 +657,18 @@ pub fn encode(
         let pile = v.draw_pile();
         overflow += pile_groups(obs, &mut row, pile, Loc::Draw, &mut s.keys);
         let draw_rows = draw_rows..row;
-        s.draw.unknown_from(&s.keys);
+        if draw_tables {
+            s.draw.unknown_from(&s.keys);
+        }
         overflow += pile_groups(obs, &mut row, v.discard_pile(), Loc::Discard, &mut s.keys);
-        s.draw.discard_from(&s.keys);
+        if draw_tables {
+            s.draw.discard_from(&s.keys);
+        }
         overflow += pile_groups(obs, &mut row, v.exhaust_pile(), Loc::Exhaust, &mut s.keys);
         // The odds on the draw-pile rows just written, and `next_hand` (schema 1.21).
-        s.draw.write(obs, pile.len(), draw_rows);
+        if draw_tables {
+            s.draw.write(obs, pile.len(), draw_rows);
+        }
     } else {
         // 1c. The shop screen's card slots (SHOP): the rows its SELECT_CARD actions address, in
         // the oracle's slot order, with their prices.
@@ -705,9 +740,12 @@ pub fn encode(
             x[pc::AMOUNT2] = sat16(pw.amount2);
             x[pc::JUST_APPLIED] = pw.just_applied as i16;
             x[pc::POWER_TYPE] = code(pw.power_type.index());
-            if let Some((id, upgrades)) = pw.card {
-                x[pc::CARD_ID] = code(id.index());
-                x[pc::CARD_UPGRADES] = sat16(upgrades);
+            if let Some(h) = pw.card {
+                x[pc::CARD_ID] = code(h.id.index());
+                x[pc::CARD_UPGRADES] = sat16(h.upgrades);
+                // Schema 2.3: the held card's raw cost and free flag, as a card row shows them.
+                x[pc::CARD_COST] = sat16(h.cost);
+                x[pc::CARD_FREE_TO_PLAY_ONCE] = h.free_to_play_once as i16;
             }
             prow += 1;
             true

@@ -4,7 +4,7 @@ holds, in numpy, instead of a compiled set-up on the device and one host sync pe
 _from_host`; docs/research/2026-10-17-graph-keys.md §4).
 
 **The sizes** (`HostSizes`): the token counts per variable type are the env's columns (the featurizer's `exists`
-rules, which the env applies row by row: ``monster``, ``intent`` (schema 2.1; read for a network whose INTENT gate is open alone),
+rules, which the env applies row by row: ``monster``, ``intent`` (schema 2.1),
 ``card``, ``power``, ``relic``, ``potion``, ``orb`` (schema 2.0), ``option``,
 ``room`` or ``mapnode``/``mapnode_map`` by the encoding's switches, ``action``), a row's tokens their sum plus the fixed types; the
 per-option cross-attention block's counts (``--xattn``, `xattn.counts`) come from the env's per-row bounds tightened
@@ -142,9 +142,7 @@ class HostSizes:
         self.feat = feat
         self.col = dict(schema_cols)  # the counts table's columns by name
         cfg = feat.cfg
-        # (ORB: draft 16, schema 2.0's `counts.orb`; INTENT: draft 17, schema 2.1's `counts.intent`, counted for a featurizer
-        # that builds the tokens alone: `Featurizer.intents`, an open INTENT gate's)
-        names = ["MONSTER"] + (["INTENT"] if feat.intents else []) + ["CARD", "POWER", "RELIC", "POTION", "ORB"]
+        names = ["MONSTER", "INTENT", "CARD", "POWER", "RELIC", "POTION", "ORB"]  # (ORB: schema 2.0's `counts.orb`; INTENT: 2.1's)
         cols = [self.col[TOKEN_COLUMNS[n]] for n in names]
         if cfg.meta:
             names.append("OPTION")

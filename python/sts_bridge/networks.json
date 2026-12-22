@@ -1,0 +1,15 @@
+{
+ "networks": {
+  "pi3c10": {
+   "character": "ironclad",
+   "wins": "93.6%",
+   "model": "models/pi3c10",
+   "w": "models/w_p3c10",
+   "v": "models/v_c10"
+  }
+ },
+ "default": {
+  "ironclad": "pi3c10"
+ },
+ "search_full": "pi3c10"
+}

@@ -1,6 +1,6 @@
 """A smoke test of an installed engine wheel (``self-sts-engine``): imports ``sts_env``, steps a small ``VecEnv`` with
 the first legal action of each decision and prints what it did; exit 0 when every step went through without an engine
-error. .github/workflows/wheels.yml runs it on each built wheel; run it yourself with ``python engine/smoke.py``.
+error. The release runs it on each built wheel, on its platform; run it yourself with ``python engine/smoke.py``.
 
 ``--net models/pi3c10`` (with ``python/`` on the path) also runs ``sts_bridge.net``'s check of that network, which
 replays recorded games through the engine and the network in numpy, and fails unless it passes (`sts_bridge.net.passed`);

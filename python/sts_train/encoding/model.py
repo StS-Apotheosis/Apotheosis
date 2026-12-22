@@ -299,30 +299,19 @@ trunk with the relation bias, and the two heads.
   shapes the kernels do not take (the heads a power of two from 2 to 16, the head dimension from 16 to 128; under "fused" d in
   `fused_mlp.WIDTHS` and the MLP's hidden width on its chunk), an install without Triton, an agent off CUDA. The trunks and the
   towers hold ``block_kernel``; a change drops the runner's graphs.
-- **The INTENT gate** (encoding draft 17; docs/research/2026-12-11-runic-dome/intents-table-spec.md section 2;
-  `spec_data.INTENT_GATE_CLOSED`): every `Block` (the trunks', the towers', the option advantage head's) has a fourth relation
-  scalar per head, ``beta_intent``, added to the attention score of a pair whose key is an INTENT token and whose query is not
-  (an INTENT token attends as any token does), in every attention path: the padded one (`relations`' fifth entry, `Block.forward`),
-  the jagged one (`jagged.attend`'s two score functions) and the fused kernel (`fused_attn.doc_attn`, compiled in under its own
-  switch); each reads "an INTENT token" from the token's source id, the reserved `spec_data.INTENT_SRC`, which every path
-  already carries and no action holds (so it adds no ``beta_src`` or ``beta_sib`` relation). **Closed** is -30 on every head:
-  an INTENT key's weight is then e^-30 of any other key's, below float32's resolution. An agent is closed when every
-  ``beta_intent`` of every block is at or below -25 (`spec_data.INTENT_GATE_OPEN_ABOVE`: the closed value with a margin of 5,
-  so that noise on every parameter, a test's perturbation or an optimizer's nudge, does not open a closed network), and
-  **a closed agent builds no INTENT token**: its featurizer is draft
-  16's to the row (`Featurizer.intents` off: no token, PLAYER's four incoming numbers unread, the ``intents`` table not among
-  `tables`), no block adds the term (``gate_open`` False: the jagged score functions and the fused kernel are the ones of
-  before, compiled as before), so the passes are those of before the tokens, bit for bit, at no cost. `refresh_intent_gate`
-  reads the parameters and sets all of it (a load: `load_state_dict`'s post hook; `set_intent_gate(value)`: the trainers'
-  ``--intent-gate``, one value into every ``beta_intent``; never per batch; after an edit of the parameters in place, call it);
-  a change of state drops the runner's graphs and renames its tables. ``intents_open`` says which. A model built from scratch
-  is closed and starts where the migration puts a checkpoint (`sts_train.migrate_intents`; `spec_data.DRAFT17_*`):
-  ``E_type[INTENT]`` and INTENT's mixer copies of MONSTER's, ``E_imove`` a copy of ``E_move1``, ``E_when``, the new number keys
-  and flags zero: no draw of its own, so every other weight is the draw of before draft 17. While closed no gradient reaches a
-  ``beta_intent`` (no pass reads it: its ``grad`` stays None, and an optimizer leaves it at -30). `force_intents` (tests alone)
-  builds the tokens under a closed gate: the outputs are then the token-free ones to float tolerance (closed means unread).
-  The entity/action network (`encoding.v2`) and the bridge's numpy network run closed networks alone (each refuses an open
-  one by name).
+- **The INTENT tokens** (encoding draft 17; docs/research/2026-12-11-runic-dome/intents-table-spec.md section 2; the tokens
+  themselves: `featurizer`'s module docs "Draft 17"): every agent builds them and reads the ``intents`` table, from birth.
+  Every `Block` (the trunks', the towers', the option advantage head's) has a fourth relation scalar per head,
+  ``beta_intent``, added to the attention score of a pair whose key is an INTENT token and whose query is not (an INTENT
+  token attends as any token does), in every attention path: the padded one (`relations`' fifth entry, `Block.forward`), the
+  jagged one (`jagged.attend`'s two score functions) and the fused kernels (`fused_attn.doc_attn`, `packed_attn`); each reads
+  "an INTENT token" from the token's source id, the reserved `spec_data.INTENT_SRC`, which every path already carries and no
+  action holds (so it adds no ``beta_src`` or ``beta_sib`` relation). It is born at 0 and trained like the other relation
+  scalars. A network migrated from before the tokens holds -30 (`sts_train.migrate_intents`): its INTENT keys' weights are
+  below float32's resolution, so it computes the function it was trained to, to float tolerance. The new tables of a model
+  built from scratch start where the migration puts a checkpoint's (`spec_data.DRAFT17_*`): ``E_type[INTENT]`` and INTENT's
+  mixer copies of MONSTER's, ``E_imove`` a copy of ``E_move1``, ``E_when``, the new number keys and flags zero: no draw of
+  its own, so every other weight is the draw of before draft 17.
 - **The S tokens** (draft 14, ``EncodingConfig.s``; `featurizer`'s module docs "Draft 14") are the entity/action network's
   (`v2.EntityActionAgent`): `TransformerAgent` refuses the switch (ValueError), since an S token belongs to one action's
   per-action set and v1 has none.
@@ -366,6 +355,8 @@ from .. import valuedist
 from . import bags as fused_bags
 from . import fused_attn as FA
 from . import fused_mlp as FM
+from . import indexed
+from . import packed_attn as PA
 from . import gauntlet as G
 from . import inventory, jagged
 from . import spec_data as S
@@ -408,21 +399,18 @@ MLPS = ("gelu", "swiglu")
 # kernels in the jagged inference passes. "torch": the blocks of before, bit for bit; "attn": the attention as the Triton kernel
 # `fused_attn.doc_attn`, the rest as before; "fused": the whole block as the Triton kernels of `fused_mlp` and `fused_attn`
 # (`Block.forward_jagged`, `kernels_in_use`).
-BLOCK_KERNELS = ("torch", "attn", "fused")
+BLOCK_KERNELS = ("torch", "attn", "fused", "attn_flex")
 # Dynamo's recompile limit `compile_trunk` makes room for: under a fused block kernel (`use_kernels`' ``block``) the exact and the
 # graphed passes are two compiled variants per stack and amp state.
 BLOCK_RECOMPILE_LIMIT = 16
 FRACTION_KEY = {"PLAYER": "player.hp_frac", "MONSTER": "monster.hp_frac"}
 # The observation tables the featurizer reads (the mask decides which ACTION tokens exist); with
 # the meta switch (draft 7) the options and the map too, with the paths switch (draft 11) the paths
-# and the bags (`TransformerAgent.tables`). Draft 16 (no switch): the orbs, with the combat tables. This list is also
+# and the bags (`TransformerAgent.tables`). Drafts 16 and 17 (no switch): the orbs and the intents, with the combat tables. This list is also
 # the row groups' key (`graphs.StaticRunner.names`, `envsizes.row_keys`): two rows that differ in an orb alone are two
 # rows only because `orbs` is here.
-TABLES = ["scalars", "cards", "cards_b", "hand_dmg", "monsters", "powers", "potions", "relics", "orbs"]
+TABLES = ["scalars", "cards", "cards_b", "hand_dmg", "monsters", "powers", "potions", "relics", "orbs", "intents"]
 META_TABLES = ["options", "map"]
-# Draft 17: the table an agent whose INTENT gate is open reads too, after the combat tables (`TransformerAgent.tables`); a
-# closed agent's tables, and so its row groups' keys and its device copies, are those of before.
-INTENT_TABLES = ["intents"]
 
 
 # Optimizer steps taken in this process (a global step hook): part of the embedding weight cache's
@@ -481,10 +469,13 @@ class Tables(nn.Module):
         self.cat = nn.ParameterDict()
         # Draft 17 (the INTENT tokens) draws nothing: each of its tensors starts where the migration puts it
         # (`spec_data.DRAFT17_*`; `sts_train.migrate_intents`), so every other weight of a model built from scratch is the
-        # draw of before it, and the model computes the function of before it (its gate closed: `Block.beta_intent`).
+        # draw of before it.
         types = cfg.token_types()
         born = {types.index(new): types.index(old) for new, old in S.DRAFT17_TYPE_FROM.items()}  # E_type: new row -> the row it copies
-        zero_keys, zero_flags = set(inventory.draft17_keys()), set(inventory.draft17_flags())
+        # (draft 18's three RELIC flags and draft 19's POWER key and flag start at zero too: no draw, so every other weight
+        # draws as before them)
+        zero_keys = set(inventory.draft17_keys()) | set(inventory.draft19_keys())
+        zero_flags = set(inventory.draft17_flags()) | set(inventory.draft18_flags()) | set(inventory.draft19_flags())
         for name, n in rows.cat.items():
             if name == "E_type":  # the rows of before drawn as before, then each new type's row a copy of the type it starts as
                 drawn = torch.randn(n - len(born), d) * d**-0.5
@@ -516,7 +507,7 @@ class Tables(nn.Module):
             for k in (key, key + "-") if signed else (key,):
                 self.key_class[k] = cls
                 shape = (d, self.shared[cls]) if cls in self.shared else (T, d)
-                if key in zero_keys:  # draft 17's keys start at zero (no draw)
+                if key in zero_keys:  # draft 17's and draft 19's keys start at zero (no draw)
                     self.num[_pname(k)] = nn.Parameter(torch.zeros(shape))
                 elif cls in self.shared:
                     r = self.shared[cls]
@@ -594,6 +585,7 @@ class TokenEncoder(nn.Module):
         self._w: torch.Tensor | None = None
         self._w_key: tuple | None = None
         self._w_params: list[nn.Parameter] | None = None
+        self._fixed_key: tuple | None = None
         g = torch.Generator().manual_seed(0x5EED)
         self.register_buffer("hash_mult", torch.randint(1, 1 << 62, (256,), generator=g) | 1, persistent=False)
         self.mixer = None
@@ -617,7 +609,7 @@ class TokenEncoder(nn.Module):
 
     def _vectors(self, name: str, idx: torch.Tensor, frac: torch.Tensor | None, w: torch.Tensor,
                  mix: tuple[torch.Tensor, ...] | None = None, encounters: tuple[torch.Tensor, ...] | None = None,
-                 x: torch.Tensor | None = None) -> torch.Tensor:
+                 x: torch.Tensor | None = None, indexed_room: bool = False, stable_norm: bool = False) -> torch.Tensor:
         """A token type's vectors from its bags ``idx`` (``x``: their sums when made already, `embed`'s fused bags)."""
         if x is None:
             x = F.embedding_bag(idx, w, mode="sum", padding_idx=0)
@@ -627,16 +619,29 @@ class TokenEncoder(nn.Module):
             ref, p, bag = mix[:3]
             rows, ew = encounters
             enc = F.embedding_bag(rows, w, mode="sum", per_sample_weights=ew.to(w.dtype))  # [E, d], row 0 zero
+            sums = None
+            if (indexed_room and self.d == 256 and w.dtype == torch.float32
+                    and S.ROOM_BAG_TABLES == ("E_encounter", "E_encounter", "E_room", "E_event")):
+                sums = indexed.room_sums(ref.contiguous(), p.contiguous(), bag.contiguous(), enc.contiguous(), w.contiguous())
             for k, b in enumerate(S.ROOM_BAGS):
-                on = bag == k
-                table = enc if S.ROOM_BAG_TABLES[k] == "E_encounter" else w
-                v = F.embedding_bag(torch.where(on, ref, 0), table, mode="sum", padding_idx=0,
-                                    per_sample_weights=torch.where(on, p, 0.0).to(w.dtype))
+                if sums is None:
+                    on = bag == k
+                    table = enc if S.ROOM_BAG_TABLES[k] == "E_encounter" else w
+                    v = F.embedding_bag(torch.where(on, ref, 0), table, mode="sum", padding_idx=0,
+                                        per_sample_weights=torch.where(on, p, 0.0).to(w.dtype))
+                else:
+                    v = sums[k]
                 x = x + self.room_bags[b](v)
-            if len(mix) > 3:  # draft 15: P(root)'s rows (none at a node: the zero vector), through the root's map
-                x = x + self.room_root(F.embedding_bag(mix[3], w, mode="sum", padding_idx=0))
+            if len(mix) > 3:  # draft 15's P(root) rows use an unweighted sum
+                path = (F.embedding_bag(mix[3], w, mode="sum", padding_idx=0) if sums is None
+                        else fused_bags.bags(mix[3].contiguous(), w.contiguous()))
+                x = x + self.room_root(path)
         if self.mixer is not None:
-            x = x + self.mixer[name](x)
+            if stable_norm:
+                norm, up, gelu, down = self.mixer[name]
+                x = x + down(gelu(up(FM.tower_norm(x.contiguous(), norm.weight, norm.bias, norm.eps, True))))
+            else:
+                x = x + self.mixer[name](x)
         return x
 
     def _apply(self, fn, *args, **kwargs):
@@ -646,6 +651,23 @@ class TokenEncoder(nn.Module):
     def invalidate_weight(self) -> None:
         """Forgets `weight`'s cache (after an edit it cannot see: one through ``.data``)."""
         self._w_key = None
+
+    @contextlib.contextmanager
+    def fixed_weight(self):
+        """Validate the table once during a search with fixed parameters.
+
+        Use only in a no-grad section that cannot edit the parameters. As in weight(), an explicit
+        invalidation or an optimizer step still makes the next read refresh the table. An exception
+        or return restores normal version checks before the trainer can update the weights.
+        """
+        if torch.is_grad_enabled():
+            raise RuntimeError("fixed_weight requires a no-grad search")
+        self.weight()
+        old, self._fixed_key = self._fixed_key, self._w_key
+        try:
+            yield
+        finally:
+            self._fixed_key = old
 
     def weight(self) -> torch.Tensor:
         """`Tables.weight`, cached while no gradient is taken: in inference the matrix is the
@@ -657,6 +679,10 @@ class TokenEncoder(nn.Module):
         `graphs.StaticRunner` read it there). With gradients on it is computed afresh."""
         if torch.is_grad_enabled():
             return self.tables.weight()
+        fixed = self._fixed_key
+        if (fixed is not None and fixed is self._w_key and fixed[0] == _OPTIMIZER_STEPS[0]
+                and self._w.is_inference() == torch.is_inference_mode_enabled()):
+            return self._w
         if self._w_params is None:
             self._w_params = list(self.tables.parameters())
         key = (_OPTIMIZER_STEPS[0], *((p.data_ptr(), p._version) for p in self._w_params))
@@ -671,7 +697,8 @@ class TokenEncoder(nn.Module):
             self._w_key = key
         return self._w
 
-    def embed(self, bags: Bags, w: torch.Tensor | None = None, amp: bool = False) -> torch.Tensor:
+    def embed(self, bags: Bags, w: torch.Tensor | None = None, amp: bool = False, share: bool = False,
+              small_mixers: tuple[str, ...] = ()) -> torch.Tensor:
         """``[M, d]``: every token's vector, in the bags' flat order. A batch repeats most of its
         tokens (the same Strike in thousands of hands, the same relic in every sample), so each
         distinct bag is embedded once and the result is shared (the packed layout; the static
@@ -681,14 +708,26 @@ class TokenEncoder(nn.Module):
         LayerNorms in float32, as autocast has it), the bags stay float32 (a bfloat16 bag kernel ran no faster, nor a gather
         and sum: notes/design.md "The leaf passes' kernels") and the tokens come out in float32 as before (a bfloat16
         residual stream flipped the argmax at rows far from a tie), so the trunk sees the bfloat16 trunk's own class of
-        perturbation (GEMM inputs and weights rounded) and nothing coarser. False: float32 throughout, as before."""
+        perturbation (GEMM inputs and weights rounded) and nothing coarser. False: float32 throughout, as before.
+
+        With share, ROOM's four weighted sums share a pass over the same slots. Under amp the compiled
+        leaf pass can also mix identical unweighted bags once. The mapping
+        is private to the current invocation, including on CUDA graph replay."""
         w = self.weight() if w is None else w
         sums: dict[str, torch.Tensor] = {}
+        shared: tuple[str, ...] = ()
         if self.fused_bags and bags.valid is not None and w.is_cuda and not torch.is_grad_enabled() and torch.compiler.is_compiling():
             # `TransformerAgent.use_kernels`' fused_featurizer: the compiled pass's bags (its static slots), each type's by
-            # the Triton kernel (`bags.bags_all`, a launch per type) instead of an embedding_bag kernel per type; the ROOM
-            # bags' entries (their weights, `mix`) keep embedding_bag.
-            names = [name for name in bags.slices if bags.idx[name].shape[0] > 0]
+            # the Triton kernel (`bags.bags_all`, a launch per type) instead of an embedding_bag kernel per type; the weighted
+            # ROOM slots keep embedding_bag unless indexed reductions are enabled.
+            # Only unweighted sums without fractional entries depend on the index rows alone.
+            if share and amp and self.d == 256 and self.mixer is not None and w.dtype == torch.float32:
+                shared = tuple(name for name in bags.slices
+                               if name in indexed.TYPES and bags.frac.get(name) is None
+                               and bags.mix.get(name) is None and bags.idx[name].dtype == torch.int32
+                               and 0 < bags.idx[name].shape[1] <= 256
+                               and self.mixer[name][0].eps == 1.e-5 and self.mixer[name][1].out_features in (256, 512))
+            names = [name for name in bags.slices if name not in shared and bags.idx[name].shape[0] > 0]
             if names:
                 sums = dict(zip(names, fused_bags.bags_all([bags.idx[name] for name in names], w)))
         out = []
@@ -698,13 +737,21 @@ class TokenEncoder(nn.Module):
                 encounters = bags.mix.get("ENCOUNTER")
                 if idx.shape[0] == 0:
                     out.append(w.new_zeros(0, self.d))
+                elif name in shared:
+                    norm, up, _, down = self.mixer[name]
+                    out.append(indexed.mixer(idx.contiguous(), w.contiguous(), norm.weight, norm.bias, up.weight, up.bias,
+                                             down.weight, down.bias, name in small_mixers))
                 elif frac is None and mix is None and self.dedup and bags.valid is None:
                     rows, inverse = unique_rows(idx, self.hash_mult)
                     # index_select, not [inverse]: its backward is a plain scatter-add (advanced
                     # indexing's sorts its indices, and was most of the encoder's time).
                     out.append(self._vectors(name, rows, None, w).index_select(0, inverse))
                 else:
-                    out.append(self._vectors(name, idx, frac, w, mix, encounters, sums.get(name)))
+                    # Leave every other mixer with the compiler. In particular, GLOBAL and VALUE
+                    # can share a different reduction with the featurizer even on a small grid.
+                    out.append(self._vectors(name, idx, frac, w, mix, encounters, sums.get(name),
+                                             indexed_room=share and name == "ROOM" and name in sums,
+                                             stable_norm=name in small_mixers and name in sums))
         return torch.cat(out)
 
     def forward(self, bags: Bags, pad_multiple: int = 1) -> Tokens:
@@ -771,11 +818,9 @@ class Block(nn.Module):
     Qiu et al. 2025, Kimi K3's gated attention); ``qk_norm`` RMS-normalises each head's query and key with a learned
     gain per head dimension before the dot product (the relation biases then add to bounded content logits);
     ``mlp="swiglu"`` makes the MLP a `SwiGLU` of about the GELU MLP's parameters (`swiglu_hidden`).
-    **The INTENT gate** (encoding draft 17; `spec_data.INTENT_GATE_CLOSED`): ``beta_intent``, one more learned scalar per
-    head, added to the score of a pair whose key is an INTENT token and whose query is not (`intent_relation`; the jagged
-    kernels read the same from the tokens' source ids). It starts closed (-30 on every head) and is applied only where
-    ``gate_open`` is set (by the agent, from every block's ``beta_intent``: `TransformerAgent.refresh_intent_gate`): a
-    closed network builds no INTENT token, so its blocks run the passes of before the parameter, to the bit."""
+    ``beta_intent`` (encoding draft 17; the module docs "The INTENT tokens"): one more learned scalar per head, added to the
+    score of a pair whose key is an INTENT token and whose query is not (`intent_relation`; the jagged kernels read the same
+    from the tokens' source ids); 0 at birth."""
 
     def __init__(self, d: int, heads: int, mlp_mult: int = 4, siblings: bool = True, attn_gate: bool = False,
                  qk_norm: bool = False, mlp: str = "gelu"):
@@ -794,11 +839,7 @@ class Block(nn.Module):
         self.beta_same = nn.Parameter(torch.zeros(heads))
         self.beta_src = nn.Parameter(torch.zeros(heads))
         self.beta_sib = nn.Parameter(torch.zeros(heads)) if siblings else None
-        # Draft 17: the INTENT gate (class docs), closed at birth (no draw). ``gate_open``: whether this block's passes add
-        # the term (a plain attribute, as ``drop``: the agent's, set when it is loaded or its gate is set; False: the
-        # passes of before, the parameter unread).
-        self.beta_intent = nn.Parameter(torch.full((heads,), S.INTENT_GATE_CLOSED))
-        self.gate_open = False
+        self.beta_intent = nn.Parameter(torch.zeros(heads))
         self.gate = nn.Linear(d, d) if attn_gate else None
         self.q_gain = nn.Parameter(torch.ones(d // heads)) if qk_norm else None
         self.k_gain = nn.Parameter(torch.ones(d // heads)) if qk_norm else None
@@ -833,7 +874,8 @@ class Block(nn.Module):
 
     def forward_jagged(self, x: torch.Tensor, j: jagged.Jagged, bm, kernel: str = "flex", fused_gelu: bool = False, block: str = "torch",
                        fw: "FusedWeights | None" = None, kv: tuple[torch.Tensor, torch.Tensor] | None = None,
-                       tiles: torch.Tensor | None = None) -> torch.Tensor:
+                       tiles: torch.Tensor | None = None, readout: torch.Tensor | None = None,
+                       tower: bool = False, prefix: bool = False) -> torch.Tensor:
         """`forward` in the jagged layout (`jagged`): ``x [T, d]``, attention inside each sample. ``kernel``: the attention
         kernel (`jagged.KERNELS`; `TransformerAgent.use_kernels`); ``fused_gelu``: the MLP's first GEMM with GELU in its
         epilogue (`_mlp`). ``block``: the block's kernels as the pass runs them (`BLOCK_KERNELS`, resolved by the trunk:
@@ -844,7 +886,11 @@ class Block(nn.Module):
         `fused_refresh`): ``ln1`` + ``qkv`` as `ln_linear`, the attention, ``proj`` + the residual as `linear_res`, ``ln2`` + the
         MLP + the residual as `ln_mlp` (the erf GELU rounded once; ``kernel`` and ``fused_gelu`` unread; under the training-only
         dropout the MLP keeps the torch path, which applies it). All act on inference passes alone: with gradients on, the
-        block of before."""
+        block of before. With "attn_flex" the key tiles and the bias follow the compiled FlexAttention
+        path. The ordinary erf GELU moves inside the second linear layer for large passes. If ``readout``
+        is set, return those rows in index order. All keys and values still enter the attention.
+        A tower ends at the residual itself. Keep the full block's reduction order for its final
+        MLP input even when only a few VALUE tokens remain."""
         T, d = x.shape
         H = self.heads
         if block == "fused" and not (self.drop and self.training):
@@ -852,17 +898,48 @@ class Block(nn.Module):
             x = FM.linear_res(x, self._doc_attn(qkv, j, kv, tiles), fw.proj, self.proj.bias)
             return FM.ln_mlp(x, self.ln2.weight, self.ln2.bias, self.ln2.eps, fw.up, self.mlp[0].bias, fw.down, self.mlp[2].bias)
         h = self.ln1(x)
-        if block != "torch":
+        if prefix:
+            # The original next op is the autocast QKV projection. Store its
+            # BF16 input here too. Materializing FP32 instead can change
+            # the rounding of the preceding norm under Inductor.
+            x, h = _tower_prefix(x, h.to(torch.bfloat16), j.doc.shape[0])
+        if block == "attn_flex":
+            # Replicate compiled FlexAttention in the pinned toolchain. Inductor keeps the score
+            # modifier's float32 -> bfloat16 -> float32 round trip in float32 by default. Keep its
+            # cast when precision cast emulation is on. The keys use the original kernel's grid.
+            a = FA.doc_attn(self.qkv(h).contiguous(), j.attr, j.doc, kv[0], kv[1], self.beta_same, self.beta_src,
+                            self.beta_sib, self.heads, torch._inductor.config.emulate_precision_casts, None,
+                            self.beta_intent, jagged.block_of(kernel),
+                            readout if self.gate is None else None)
+        elif block != "torch":
             a = self._doc_attn(self.qkv(h), j, kv, tiles)
         else:
             q, k, v = self.qkv(h).view(1, T, 3, H, d // H).permute(2, 0, 3, 1, 4)
             q, k = self._qk(q, k)
             a = jagged.attend(q, k, v, j, bm, self.beta_same, self.beta_src, self.beta_sib, kernel,
-                              self.beta_intent if self.gate_open else None).transpose(1, 2).reshape(T, d)
+                              self.beta_intent).transpose(1, 2).reshape(T, d)
         if self.gate is not None:
             a = a * torch.sigmoid(self.gate(h))
+        if readout is not None:
+            x = x.index_select(0, readout)
+            # The full compiled block recomputes its final residual sum in fp32
+            # for the last norm. A gather may cause Inductor to materialize this
+            # intermediate instead. Keep the same sum through that store.
+            if not torch._inductor.config.emulate_precision_casts:
+                x = x.float()
+            if block != "attn_flex" or self.gate is not None:
+                a = a.index_select(0, readout)
         x = x + self._dropout(self.proj(a))
-        return x + self._dropout(self._mlp(self.ln2(x), fused_gelu))
+        if tower and readout is not None and block == "attn_flex" and d == 256 and x.dtype == torch.float32:
+            norm = self.ln2
+            h = FM.tower_norm(x.contiguous(), norm.weight, norm.bias, norm.eps)
+        else:
+            h = self.ln2(x)
+        if block == "attn_flex" and not fused_gelu and self.mlp[2].in_features == 1024:
+            u = self.mlp[0](h)
+            down = self.mlp[2]
+            return x + self._dropout(FM.gelu_down(u, down.weight.to(u.dtype), down.bias.to(u.dtype)))
+        return x + self._dropout(self._mlp(h, fused_gelu))
 
     def _doc_attn(self, qkv: torch.Tensor, j: jagged.Jagged, kv: tuple[torch.Tensor, torch.Tensor], tiles: torch.Tensor | None) -> torch.Tensor:
         """The fused attention (`fused_attn.doc_attn`) over this block's ``qkv [T, 3 d]`` (bfloat16 under the leaf passes' amp):
@@ -871,11 +948,8 @@ class Block(nn.Module):
         (`jagged.kv_range` of ``j``, packed at that block with the attributes); ``tiles``: the documents' query tiles
         (`fused_attn.doc_tiles`), or None for the kernel's walk over ``kv``'s block ranges (`blocks_jagged`)."""
         attr = j.attr if j.attr is not None else jagged.pack_attr(j.creature, j.src, j.act)
-        if self.gate_open:  # (draft 17: the gate's term in the kernel, compiled in under its own switch)
-            return FA.doc_attn(qkv.contiguous(), attr, j.doc, kv[0], kv[1], self.beta_same, self.beta_src, self.beta_sib, self.heads,
-                               qkv.dtype == torch.bfloat16, tiles, self.beta_intent)
         return FA.doc_attn(qkv.contiguous(), attr, j.doc, kv[0], kv[1], self.beta_same, self.beta_src, self.beta_sib, self.heads,
-                           qkv.dtype == torch.bfloat16, tiles)
+                           qkv.dtype == torch.bfloat16, tiles, self.beta_intent)
 
     def _mlp(self, h: torch.Tensor, fused_gelu: bool) -> torch.Tensor:
         """The MLP over ``h``; with ``fused_gelu`` (the GELU MLP, gradients off, under autocast: the leaf passes' bfloat16
@@ -893,8 +967,8 @@ class Block(nn.Module):
     def forward(self, x: torch.Tensor, same: torch.Tensor, src: torch.Tensor, sib: torch.Tensor, key_bias: torch.Tensor,
                 intent: torch.Tensor | None = None) -> torch.Tensor:
         """``same``, ``src``, ``sib``: ``[B, 1, L, L]`` 0/1 relation indicators; ``key_bias``:
-        ``[B, 1, 1, L]``, 0 or -inf at padding; ``intent`` (draft 17, an open gate's: `relations`): ``[B, 1, L, L]``, 1 where
-        the key is an INTENT token and the query is not, or None (no term: the block of before)."""
+        ``[B, 1, 1, L]``, 0 or -inf at padding; ``intent`` (draft 17: `relations`): ``[B, 1, L, L]``, 1 where the key
+        is an INTENT token and the query is not, or None (a sequence without INTENT tokens: no term)."""
         B, L, d = x.shape
         H = self.heads
         h = self.ln1(x)
@@ -992,7 +1066,7 @@ def jagged_of(x, doc, creature, src, act, kv_num, kv_idx, kernel: str, attr: tor
 
 def kernels_in_use(mod, x: torch.Tensor, amp: bool | None = None) -> tuple[str, str]:
     """``(block kernel, attention kernel)`` of a jagged pass over ``x`` through ``mod`` (a `Trunk` or a tower; its ``attn`` and
-    ``block_kernel`` are `TransformerAgent.use_kernels`'): the fused blocks (``block_kernel`` "attn" or "fused") on CUDA, without
+    ``block_kernel`` are `TransformerAgent.use_kernels`'): the fused blocks (any non-"torch" kernel) on CUDA, without
     gradients and under autocast (``amp``: the pass's, `TransformerAgent.amp`; read from the autocast state when None, inside
     the pass), whose attention is "doc_attn" (`fused_attn.doc_attn`); else "torch" with `jagged.kernel_in_use`'s attention.
     `TransformerAgent._jagged` packs the batch for the pair (the trunk's and the tower's settings are one)."""
@@ -1020,7 +1094,8 @@ def attn_inputs(j: jagged.Jagged, kernel: str, max_docs: int | None) -> tuple | 
     return attr, lo, hi, (jagged.doc_tiles(j, max_docs) if max_docs is not None else None)
 
 
-def blocks_jagged(mod, x, doc, creature, src, act, kv_num, kv_idx, attn_in: tuple | None = None) -> torch.Tensor:
+def blocks_jagged(mod, x, doc, creature, src, act, kv_num, kv_idx, attn_in: tuple | None = None,
+                  readout: torch.Tensor | None = None, *, prefix: bool = False) -> torch.Tensor:
     """The blocks of ``mod`` (a `Trunk` or a tower) over ``x`` in the jagged layout (the tensors of a `jagged.Jagged`) with the
     kernels the pass runs (`kernels_in_use`): ``attn_in`` the attention kernel's inputs made once for the pass (`attn_inputs`:
     the packed attributes, the fused attention's key ranges and documents' tiles; the name is the kernel's, not the tower's own
@@ -1043,9 +1118,57 @@ def blocks_jagged(mod, x, doc, creature, src, act, kv_num, kv_idx, attn_in: tupl
         fws = mod._fw
         if fws is None:
             raise RuntimeError("the fused blocks' bfloat16 weights are made before the pass: fused_refresh (TransformerAgent.jagged_heads)")
+    packed = block == "attn_flex" and PA.enabled(mod)
+    if packed:
+        x = PA.prefix(mod, x, attr, doc, lo, hi)
     for i, blk in enumerate(mod.blocks):
-        x = blk.forward_jagged(x, j, bm, mod.attn, mod.fused_gelu, block, None if fws is None else fws[i], kv, tiles)
+        if packed and i < 7:
+            continue
+        keep = readout if i == len(mod.blocks) - 1 else None
+        x = blk.forward_jagged(x, j, bm, mod.attn, mod.fused_gelu, block, None if fws is None else fws[i], kv, tiles,
+                               keep, tower=isinstance(mod, WTower), prefix=prefix and i == 0)
     return x
+
+
+@torch.library.custom_op("sts_train::tower_prefix", mutates_args=())
+def _tower_prefix(x: torch.Tensor, h: torch.Tensor, n: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """Split *after* the first tower norm. Keep the trunk and tower norms together
+    as in the full pass. Slicing earlier can change where Inductor rounds to bfloat16.
+    The prefix contains whole attention tiles. The suffix serves only the policy."""
+    return x[:n].clone(), h[:n].clone()
+
+
+@_tower_prefix.register_fake
+def _tower_prefix_fake(x: torch.Tensor, h: torch.Tensor, n: int) -> tuple[torch.Tensor, torch.Tensor]:
+    return x.new_empty((n, x.shape[1])), h.new_empty((n, h.shape[1]))
+
+
+def _tower_tiles(doc: torch.Tensor, attn: tuple, value: torch.Tensor, used: torch.Tensor, width: int):
+    """Pack the 16-token tiles touching any retained document, preserving order.
+
+    Each retained query sees the very same keys, including the same offsets
+    within 16-key reductions. Its entire document is present at every layer.
+    Adjacent documents can spill into a selected tile. The document mask keeps
+    them separate and we never use their outputs. The padded tiles read tile
+    zero, stay outside every real key range and are never selected for W.
+    """
+    attr, lo, hi, _ = attn
+    # Padding documents, one per trailing token, start at len(used).
+    marked = F.pad(used, (0, 1)).index_select(0, doc.clamp(max=used.shape[0]))
+    live = marked.view(-1, 16).any(1)
+    rank = F.pad(live.cumsum(0), (1, 0))
+    # Unique scatter destinations, live tiles from the left, others from the right.
+    ids = torch.arange(live.shape[0], device=doc.device)
+    dest = torch.where(live, rank[:-1], live.shape[0] - 1 - ids + rank[:-1])
+    real = ids[:width] < rank[-1]
+    tiles = torch.empty_like(ids).scatter_(0, dest, ids)[:width]
+    tiles = torch.where(real, tiles, 0)
+    rows = (tiles[:, None] * 16 + torch.arange(16, device=doc.device)[None, :]).flatten()
+    begin = rank[lo.index_select(0, tiles).long()].int()
+    end = rank[hi.index_select(0, tiles).long()].int()
+    ranges = (attr.index_select(0, rows), torch.where(real, begin, 0), torch.where(real, end, 1), None)
+    keep = torch.where(used, rank[value // 16] * 16 + value % 16, 0)
+    return rows, doc.index_select(0, rows), ranges, keep
 
 
 class FusedWeights(NamedTuple):
@@ -1112,6 +1235,8 @@ def block_kernel_refusal(block: str, agent) -> str | None:
     if d % H or not (2 <= H <= 16 and H & (H - 1) == 0) or not (16 <= dh <= 128 and dh & (dh - 1) == 0):
         return (f"block={block!r}: the fused attention takes a power of two heads from 2 to 16 and a head dimension from 16 to 128, "
                 f"not d {d} x {H} heads")
+    if block == "attn_flex" and (H != 8 or d != 256):
+        return f"block='attn_flex' takes 8 heads at d 256, got {H} heads at d {d}"
     if block == "fused" and d not in FM.WIDTHS:  # (the MLP's hidden width is 4 d: on the kernels' chunk for every width here)
         return f"block='fused': the fused LayerNorm + GEMM kernels take d in {FM.WIDTHS}, not {d}"
     if FM.triton is None or FA.triton is None:
@@ -1148,6 +1273,8 @@ class Trunk(nn.Module):
         # kernels (`BLOCK_KERNELS`) and, under "fused", the blocks' bfloat16 GEMM weights with their cache key (`fused_refresh`).
         self.attn = "flex"
         self.fused_gelu = False
+        self.packed_attn = False
+        self.packed_feed = False
         self.block_kernel = "torch"
         self._fw = None
         self._fw_key = None
@@ -1164,10 +1291,11 @@ class Trunk(nn.Module):
         calls both)."""
         self._fw_key = None
 
-    def forward_jagged(self, x, doc, creature, src, act, kv_num, kv_idx, attn_in: tuple | None = None) -> torch.Tensor:
+    def forward_jagged(self, x, doc, creature, src, act, kv_num, kv_idx, attn_in: tuple | None = None,
+                       readout: torch.Tensor | None = None) -> torch.Tensor:
         """The trunk in the jagged layout (`jagged`; the tensors of a `jagged.Jagged`; the kernels of `blocks_jagged`, ``attn_in``
         the attention kernel's inputs made once for the pass, `attn_inputs`)."""
-        return self.ln(blocks_jagged(self, x, doc, creature, src, act, kv_num, kv_idx, attn_in))
+        return self.ln(blocks_jagged(self, x, doc, creature, src, act, kv_num, kv_idx, attn_in, readout))
 
 
 class WTower(nn.Module):
@@ -1206,10 +1334,11 @@ class WTower(nn.Module):
         """`Trunk.invalidate_weight`."""
         self._fw_key = None
 
-    def forward_jagged(self, x, doc, creature, src, act, kv_num, kv_idx, attn_in: tuple | None = None) -> torch.Tensor:
+    def forward_jagged(self, x, doc, creature, src, act, kv_num, kv_idx, attn_in: tuple | None = None,
+                       readout: torch.Tensor | None = None) -> torch.Tensor:
         """The tower in the jagged layout (`Trunk.forward_jagged`'s arguments, ``x`` the trunk's outputs; the kernels of
         `blocks_jagged`; ``attn_in`` the attention kernel's inputs, nothing to do with the tower's own ``inputs``, `WInputs`)."""
-        return blocks_jagged(self, x, doc, creature, src, act, kv_num, kv_idx, attn_in)
+        return blocks_jagged(self, x, doc, creature, src, act, kv_num, kv_idx, attn_in, readout)
 
 
 class _WRows:
@@ -1453,18 +1582,17 @@ class WhatIf(nn.Module):
 
 
 def intent_relation(src_q: torch.Tensor, src_k: torch.Tensor) -> torch.Tensor:
-    """Draft 17's gate indicator (`Block`'s ``beta_intent``) from the tokens' source ids ``src_q [B, Lq]`` and ``src_k [B,
+    """Draft 17's indicator (`Block`'s ``beta_intent``) from the tokens' source ids ``src_q [B, Lq]`` and ``src_k [B,
     Lk]``: ``[B, Lq, Lk]`` bool, the key an INTENT token (its source id `spec_data.INTENT_SRC`) and the query not one."""
     return (src_k[:, None, :] == S.INTENT_SRC) & (src_q[:, :, None] != S.INTENT_SRC)
 
 
-def relations(t: Tokens, intents: bool = False) -> tuple[torch.Tensor, ...]:
+def relations(t: Tokens) -> tuple[torch.Tensor, ...]:
     """Spec §2.5 as ``[B, 1, L, L]`` floats: two different tokens of one creature; an action and
     its source row; two different actions of one source row (siblings: one card aimed at two
-    enemies, a potion's uses and its discard). And the key padding bias ``[B, 1, 1, L]``. With ``intents`` (encoding draft
-    17, a network whose gate is open: `TransformerAgent.intents_open`) a fifth entry, the gate's indicator ``[B, 1, L, L]``
-    (`intent_relation`: the key an INTENT token, the query not one), which a block's ``intent`` takes; without it the four
-    of before (an INTENT token's reserved source id relates it to nothing: no action carries it)."""
+    enemies, a potion's uses and its discard). And the key padding bias ``[B, 1, 1, L]``. And draft 17's indicator ``[B, 1, L, L]``
+    (`intent_relation`: the key an INTENT token, the query not one), a block's ``intent`` (an INTENT token's reserved source
+    id relates it to nothing else: no action carries it)."""
     c, s = t.creature, t.src
     L = c.shape[1]
     eye = torch.eye(L, dtype=torch.bool, device=c.device)
@@ -1476,9 +1604,7 @@ def relations(t: Tokens, intents: bool = False) -> tuple[torch.Tensor, ...]:
     sib = shared & both & ~eye
     key_bias = torch.zeros(c.shape, dtype=t.x.dtype, device=c.device).masked_fill(t.kind < 0, float("-inf"))
     f = lambda m: m[:, None].to(t.x.dtype)  # noqa: E731
-    if intents:
-        return f(same), f(src), f(sib), key_bias[:, None, None, :], f(intent_relation(s, s))
-    return f(same), f(src), f(sib), key_bias[:, None, None, :]
+    return f(same), f(src), f(sib), key_bias[:, None, None, :], f(intent_relation(s, s))
 
 
 # The advantage head's architectures (``a_arch``; module docs "The advantage head"): "mlp", the MLP over each action token
@@ -1606,14 +1732,12 @@ class OptionAHead(nn.Module):
         src.append(rows(t.src).gather(1, pos))
         action.append(torch.full((C, ls), -1, dtype=torch.long, device=dev))
         seq = Tokens(torch.cat(xs, 1), torch.cat(kinds, 1), torch.cat(creature, 1), torch.cat(src, 1), torch.cat(action, 1))
-        # (draft 17: with the gate open the state tokens hold the INTENT tokens, and the blocks add the gate's term)
-        same, srel, sib, key_bias, *gate = relations(seq, self.opt_blocks[0].gate_open)
-        intent = gate[0] if gate else None
+        same, srel, sib, key_bias, intent = relations(seq)
         x = seq.x
         with torch.autocast(dev.type, dtype=torch.bfloat16, enabled=amp):
             for blk in self.opt_blocks[:-1]:
                 x = blk(x, same, srel, sib, key_bias, intent)
-            g = self.opt_blocks[-1].forward_first(x, same[:, :, :1], srel[:, :, :1], key_bias, None if intent is None else intent[:, :, :1])
+            g = self.opt_blocks[-1].forward_first(x, same[:, :, :1], srel[:, :, :1], key_bias, intent[:, :, :1])
         return g.float() if g.dtype in (torch.bfloat16, torch.float16) else g
 
     def cross(self, g: torch.Tensor, b: torch.Tensor, B: int, amp: bool) -> torch.Tensor:
@@ -1637,11 +1761,6 @@ class OptionAHead(nn.Module):
                 x = blk(x, zero, zero, zero, key_bias)
         x = x.float() if x.dtype in (torch.bfloat16, torch.float16) else x
         return x[b, j]
-
-
-def _refresh_gate(agent, _incompatible) -> None:
-    """`TransformerAgent`'s post hook of `load_state_dict`: the INTENT gate read from the loaded parameters."""
-    agent.refresh_intent_gate()
 
 
 class TransformerAgent(nn.Module):
@@ -1754,12 +1873,6 @@ class TransformerAgent(nn.Module):
         self.buckets, self.min_bucket = buckets, min_bucket
         self.featurizer = Featurizer(schema, layout, static_tables, vocab_names, self.cfg)
         self.cfg = self.featurizer.cfg  # resolved against the schema (draft 11's `wing`)
-        # The INTENT gate's state (module docs "The INTENT gate"; `refresh_intent_gate`): open when a ``beta_intent`` is above
-        # `spec_data.INTENT_GATE_CLOSED`; ``_intents_forced``: the tests' switch (`force_intents`); ``_tables_list``: `tables`'
-        # one list object.
-        object.__setattr__(self, "intents_open", False)
-        object.__setattr__(self, "_intents_forced", False)
-        object.__setattr__(self, "_tables_list", [])
         self.encoder = TokenEncoder(self.featurizer.rows, d_model, self.cfg)
         unknown = sorted(set(arch or {}) - set(ARCH))
         if unknown:
@@ -1923,24 +2036,32 @@ class TransformerAgent(nn.Module):
         # advantage head").
         object.__setattr__(self, "_eager_padded", False)
         object.__setattr__(self, "_a_only", False)
+        # `action_tap`: inside it, the list that receives each padded pass's policy inputs (a head outside the agent); None: none.
+        object.__setattr__(self, "_tap", None)
         # The inference kernels (`use_kernels`): the encoder in bfloat16 under the leaf passes' amp (`TokenEncoder.embed`;
         # 0, 1 or 2); the attention kernel and the fused GELU live on the trunks and the tower.
         object.__setattr__(self, "amp_encoder", 0)
+        object.__setattr__(self, "indexed_bags", False)
+        object.__setattr__(self, "macro_defer_w", False)
+        object.__setattr__(self, "_small_macro_mixers", None)
         # `use_kernels`' combo_kernels: the passes without gradients through `_combo_pass` (the jagged pass compiled with
         # Inductor's horizontal fusion, from `compile_trunk`'s arguments); off, `_jagged_compiled`.
         object.__setattr__(self, "combo_kernels", False)
         object.__setattr__(self, "_jagged_combo", None)
         object.__setattr__(self, "_compile_kwargs", {})
-        # The INTENT gate read from the parameters at every load (module docs "The INTENT gate"); closed at birth.
-        self.register_load_state_dict_post_hook(_refresh_gate)
 
     def use_kernels(self, attn: str = "flex", amp_encoder: int = 0, fused_gelu: bool = False, combo_kernels: bool = False,
-                    fused_featurizer: bool = False, block: str = "torch") -> None:
+                    fused_featurizer: bool = False, block: str = "torch", indexed_bags: bool = False,
+                    macro_defer_w: bool = False, packed_attn: bool = False, packed_feed: bool = False) -> None:
         """The inference passes' kernels (the trainer's ``--attn-kernel``, ``--amp-encoder``, ``--fused-gelu``,
         ``--combo-kernels``, ``--fused-featurizer``, ``--block-kernel``; the briefs docs/research/2026-10-24-leaf-pass-kernels-brief.md,
         2026-10-24-fused-featurizer-brief.md and 2026-11-07-fused-integration-brief.md): ``attn`` one of `jagged.KERNELS` (the jagged attention kernel
         of the passes without gradients; "flex_tuned" is the same arithmetic under another accumulation order);
-        ``amp_encoder`` (under the leaf passes' amp: 1 the token encoder's mixers in bfloat16, `TokenEncoder.embed`, the
+        ``indexed_bags`` (with the fused featurizer, accumulate ROOM's weighted sums together and share
+        BF16 mixer outputs for identical unweighted bags on compiled CUDA leaves, `indexed`),
+        ``macro_defer_w`` (use the same mixer reductions for compact and ordinary macro passes,
+        and allow the asynchronous waypoint walker to defer in-combat values), ``amp_encoder`` (under the leaf passes' amp: 1 the token encoder's mixers in
+        bfloat16, `TokenEncoder.embed`, the
         tokens float32; 2 the tokens into the trunk in bfloat16 too, its residual stream bfloat16; numerics changes the
         evaluation shares only when told); ``fused_gelu`` (the blocks' first MLP GEMM with GELU in its epilogue:
         `Block._mlp`, cuBLASLt's tanh GELU, one rounding fewer); ``combo_kernels`` (the compiled jagged passes without
@@ -1954,7 +2075,15 @@ class TransformerAgent(nn.Module):
         pair, over the 16-token block mask and the packed attributes as "flex_tuned" packs them), the rest of the block as
         before (``fused_gelu`` honoured); "fused" the whole block as the Triton kernels of `fused_mlp` and `fused_attn`
         (`Block.forward_jagged`; the GEMM weights' bfloat16 copies cached by `fused_refresh`), under which the blocks read
-        neither ``attn`` (their attention is `doc_attn`) nor ``fused_gelu`` (their GELU is the erf one, rounded once). Both are
+        neither ``attn`` (their attention is `doc_attn`) nor ``fused_gelu`` (their GELU is the erf one, rounded once).
+        "attn_flex" is a numerics option. Rounding can depend on the GPU and compiler even with the same tiles.
+        ``packed_feed`` fuses the first six GELU MLPs with the next block's input normalization.
+        It requires the packed attention path and Triton with CUDA TMA support.
+        ``packed_attn`` uses the fused attention and projection for the seven full blocks of an eight-block
+        256-wide trunk on this path. The gate must be active at execution. The last block and towers use the
+        ordinary kernels. The option is for compiled CUDA inference and can also change floating-point rounding.
+        It follows the compiled FlexAttention key grid and relation precision (8 heads of width 32), prunes
+        unused tokenwise work at readout and, for the ordinary AMP MLP, uses `fused_mlp.gelu_down`. Treat all three as
         numerics flags (another accumulation order; the fused MLP's one rounding): the argmax moves at near ties alone
         (tools/speed/pass_parity.py). Refused (ValueError, `block_kernel_refusal`): a network with the architecture switches
         (`ARCH`), shapes the kernels do not take, an install without Triton, an agent off CUDA. None touches a pass with gradients, the
@@ -1976,25 +2105,55 @@ class TransformerAgent(nn.Module):
         if combo_kernels and not self.compiled:
             raise ValueError("combo_kernels compiles the jagged inference pass with Inductor's horizontal fusion: it needs "
                              "compile_trunk (a compiled jagged pass)")
+        if block == "attn_flex" and not self.compiled:
+            raise ValueError("block='attn_flex' targets compiled FlexAttention and needs compile_trunk")
+        if indexed_bags and not fused_featurizer:
+            raise ValueError("indexed_bags needs fused_featurizer for the compiled token bags")
+        if indexed_bags and indexed.triton is None:
+            raise ValueError("indexed_bags needs Triton")
         if fused_featurizer and not self.compiled:
             raise ValueError("fused_featurizer sums the compiled jagged pass's bags with a Triton kernel: it needs compile_trunk "
                              "(a compiled jagged pass)")
+        if packed_feed:
+            if not (packed_attn and all(isinstance(b.mlp, nn.Sequential) and b.mlp[0].out_features == 1024
+                                        and b.ln1.eps == 1.e-5 for b in self.trunk.blocks)):
+                raise ValueError("packed_feed needs packed_attn and a 1024-wide GELU MLP")
+            from . import feed_projection
+
+            feed_projection.schedule(next(self.parameters()).device)
+        if packed_attn:
+            if not (block == "attn_flex" and amp_encoder == 2 and fused_gelu and attn == "flex_tuned" and jagged.TUNED_BLOCK == 16
+                    and self.d == 256 and len(self.trunk.blocks) == 8
+                    and all(b.heads == 8 and b.beta_sib is not None and b.gate is None and b.q_gain is None
+                            and b.ln2.eps == 1.e-5 for b in self.trunk.blocks)):
+                raise ValueError("packed_attn needs attn_flex with 16-key tiles, amp_encoder 2, fused GELU "
+                                 "and an eight-block, 256-wide trunk with eight heads and sibling bias")
+            PA.warm(next(self.parameters()).device)
         if combo_kernels:  # (the wrapper made now: compile_trunk's arguments that cannot take the option are refused here)
             self._combo_pass()
         mods = [m for m in (self.trunk, self.trunk_m, self.w_tower, self.v_tower) if m is not None]
         changed = (self.amp_encoder != amp_encoder or self.combo_kernels != bool(combo_kernels)
+                   or self.indexed_bags != bool(indexed_bags) or self.macro_defer_w != bool(macro_defer_w)
+                   or self.trunk.packed_attn != bool(packed_attn)
+                   or self.trunk.packed_feed != bool(packed_feed)
                    or self.encoder.fused_bags != bool(fused_featurizer)
                    or any(m.attn != attn or m.fused_gelu != bool(fused_gelu) or m.block_kernel != block for m in mods))
         object.__setattr__(self, "amp_encoder", amp_encoder)
+        object.__setattr__(self, "indexed_bags", bool(indexed_bags))
+        object.__setattr__(self, "macro_defer_w", bool(macro_defer_w))
         object.__setattr__(self, "combo_kernels", bool(combo_kernels))
+        self.trunk.packed_attn = bool(packed_attn)
+        self.trunk.packed_feed = bool(packed_feed)
         self.encoder.fused_bags = bool(fused_featurizer)
         for m in mods:
             m.attn = attn
             m.fused_gelu = bool(fused_gelu)
             m.block_kernel = block
         self._fused_refresh()  # the fused blocks' bfloat16 weights made (or dropped) now; refreshed before every pass
-        if changed and self.static is not None:
-            self.static.reset()
+        if changed:
+            object.__setattr__(self, "_small_macro_mixers", None)
+            if self.static is not None:
+                self.static.reset()
 
     def _fused_refresh(self) -> bool:
         """`fused_refresh` on the trunks and the towers: the fused blocks' bfloat16 GEMM weights (``block="fused"``), made or
@@ -2035,95 +2194,14 @@ class TransformerAgent(nn.Module):
 
     @property
     def tables(self) -> list[str]:
-        """The observation tables this agent reads (what the trainer copies to the device). With the INTENT gate open
-        (encoding draft 17) the ``intents`` table too, after the combat tables. **One list object for the agent's life**,
-        edited in place when the gate opens or closes (`refresh_intent_gate`: a load, `set_intent_gate`), so the list a
-        caller got before a load (`models.build_agent`'s) names the tables of after it; a copy of it does not."""
-        want = (list(TABLES) + (list(INTENT_TABLES) if self.intents_open else []) + (list(META_TABLES) if self.cfg.meta else [])
-                + (list(PATHS_TABLES) if self.cfg.paths else []) + (list(DRAW_TABLES) if self.cfg.draw else [])
-                + ([XA.X.ACT_DECK] if self.xattn is not None else []))
-        if self._tables_list != want:
-            self._tables_list[:] = want
-        return self._tables_list
+        """The observation tables this agent reads (what the trainer copies to the device)."""
+        return (list(TABLES) + (list(META_TABLES) if self.cfg.meta else []) + (list(PATHS_TABLES) if self.cfg.paths else [])
+                + (list(DRAW_TABLES) if self.cfg.draw else []) + ([XA.X.ACT_DECK] if self.xattn is not None else []))
 
-    # ---- the INTENT gate (module docs "The INTENT gate"; encoding draft 17) ------------------------
-    def gate_blocks(self) -> list[Block]:
-        """Every attention block of the agent (the trunks', the towers', the option advantage head's): each holds a
-        ``beta_intent``."""
-        return [m for m in self.modules() if isinstance(m, Block)]
-
-    def named_gate_blocks(self) -> list[tuple[str, Block]]:
-        """`gate_blocks` with their module names (a state dict's prefixes: ``trunk.blocks.0``, ``w_tower.blocks.1``), in
-        its order."""
+    def named_attention_blocks(self) -> list[tuple[str, Block]]:
+        """Every attention block of the agent (the trunks', the towers', the option advantage head's) with its module name (a
+        state dict's prefix: ``trunk.blocks.0``, ``w_tower.blocks.1``), in a state dict's order."""
         return [(n, m) for n, m in self.named_modules() if isinstance(m, Block)]
-
-    def intent_gate(self) -> torch.Tensor:
-        """Every block's ``beta_intent``, ``[blocks, heads]`` (a detached copy; `gate_blocks`' order)."""
-        return torch.stack([b.beta_intent.detach().float().cpu() for b in self.gate_blocks()])
-
-    def refresh_intent_gate(self) -> bool:
-        """Reads the gate from the parameters and sets what follows from it (module docs "The INTENT gate"): the agent is
-        **closed** when every ``beta_intent`` of every block is at or below `spec_data.INTENT_GATE_OPEN_ABOVE` (-25: the
-        closed value, -30, with its margin), else open (or forced: `force_intents`). Open: the featurizer builds the INTENT tokens and PLAYER's four incoming numbers
-        (`Featurizer.set_intents`: ValueError, by name, on a schema without the ``intents`` table), every block adds its
-        gate term (``gate_open``), and `tables` holds ``intents``. Closed: none of it, the agent of before the tokens. A
-        change of state resets the runner (`graphs.StaticRunner`: its graphs and buffers were another token set's, and
-        its tables are renamed). Called at construction (closed), after every `load_state_dict` (a post hook) and by
-        `set_intent_gate`; one host read of the parameters, never a batch's. Returns whether the gate is open.
-
-        **The flag is a cache: it follows the parameters only at those calls.** Two ways it can be stale, neither reached
-        by any path in this repository (measured in the review of 2026-12-12, both directions):
-
-        - **a gate assigned in place without a refresh** (``block.beta_intent.fill_(x)``, a ``copy_``, a write through
-          ``.data``; not `set_intent_gate`, which refreshes): a closed agent whose parameters now read open goes on
-          building no token (it computes the closed function until the next load or refresh, and a checkpoint saved
-          from it loads open: another function); an open agent whose parameters now read closed goes on building the
-          tokens under gates that admit none (the closed function to rounding, at the open passes' cost). Call
-          `refresh_intent_gate` after any such write;
-        - **an optimizer step that carries every gate across the margin** (training lowers every head of every block to
-          -25 or below): the running agent stays open, the checkpoint it saves loads closed. The two agree to an INTENT
-          key's weight at such a gate (e^-25) but not to the bit, and the loaded one reads no ``intents`` table. (The
-          other direction cannot happen by an optimizer: a closed agent's gates have no gradient.) A trainer that wants
-          the flag to follow its steps calls `refresh_intent_gate` after them; none does, since a trained gate sits a
-          few units around zero, far above the margin."""
-        blocks = self.gate_blocks()
-        with torch.no_grad():
-            is_open = bool(self._intents_forced) or any(bool((b.beta_intent > S.INTENT_GATE_OPEN_ABOVE).any()) for b in blocks)
-        self.featurizer.set_intents(is_open)
-        for b in blocks:
-            b.gate_open = is_open
-        changed = is_open != self.intents_open
-        object.__setattr__(self, "intents_open", is_open)
-        tables = self.tables  # (the one list, edited in place)
-        if changed and self.static is not None:
-            self.static.names = list(dict.fromkeys(tables + ["mask"]))
-            self.static.reset()
-        return is_open
-
-    def set_intent_gate(self, value: float, skip: tuple[str, ...] = ()) -> bool:
-        """Writes ``value`` into every head's ``beta_intent`` of every block (the trainers' ``--intent-gate``: training
-        opens the gate with one value; `spec_data.INTENT_GATE_CLOSED` closes it, as any value at or below
-        `INTENT_GATE_OPEN_ABOVE` does) and reads the gate
-        again (`refresh_intent_gate`). Returns whether it is open.
-
-        ``skip``: module-name prefixes (a state dict's: ``"w_tower."``, ``"a_head."``) whose blocks are **left as they are**
-        (a fit's frozen modules: `sts_train.pi.fit` opens the blocks it trains). The gate is each block's own: once any
-        block is open the tokens are built and EVERY block adds its own term, so a skipped block still at -30 (a migrated
-        network's towers) attends to no INTENT token, in every attention path, while the opened blocks read them. What a
-        tower with a closed gate still sees is the trunk's outputs at the other tokens, which moved with the trunk."""
-        skip = tuple(skip)
-        with torch.no_grad():
-            for name, b in self.named_gate_blocks():
-                if not (skip and (name + ".").startswith(skip)):
-                    b.beta_intent.fill_(float(value))
-        return self.refresh_intent_gate()
-
-    def force_intents(self, on: bool = True) -> bool:
-        """**Tests alone**: builds the INTENT tokens and runs the gate's term whatever the parameters say (``on``), so
-        that a closed gate can be shown to leave the tokens unread (the migration's second check: the outputs equal the
-        token-free ones to float tolerance); False gives the parameters back their say. Returns whether the gate is open."""
-        object.__setattr__(self, "_intents_forced", bool(on))
-        return self.refresh_intent_gate()
 
     def zero_on_grow(self) -> list[str]:
         """The parameters `--init-grow` starts at zero when the checkpoint lacks them: draft 8's
@@ -2247,6 +2325,7 @@ class TransformerAgent(nn.Module):
         ``stacks="two"`` both trunks (the compiled jagged pass takes the stack as an argument, so it
         specialises once per stack). Raises Dynamo's recompile limits to `BLOCK_RECOMPILE_LIMIT` (process-wide, every
         caller: the fused block kernels' variants, below)."""
+        object.__setattr__(self, "_small_macro_mixers", None)
         object.__setattr__(self, "_trunk", torch.compile(self.trunk, dynamic=True, **kwargs))
         object.__setattr__(self, "_trunk_jagged", torch.compile(self.trunk.forward_jagged, dynamic=True, **kwargs))
         if self.trunk_m is not None:
@@ -2432,6 +2511,26 @@ class TransformerAgent(nn.Module):
         finally:
             object.__setattr__(self, "_a_only", old)
 
+    @contextlib.contextmanager
+    def action_tap(self):
+        """Inside, every padded pass hands over what its policy logits are computed from (``L_q = <W_pi A_q, R> / sqrt(d)``):
+        the context's value is a list that receives, per trunk pass (`_stack_heads`: one per stack's sub-batch of a routed
+        pass, one per bucket), ``(rows, b, slot, a, r)``: ``a [N, d]`` the pass's ACTION tokens' trunk outputs (float32, with
+        their graph: a loss on them reaches the trunk and the encoder), ``b [N]`` each one's sample in the pass, ``slot [N]``
+        its action index, ``r [n, d]`` the pass's samples' GLOBAL outputs and ``rows [n]`` the batch's rows those samples are
+        (None from a direct `heads` call without ``rows``: the pass's own order). For a head OUTSIDE the agent over the
+        per-action representation (`sts_train.pi.fit`'s survival head, ``--surv-coef``): the agent gains no parameter, its
+        state dict no key, and its outputs inside the context are those of a pass outside it, bit for bit. The padded
+        layout alone (ValueError from a pass that takes the jagged one); not re-entrant."""
+        if self._tap is not None:
+            raise ValueError("action_tap(): already inside one")
+        tap: list = []
+        object.__setattr__(self, "_tap", tap)
+        try:
+            yield tap
+        finally:
+            object.__setattr__(self, "_tap", None)
+
     def _towered(self, which: str | None) -> bool:
         """Whether a pass of stack ``which`` reads its critic through a tower (``stacks="shared"``: W through the W tower on
         the macro stack, ``w_tower``; V through the V tower on the combat stack, ``v_tower``)."""
@@ -2489,7 +2588,7 @@ class TransformerAgent(nn.Module):
         docs "The WhatIf tokens"): a slot is live where ``wi_n > 0``; the live slots are compacted to the front and cut at the
         batch's largest live count E (one host sync), their vectors `WhatIf`'s (the padding slots zero), so ``[B, L + E, d]``;
         the relations ``rel`` (`relations`) grow by E zero rows and columns and the key bias by E entries, -inf where the slot
-        is padding; the gate's indicator (draft 17, an open network) grows likewise, **with the WhatIf rows marked at the
+        is padding; draft 17's indicator grows likewise, **with the WhatIf rows marked at the
         INTENT keys** (a WhatIf query is no INTENT token, so it takes each block's ``beta_intent`` there as every other
         query does: a block at -30 attends to no INTENT token from a WhatIf row either). E 0 (no live slot in the batch):
         ``x`` and ``rel`` as given, so the tower's pass is the flag-off one."""
@@ -2508,19 +2607,19 @@ class TransformerAgent(nn.Module):
         enc_vec = table.index_select(0, code.reshape(-1)).view(B, E, d)
         vec = self.wi(hist.gather(1, perm[:, :, None].expand(-1, -1, hist.shape[-1])), g(var), g(n), g(etype), enc_vec)
         vec = vec.masked_fill(~on[:, :, None], 0.0).to(x.dtype)
-        same, src, sib, key_bias, *gate = rel  # (``gate``: draft 17's indicator under an open gate, `relations`)
+        same, src, sib, key_bias, intent = rel
         grow = lambda m: F.pad(m, (0, E, 0, E))  # noqa: E731  (zero relations for and with the new positions)
         kb = torch.zeros(B, 1, 1, E, dtype=key_bias.dtype, device=x.device).masked_fill(~on[:, None, None, :], float("-inf"))
 
-        def grow_gate(m: torch.Tensor) -> torch.Tensor:
-            """The gate's indicator ``[B, 1, L, L]`` (the key an INTENT token, the query not one) with the E new rows and
+        def grow_intent(m: torch.Tensor) -> torch.Tensor:
+            """Draft 17's indicator ``[B, 1, L, L]`` (the key an INTENT token, the query not one) with the E new rows and
             columns: a new column is no INTENT key (zero); a new row is a query that is no INTENT token, so it holds the
             indicator at every INTENT key (a column some query of the sample marks: every sample has queries that are
             no INTENT token)."""
             keys = m.amax(dim=2, keepdim=True)  # [B, 1, 1, L]: 1 where the key is an INTENT token
             return torch.cat([F.pad(m, (0, E)), F.pad(keys.expand(-1, -1, E, -1), (0, E))], dim=2)
 
-        return torch.cat([x, vec], 1), (grow(same), grow(src), grow(sib), torch.cat([key_bias, kb], -1), *(grow_gate(g) for g in gate))
+        return torch.cat([x, vec], 1), (grow(same), grow(src), grow(sib), torch.cat([key_bias, kb], -1), grow_intent(intent))
 
     def use_layout(self, layout: str = "jagged", graph_batch: int = 4096, train: str | None = None, **kwargs) -> None:
         """The forward pass's layout (``layout`` attribute): "padded" (as before) or "jagged"
@@ -2773,7 +2872,7 @@ class TransformerAgent(nn.Module):
         added to the tower's input wherever the W tower runs (where W reads it, and the option head's tower token: one
         function of the state at every stack; module docs "The W tower's own inputs")."""
         _, w_pi, critic = self.stack_of(which)
-        rel = relations(t, self.intents_open)  # (draft 17: with the gate open, its indicator rides fifth to every block)
+        rel = relations(t)
         tw = None
         add = self._w_inputs_padded(t, wx)  # the W tower's own inputs at the tokens' positions (None: none)
         option = self.a_head is not None and self.a_arch == "option" and adv  # the option head runs only when asked for
@@ -2820,6 +2919,8 @@ class TransformerAgent(nn.Module):
             rv = tw_v
         b, p = (t.action >= 0).nonzero(as_tuple=True)
         a = flat.index_select(0, b * L + p)  # the action tokens' outputs
+        if self._tap is not None:  # (`action_tap`: the policy logits' inputs, for a head outside the agent)
+            self._tap.append((rows, b, t.action[b, p], a, r))
         with torch.set_grad_enabled(torch.is_grad_enabled() and not a_only):
             lq = (self.policy(a, b, group, w_pi) * r.index_select(0, b)).sum(-1) / math.sqrt(self.d)
             logits = out.new_zeros(B, ACTIONS)
@@ -2872,6 +2973,7 @@ class TransformerAgent(nn.Module):
     def forward_jagged(
         self, obs: dict[str, torch.Tensor], caps: dict[str, int], total: int, dedup: bool = False, stack: str | None = None,
         split=None, ew: torch.Tensor | None = None, w_rows: torch.Tensor | None = None, adv: bool = False, max_docs: int | None = None,
+        w_tiles: int | None = None,
     ) -> tuple[torch.Tensor, ...]:
         """The forward pass in the jagged layout (`jagged`): ``caps[t]`` slots for each variable
         token type (at least the batch's tokens of that type), ``total`` tokens in the sequence (at
@@ -2953,7 +3055,7 @@ class TransformerAgent(nn.Module):
                 empty = (ew.new_zeros(0, ACTIONS), self._value_zeros(ew, 0))
                 return (*empty, ew.new_zeros(0, ACTIONS)) if adv else empty
             return (logits, value, advs) if adv else (logits, value)
-        logits, v, w, ad = self.jagged_heads(obs, caps, total, dedup, stack if self.split_routing else None, ew, max_docs)
+        logits, v, w, ad = self.jagged_heads(obs, caps, total, dedup, stack if self.split_routing else None, ew, max_docs, w_tiles)
         value = self.route(v, w, self.turns(obs) if w is not None else None, stack)
         return (logits, value, ad) if adv else (logits, value)
 
@@ -2975,6 +3077,7 @@ class TransformerAgent(nn.Module):
     def jagged_heads(
         self, obs: dict[str, torch.Tensor], caps: dict[str, int], total: int, dedup: bool = False, which: str | None = None,
         ew: torch.Tensor | None = None, max_docs: int | None = None,
+        w_tiles: int | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
         """`forward_jagged` up to the critics: ``(logits, V, W, A)``, ``W`` None under
         ``stacks="one"`` (`values`), ``A`` the advantage head's output (None without it, and under ``a_arch="option"``,
@@ -2998,6 +3101,10 @@ class TransformerAgent(nn.Module):
         if self.xattn is not None:  # the cross-attention's: its groups are built here (`_xattn_pass`), not in the pass
             xaux = {k: v for k, v in caps.items() if k in XA.NAMES}
             caps = XA.without(caps)
+        if (which == "macro" and self.macro_defer_w and self.combo_kernels and self.amp
+                and self._small_macro_mixers is None and not dedup and not torch.is_grad_enabled()):
+            # An ungraphed pass can be first. It uses the actual token counts.
+            object.__setattr__(self, "_small_macro_mixers", indexed.small_macro_mixers(obs["mask"].shape[0], caps))
         if self.compiled and not dedup:
             # Slot counts of at least 2: Dynamo specialises the ints 0 and 1 (a recompile per
             # pattern of empty token types; past its recompile limit the pass runs eagerly).
@@ -3010,7 +3117,7 @@ class TransformerAgent(nn.Module):
         if self.compiled and not dedup:
             # `use_kernels`' combo_kernels: the passes without gradients alone (a pass with gradients keeps the plain compile).
             fn = self._combo_pass() if self.combo_kernels and not torch.is_grad_enabled() else self._jagged_compiled
-            out = fn(obs, ew, caps, total, False, None, which, None, gunits, gfeat, xin, None, max_docs)
+            out = fn(obs, ew, caps, total, False, None, which, None, gunits, gfeat, xin, None, max_docs, w_tiles)
         elif self._featurize_compiled is not None:  # `compile_featurizer`: the eager pass's featurizer compiled
             out = self._jagged(obs, ew, caps, total, dedup, self._trunks(which)[1], which, self.featurize, gunits, gfeat, xin, self._xattn_fn,
                                max_docs)
@@ -3059,7 +3166,7 @@ class TransformerAgent(nn.Module):
         return (fn or self.xattn.packed)(R_g, A_g, X_, xin, w, self.encoder.tables.code["Q"], self.featurizer._encounters(), self.amp)
 
     def _jagged(self, obs, w, caps, total: int, dedup: bool = False, trunk=None, which: str | None = None, featurize=None,
-                gunits=None, gfeat=None, xin=None, xfn=None, max_docs: int | None = None):
+                gunits=None, gfeat=None, xin=None, xfn=None, max_docs: int | None = None, w_tiles: int | None = None):
         """``(logits, V, W or None, A or None, lengths, counts)``: the jagged pass, compiled whole by
         `compile_trunk` (``which``, the stack under ``stacks="two"``, is a constant it specialises
         on: one compiled variant per stack); ``A`` the advantage head's output (`_advantages`, None without the head).
@@ -3077,14 +3184,24 @@ class TransformerAgent(nn.Module):
         # The encoder in bfloat16 (`use_kernels`' amp_encoder: 1 the mixers' GEMMs, 2 the residual stream too): the leaf
         # passes' amp alone, never a pass with gradients.
         enc = self.amp_encoder if self.amp and not torch.is_grad_enabled() else 0
-        flat = self.encoder.embed(bags, w, amp=enc >= 1)
+        # A compact pass first compiles on a large batch. The ordinary macro
+        # pass often compiles on 256 rows. Changing their mixer reductions
+        # perturbs greedy actions several plies before a value is consumed.
+        macro_norm = (self.macro_defer_w and which == "macro" and self.amp and self.indexed_bags
+                      and enc == 2 and self.d == 256 and self.trunk.block_kernel == "attn_flex")
+        small = ()
+        if macro_norm:
+            small = self._small_macro_mixers if self._small_macro_mixers is not None else ("PLAYER", "ROOM")
+        flat = self.encoder.embed(bags, w, amp=enc >= 1, share=self.amp and self.indexed_bags, small_mixers=small)
         if gunits is not None:  # ``--gauntlet``: the evaluator's projected features (`gauntlet.inject`)
             flat = G.inject(self, flat, bags, gfeat, gunits)
         # The block mask at the block of the attention kernel this pass runs (`use_kernels`; `kernels_in_use` with the pass's amp,
         # as the trunk resolves it inside its autocast below; the trunk's and the tower's kernels are one), and what that kernel
         # reads beside the batch, made once for both (`attn_inputs`: the packed attributes, the fused attention's key ranges and
         # the documents' tiles of ``max_docs``).
-        kernel = kernels_in_use(module, flat, self.amp)[1]
+        block, kernel = kernels_in_use(module, flat, self.amp)
+        if block == "attn_flex":
+            max_docs = None  # always walk the aligned block ranges, including passes above graph_batch
         j = jagged.pack(flat, bags.b, bags.pos, bags.creature, bags.src, bags.action, bags.lengths, total, mask_block(kernel))
         attn_in = attn_inputs(j, kernel, max_docs)  # (not ``ins``: the W tower's own inputs module below)
         tw = None
@@ -3092,30 +3209,61 @@ class TransformerAgent(nn.Module):
         if which == "macro" and self.w_tower is not None and self.w_tower.inputs is not None:
             ins = self.w_tower.inputs
             w_add = ins.add_jagged(ins.rows(self.featurizer, obs), bags.b, bags.kind, bags.src, bags.action, j.tok, j.doc, total)
-        # amp_encoder 2: the tokens enter the trunk in bfloat16, so its residual stream and its LayerNorms' reads are bfloat16
+        # amp_encoder 2 requests a bfloat16 residual stream with bfloat16 LayerNorm inputs
         # (the statistics float32, as autocast has it); the final LayerNorm still writes float32.
-        x_in = j.x.to(torch.bfloat16) if enc >= 2 else j.x
+        # In the default compiled graph the first residual and its norm consume
+        # the unrounded input. Preserve that input across the custom op boundary.
+        packed = block == "attn_flex" and PA.enabled(module)
+        x_in = j.x.to(torch.bfloat16) if enc >= 2 and not packed else j.x
+        tok = j.tok.clamp(max=total - 1)
+        keep = None
+        towered = self._towered(which)
+        # After the final attention there is no mixing between tokens. Run that block's
+        # projection, MLP and final normalization only on tokens the heads consume.
+        if block == "attn_flex" and xin is None and self.cfg.value_token:
+            tail = (self.w_tower if which == "macro" else self.v_tower) if towered else module
+            if len(tail.blocks) and not (tail.blocks[-1].drop and tail.blocks[-1].training):
+                ids = tok[bags.slices["VALUE"]]
+                keep = ids if towered else torch.cat((tok[bags.slices["GLOBAL"]], ids, tok[bags.slices["ACTION"]]))
+        readout = None if towered else keep
+        if w_tiles is not None:
+            # The prefix contains every key the W tower needs. The suffix has the
+            # policy and advantage readouts for *every* row, in their usual order.
+            assert towered and which == "macro" and keep is not None and block == "attn_flex" and w_add is None
+            used = self.turns(obs) <= 0
+            cells, wdoc, wattn, values = _tower_tiles(j.doc, attn_in, keep, used, w_tiles)
+            readout = torch.cat((cells, tok[bags.slices["GLOBAL"]], keep, tok[bags.slices["ACTION"]]))
         with torch.autocast(flat.device.type, dtype=torch.bfloat16, enabled=self.amp):
-            out = (trunk or module.forward_jagged)(x_in, j.doc, j.creature, j.src, j.act, j.kv_num, j.kv_idx, attn_in)
+            out = (trunk or module.forward_jagged)(x_in, j.doc, j.creature, j.src, j.act, j.kv_num, j.kv_idx, attn_in, readout)
             if self._towered(which):  # the stack's tower (module docs "The W tower", "The V tower"): inlined in the compiled pass
                 tower = self._tower_jagged(which, trunk is not None)
                 x_t = out.detach() if which == "macro" and self.w_tower_detach else out
                 if w_add is not None:  # the W tower's own inputs added at their tokens' positions
                     x_t = x_t + w_add.to(x_t.dtype)
-                tw = tower(x_t, j.doc, j.creature, j.src, j.act, j.kv_num, j.kv_idx, attn_in)
+                if w_tiles is None:
+                    tw = tower(x_t, j.doc, j.creature, j.src, j.act, j.kv_num, j.kv_idx, attn_in, keep)
+                else:
+                    tw = blocks_jagged(self.w_tower, x_t, wdoc, j.creature, j.src, j.act, j.kv_num, j.kv_idx, wattn, values,
+                                       prefix=True)
+                    out = out[cells.shape[0]:]
         if out.dtype in (torch.bfloat16, torch.float16):
             out = out.float()
-        tok = j.tok.clamp(max=total - 1)  # a slot of no token reads a real row (its result is dropped)
-        r = out.index_select(0, tok[bags.slices["GLOBAL"]])  # one per sample, in sample order
-        rv = out.index_select(0, tok[bags.slices["VALUE"]]) if self.cfg.value_token else r
+        sl = bags.slices["ACTION"]
+        if keep is not None and (not towered or w_tiles is not None):
+            # One GLOBAL per batch row. Preserve the indirect read in the policy
+            # dot product to keep the same persistent reduction as the untrimmed head.
+            r = out.index_select(0, bags.b[bags.slices["GLOBAL"]])
+            rv, acts = out[bags.batch:2 * bags.batch], out[2 * bags.batch:]
+        else:
+            r = out.index_select(0, tok[bags.slices["GLOBAL"]])
+            rv = out.index_select(0, tok[bags.slices["VALUE"]]) if self.cfg.value_token else r
+            acts = out.index_select(0, tok[sl])
         rv_trunk = rv  # the advantage head's (the trunk's VALUE output, whatever W reads)
         if tw is not None:  # the critic's readout: the tower's output at the VALUE token (float32 out of amp, as the trunk's)
             tw = tw.float() if tw.dtype in (torch.bfloat16, torch.float16) else tw
-            rv = tw.index_select(0, tok[bags.slices["VALUE" if self.cfg.value_token else "GLOBAL"]])
-        sl = bags.slices["ACTION"]
+            rv = tw if keep is not None else tw.index_select(0, tok[bags.slices["VALUE" if self.cfg.value_token else "GLOBAL"]])
         b, a = bags.b[sl], bags.action[sl]
         pg = self.groups(obs) if self.policy_heads == "kind3" else None
-        acts = out.index_select(0, tok[sl])  # the action tokens' outputs
         lq = (self.policy(acts, b, pg, w_pi) * r.index_select(0, b)).sum(-1) / math.sqrt(self.d)
         col = torch.where(bags.pos[sl] >= 0, a, ACTIONS)  # a slot of no token: a spare column
         logits = out.new_zeros(bags.batch, ACTIONS + 1).index_put((b, col), lq)
@@ -3130,7 +3278,10 @@ class TransformerAgent(nn.Module):
             ah = self._advantages(acts, rv_trunk.index_select(0, b), None if dk is None else dk.index_select(0, b))
             adv = out.new_zeros(bags.batch, ACTIONS + 1).index_put((b, col), ah)[:, :ACTIONS]
         if which is not None:
-            return logits, self._critic(critic, rv, dk), None, adv, bags.lengths, bags.counts
+            value = self._critic(critic, rv, dk)
+            if w_tiles is not None:
+                value = torch.where(used, value, float("nan"))
+            return logits, value, None, adv, bags.lengths, bags.counts
         v, wv = self.values(rv, dk)
         return logits, v, wv, adv, bags.lengths, bags.counts
 
@@ -3148,6 +3299,8 @@ class TransformerAgent(nn.Module):
         if self.stacks == "one":
             raise ValueError("stacks='one' has no macro critic: forward_with_w needs stacks shared or two")
         self.featurizer.check_paths(obs)  # (as `forward`)
+        self.featurizer.check_relics(obs)
+        self.featurizer.check_powers(obs)
         train = "padded" if self.amp else self.train_layout
         if (train if torch.is_grad_enabled() else self.layout) == "jagged":
             self._refuse_wi(obs)
@@ -3167,11 +3320,15 @@ class TransformerAgent(nn.Module):
         self.check_adv(adv, adv_rows=adv_rows)
         # Draft 15: a `paths` table narrower than the schema's is refused by name here, before any layout (a CUDA graph's
         # replay copies the batch into buffers of the schema's width first: its own size error otherwise).
+        self.featurizer.check_relics(obs)  # (draft 18: likewise a `relics` table of before schema 2.2)
+        self.featurizer.check_powers(obs)  # (draft 19: likewise a `powers` table of before schema 2.3)
         self.featurizer.check_paths(obs)
         # With gradients: the training layout, except under amp (FlexAttention's bfloat16 backward
         # with the relation biases finds no kernel in torch 2.13), the padded one; inside `eager_padded` the padded one.
         train = "padded" if self.amp else self.train_layout
         if not self._eager_padded and (train if torch.is_grad_enabled() else self.layout) == "jagged":
+            if self._tap is not None:
+                raise ValueError("action_tap(): the padded layout alone (use_layout('padded'), or inside eager_padded())")
             self._refuse_wi(obs)
             return self.static(obs, stack, adv=adv)
         wi = self.wi_tokens(obs)  # the WhatIf slots (module docs "The WhatIf tokens"), the W tower's extra input; None: none
@@ -3194,9 +3351,9 @@ class TransformerAgent(nn.Module):
         k = max(1, min(self.buckets, B // self.min_bucket))
         meta = (bags.kind, bags.creature, bags.src, bags.action)
         if k == 1:
+            rows = None if sink is None and self._tap is None else torch.arange(B, device=flat.device)  # (who reads them: the sink, the tap)
             logits, value, ad = self._heads(pack(flat, bags.b, bags.pos, *meta, B, _round_up(bags.length, self.pad_multiple)), dk, pg, tn,
-                                            stack, sink, None if sink is None else torch.arange(B, device=flat.device), adv, adv_rows, wi,
-                                            wx)
+                                            stack, sink, rows, adv, adv_rows, wi, wx)
             if sink is not None:  # (`a_only`: the cross-attention's terms without gradients too)
                 with torch.set_grad_enabled(torch.is_grad_enabled() and not self._a_only):
                     logits = self._xattn_padded(logits, sink, xin, ew)

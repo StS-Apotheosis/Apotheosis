@@ -52,6 +52,44 @@
 //! there exactly as the stall rule ends it (outcome `STALLED`, the HP columns of a death). The
 //! policy does not see this count (no observation column).
 //!
+//! **The play cap after a spent Invincible** (`EnvConfig::invincible_turn_plays`, 0 = off; the
+//! user's rule of 2026-12-17). Once the Corrupt Heart's Invincible is spent no damage can land
+//! on it before its next turn, and block does not carry: a deck that cycles for ever (the
+//! Silent's discard engines) then plays on for a hundred plays that change nothing, and nothing
+//! in the reward tells playing from ending the turn. So at every COMBAT_TURN decision (the auto
+//! chain's included) of a turn in which the cap has not started, the env reads
+//! [`EnvGame::invincible_spent_covered`] (a living monster's Invincible at 0 and the player's
+//! block at least the most damage the monsters' moves can display, as the player knows them);
+//! from the first decision at which it holds, the turn's card plays are counted (a PLAY applied
+//! at a COMBAT_TURN decision, by the agent or an AutoPolicy; a play's HAND_SELECT, GRID_SELECT
+//! or CARD_CHOICE steps are not plays and stay legal; a USE_POTION is not counted), and once
+//! `invincible_turn_plays` of them were applied END_TURN is the only legal action at the turn's
+//! COMBAT_TURN decisions: every PLAY, USE_POTION and DISCARD_POTION is masked (the potions had
+//! the whole turn and the counted plays before it; a lone END_TURN is a decision the
+//! single-legal rule applies by itself, so the agent and a search line end the turn there with
+//! no decision; the bridge holds the caps: "Held" below). The condition is not read again once the count runs (Beat of
+//! Death eating the block does not reopen the turn); a new turn (or combat, or episode) starts
+//! afresh. It is a mask and nothing else: no outcome, no event, no observation column (the mask
+//! is the observation: a function of the public state and the public history of the turn's
+//! plays). A pool copy carries the count.
+//!
+//! **The hard cap on a turn's cards** (`EnvConfig::turn_card_plays`, 0 = off; the user's rule of
+//! 2026-12-17: a turn of hundreds of cards is no play anyone wants to watch, and the long turns
+//! of a deck that cycles for ever cost the search and the batches whether or not they win). At a
+//! COMBAT_TURN decision at which the game's own count of the cards played this turn
+//! ([`EnvGame::cards_played_this_turn`], the observation's `scalars.cards_played_this_turn`: a
+//! copy played by Double Tap or Burst is a card of it) is at least `turn_card_plays`, END_TURN
+//! is the only legal action, in every fight: the same mask as the cap above, with the same
+//! choices (a play's own selections stay legal; every potion verb is masked at the cap; the
+//! single-legal rule then ends the turn). It keeps no state of its own: the count is the game's,
+//! which the network reads, so the policy can see the cap come.
+//!
+//! **Held** (`EnvConfig::play_caps_hold`, off; the bridge's alone): both caps are read and counted
+//! as above and leave the mask as the game gives it; [`EnvSlot::play_capped`] then says where one
+//! binds. The env's own END_TURN at a cap is an auto step, which the bridge sends to the real game:
+//! it would end the turn of a human who plays with the advisor. The bridge asks at the network's
+//! decisions and plays the END_TURN itself, so the network's games are the masked env's.
+//!
 //! **Empty episodes.** An episode that ends (or hits a cap) inside the auto chain before its
 //! first agent decision has no transition to report. It is counted in `empty_episodes` and the
 //! env moves on to the next seed; a panic while starting an episode is counted in
@@ -62,7 +100,7 @@
 use crate::buffers::{FinalPool, ObsRow, ObsRowRef, StepRow};
 use crate::config::{AutoPolicy, EnvConfig};
 use crate::game::{EnvGame, ProgressBest, Status};
-use crate::layout::{ACTION_COUNT, Action, IS_POTION_VERB, LAYOUT, LAYOUT_VERSION, Verb};
+use crate::layout::{ACTION_COUNT, Action, END_TURN, IS_POTION_VERB, LAYOUT, LAYOUT_VERSION, Verb};
 use crate::prof::{Lap, Sec, StepClass};
 use crate::schema::{
     DecisionKind, EVENTS, ErrorCode, Outcome, SCHEMA_VERSION, SCHEMA_VERSION_I32, es, ev, sc,
@@ -116,6 +154,12 @@ pub struct EnvSlot<G: EnvGame> {
     play_next: Vec<i32>,
     play_pending: u32,
     play_count: u32,
+    // The play cap after a spent Invincible: the combat turn in which its condition first held
+    // (0: not in the current turn), and the card plays applied in that turn since.
+    inv_turn: u32,
+    inv_plays: u32,
+    // Whether a play cap binds at the current decision (masked, or under `play_caps_hold` said alone).
+    capped: bool,
     // Final pool bookkeeping: total writes (the 1-based generation of the last write) and
     // writes since the pool was last released by Python.
     final_writes: u32,
@@ -186,6 +230,9 @@ impl<G: EnvGame> EnvSlot<G> {
             play_next: Vec::with_capacity(32),
             play_pending: 0,
             play_count: 0,
+            inv_turn: 0,
+            inv_plays: 0,
+            capped: false,
             final_writes: 0,
             pending_finals: 0,
             engine_errors: 0,
@@ -215,9 +262,12 @@ impl<G: EnvGame> EnvSlot<G> {
     /// Reads the game's mask again after the caller changed it in place (the golden test's
     /// bridge: [`StsGame::unmask`], a human's move an env convention masks).
     ///
+    /// The game's mask alone, without the env's own play caps (a human's move past one is legal
+    /// already where the caps are held); its step counts as any play.
+    ///
     /// [`StsGame::unmask`]: crate::sts::StsGame::unmask
     pub fn reread_mask(&mut self) {
-        self.refresh_mask();
+        self.game.legal_mask(&mut self.mask);
     }
     /// Seeds queued for the next episodes (consumed front first; the training stream resumes
     /// once it is empty).
@@ -257,6 +307,9 @@ impl<G: EnvGame> EnvSlot<G> {
         self.play_sig.clone_from(&src.play_sig);
         self.play_pending = src.play_pending;
         self.play_count = src.play_count;
+        self.inv_turn = src.inv_turn;
+        self.inv_plays = src.inv_plays;
+        self.capped = src.capped;
         self.broken.clone_from(&src.broken);
     }
 
@@ -438,8 +491,66 @@ impl<G: EnvGame> EnvSlot<G> {
         }
     }
 
-    fn refresh_mask(&mut self) {
+    /// The current decision's legality: the game's mask, then the env's own rule on it (the
+    /// play cap after a spent Invincible, the hard cap on a turn's cards).
+    fn refresh_mask(&mut self, cfg: &EnvConfig) {
         self.game.legal_mask(&mut self.mask);
+        self.cap_plays(cfg);
+    }
+
+    /// The env's two play caps at the current decision (module docs: the play cap after a spent
+    /// Invincible, the hard cap on a turn's cards), on the game's mask in `self.mask`: at a
+    /// COMBAT_TURN decision at which either binds, END_TURN alone is left legal.
+    fn cap_plays(&mut self, cfg: &EnvConfig) {
+        self.capped = false;
+        if cfg.invincible_turn_plays == 0 && cfg.turn_card_plays == 0 {
+            return;
+        }
+        let invincible = self.cap_invincible(cfg);
+        let hard = cfg.turn_card_plays > 0
+            && self.game.decision_kind() == DecisionKind::CombatTurn
+            && self.game.cards_played_this_turn() >= cfg.turn_card_plays;
+        self.capped = (invincible || hard) && self.mask[END_TURN as usize] != 0;
+        if self.capped && !cfg.play_caps_hold {
+            self.mask.fill(0);
+            self.mask[END_TURN as usize] = 1;
+        }
+    }
+
+    /// Whether one of the two play caps binds at the current decision (module docs): END_TURN is
+    /// then the only legal action, or under `EnvConfig::play_caps_hold` the one the caps ask for.
+    pub fn play_capped(&self) -> bool {
+        self.capped
+    }
+
+    /// The play cap after a spent Invincible at the current decision (module docs): at a
+    /// COMBAT_TURN decision starts the turn's count where the condition first holds; whether
+    /// the count is at the cap there.
+    fn cap_invincible(&mut self, cfg: &EnvConfig) -> bool {
+        if cfg.invincible_turn_plays == 0 {
+            return false;
+        }
+        let turn = self.game.combat_turn();
+        if turn == 0 {
+            // Outside combat: the next combat starts afresh.
+            self.inv_turn = 0;
+            self.inv_plays = 0;
+            return false;
+        }
+        if self.game.decision_kind() != DecisionKind::CombatTurn {
+            // A play's own selections (and an ended episode): nothing is read or masked.
+            return false;
+        }
+        if self.inv_turn != turn {
+            // Not started in this turn: the condition is read (never again once it held).
+            self.inv_plays = 0;
+            if !self.game.invincible_spent_covered() {
+                self.inv_turn = 0;
+                return false;
+            }
+            self.inv_turn = turn;
+        }
+        self.inv_plays >= cfg.invincible_turn_plays
     }
 
     /// The next seed the game plays: queued seeds first, then the training stream. Seeds the
@@ -478,6 +589,8 @@ impl<G: EnvGame> EnvSlot<G> {
             self.play_turn = 0;
             self.play_pending = 0;
             self.play_count = 0;
+            self.inv_turn = 0;
+            self.inv_plays = 0;
             self.auto_rng = SplitMix(splitmix64(self.seed ^ AUTO_SALT));
             match catch_unwind(AssertUnwindSafe(|| self.begin(obs, cfg))) {
                 Ok(Status::Ongoing) => {
@@ -511,7 +624,7 @@ impl<G: EnvGame> EnvSlot<G> {
             // episode, like one that ends in the auto chain.
             return Status::Terminated(Outcome::None);
         }
-        self.refresh_mask();
+        self.refresh_mask(cfg);
         lap.mark(Sec::Start);
         let mut scratch = [0i32; EVENTS];
         let status = self.settle(Status::Ongoing, &mut scratch, cfg);
@@ -529,9 +642,17 @@ impl<G: EnvGame> EnvSlot<G> {
         {
             self.play_pending += 1;
         }
+        if cfg.invincible_turn_plays > 0
+            && self.inv_turn != 0
+            && LAYOUT[a as usize].verb == Verb::Play
+            && self.game.decision_kind() == DecisionKind::CombatTurn
+            && self.inv_turn == self.game.combat_turn()
+        {
+            self.inv_plays += 1;
+        }
         self.history.push(a);
         let st = self.game.apply(act, events);
-        self.refresh_mask();
+        self.refresh_mask(cfg);
         st
     }
 
@@ -699,7 +820,9 @@ impl<G: EnvGame> EnvSlot<G> {
             && self.game.revive_fight()
         {
             // The revive fights' own cap, or the turn cap when that is lower: always a loss
-            // (module docs; a run's turn cap, 30 since 2026-10-12, sits below the revive cap).
+            // (module docs; the Ironclad's run turn cap, 30 since 2026-10-12, sits below the
+            // trainer's revive cap, 50; a class whose run turn cap is above it, the Silent's
+            // since 2026-12-15, `sts::run_turn_cap`, ends these fights at the revive cap).
             Status::Terminated(Outcome::TurnCap)
         } else if self.decisions + self.auto_steps >= cfg.decision_cap {
             Self::cap_end(Outcome::DecisionCap, cfg.caps_lose)
@@ -790,11 +913,12 @@ impl<G: EnvGame> EnvSlot<G> {
     /// Re-reads the current decision after the caller changed the game in place (the golden
     /// test's bridge: a card's cost, `EnvEpisode.set_card_cost` through [`StsGame::game_mut`],
     /// which marks the legal inputs stale): the mask, then the observation into `obs`
-    /// ([`Self::encode`]). The decision itself, the counters and the caps' state are unchanged.
+    /// ([`Self::encode`]). The decision itself and the counters are unchanged; the play
+    /// caps' condition is read again.
     ///
     /// [`StsGame::game_mut`]: crate::sts::StsGame::game_mut
     pub fn refresh_decision(&mut self, obs: &mut ObsRow<'_>, cfg: &EnvConfig) {
-        self.refresh_mask();
+        self.refresh_mask(cfg);
         self.encode(obs, cfg);
     }
 
@@ -814,6 +938,8 @@ impl<G: EnvGame> EnvSlot<G> {
         self.play_turn = 0;
         self.play_pending = 0;
         self.play_count = 0;
+        self.inv_turn = 0;
+        self.inv_plays = 0;
         self.auto_rng = SplitMix(splitmix64(self.seed ^ AUTO_SALT));
     }
 
@@ -833,7 +959,7 @@ impl<G: EnvGame> EnvSlot<G> {
     ) -> Result<bool, String> {
         catch_unwind(AssertUnwindSafe(|| {
             clear_ring_fields(row);
-            self.refresh_mask();
+            self.refresh_mask(cfg);
             let status = self.settle(Status::Ongoing, row.events, cfg);
             self.finish_step(status, row, None, cfg)
         }))

@@ -3,13 +3,13 @@
 # .cargo/config.toml there too). One abi3 wheel per platform serves Python 3.11 and later.
 #
 # Players never build it: the bridge's pyproject.toml (the folder's root) installs the prebuilt wheel for their platform
-# from the repository's GitHub release (.github/workflows/wheels.yml builds and attaches them). Building it from source
+# from the repository's GitHub release (Windows' is built by .github/workflows/wheels.yml). Building it from source
 # (Rust and a C compiler; README.md, "Building from source"):
 #
 #   uv build --wheel engine --out-dir dist     # or: cd engine && maturin build --release
 [project]
 name = "self-sts-engine"
-version = "1.6.1"
+version = "1.7.0"
 description = "The Slay the Spire engine (Rust) behind self-sts's bridge, with its Python binding sts_env"
 requires-python = ">=3.11"
 license = "MIT"

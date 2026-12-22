@@ -7,10 +7,10 @@ the agent in it, and closes the game when the agent writes its result.
 
 **The class** (``--character``; the multi-character port's bridge): the game is started as the run's class and the
 shadow plays it (`agent.run_shadow`'s "The class"). With ``--policy net`` it is the network's (its ``agent.json``'s
-``env_config.sts.character``, absent the Ironclad; a ``--character`` naming another is refused), else ``--character``
-(default the Ironclad). A ``--w-model`` or ``--v-model`` of another class is refused (`class_refusal`); the default
-display's exports are the Ironclad's, shown with the default network alone. An Ironclad run's job and commands are
-those of before.
+``env_config.sts.character``, absent the Ironclad), and without ``--model`` ``--character`` picks the network: that
+class's default (`sts_bridge.networks`; a class without one is refused, as is a ``--character`` naming another class than
+``--model``'s); else ``--character`` (default the Ironclad). A ``--w-model`` or ``--v-model`` of another class is refused
+(`class_refusal`). An Ironclad run's job and commands are those of before.
 
 By default the shadow plays the whole run (the user's decision, 2026-10-07: Neow to the Heart, or
 to the VictoryRoom after the Act-3 boss, after both at A20, or a death: the env's run episode, the
@@ -21,30 +21,24 @@ One game launch per run: the profile is rewritten before every launch (``gamedir
 **The network** (``--policy net``): ``--model`` (an export directory, ``sts_train.export_numpy``'s,
 or a prefix ``PREFIX.{json,npz}``; a relative path is the caller's cwd's) is resolved to an absolute
 path before the game starts, since the agent runs in the game's directory (`net.resolve_model`); by
-default `DEFAULT_MODEL`, the latest heart-run network (update it as better ones arrive:
-notes/operations.md "The golden test"): since 2026-11-20 pi3c10, the final network (pi3 after ten rounds of combat
-policy improvement, the tenth judged by W(p3c9): 0.9358 Heart kills greedy on 100,000 seeds), whose search the bridge
-refuses by name (only its policy was fit: `search.UNTRAINED_CRITICS`), so it plays greedily (the launch line says why
-the search is off); ``--model runs/bridge/models/pi3c7w_1794977703`` plays the default before it (pi3c7w, 0.9336 on
-the same seeds), ``--model runs/bridge/models/pi3c6_1794958610`` pi3c6 (0.9305 on 80,000),
-``--model runs/bridge/models/pi3_hiflat_s70750`` pi3 (0.9117), ``--model runs/bridge/models/ts_lra_105M`` the one
-before that. A
+default the class's entry of the table ``networks.json`` (`sts_bridge.networks`; a new default: notes/operations.md "A new
+default"). The Ironclad's, pi3c10, plays greedily: only its policy was fit, so the bridge refuses its search by name
+(`search.UNTRAINED_CRITICS`) and the launch line says so; the Silent's plays greedily too (her trained search is unported). A
 missing export fails at once, the default's naming the ``rclone copy`` that fetches it.
 
 **The win-probability display** (`sts_bridge.wtrack`; ``--w-model``): at each map selection screen the agent
-evaluates a W fit's network (P(the run kills the Heart) under the play it was fit to: W(p3c10), the default network's
-own; a fit of another network's play is said on the launch line, `DEFAULT_W_NOTE` / `DEFAULT_V_NOTE`; the points
-inside fights are pi3c10's own V, vp_c10) on the shadow's
+evaluates a W fit's network (P(the run kills the Heart) under the play it was fit to: the table's ``w`` beside the
+network played; a fit of another network's play is said on the launch line, its ``w_note`` / ``v_note``) on the shadow's
 observation, and the bridge mod (version 10) draws the series as a sparkline with the latest value,
 ``xx.x%``, on the right of the window; ``w.ndjson`` records it. Display only: the play is the same with it on
-or off. By default it is on with the default network in a whole A20 heart run (``--ascension 20``, neither
-``--act1`` nor ``--act3-only``: the runs its W was fit on) when `DEFAULT_W_MODEL` is in the checkout (missing,
+or off. By default it is on with a network whose table entry has a W, in a whole A20 heart run (``--ascension 20``, neither
+``--act1`` nor ``--act3-only``: the runs its W was fit on) when that export is in the checkout (missing,
 launch prints the ``rclone copy`` that fetches it and plays on without it), off with another ``--model`` or
 another run; ``--w-model PATH`` names a W export (shown whatever the run), ``--w-model none`` turns it off. It
-needs no ``--hud``: launch passes the overlay's port whenever either is on. **Inside a fight** (``--v-model``; the
+is drawn by the mod's overlay, whose port launch passes on (`sts_bridge.overlay`). **Inside a fight** (``--v-model``; the
 user, 2026-11-17) the series goes on at the start of each of the player's turns from a second export, the
 win-probability V (the same probability, fit inside fights), so the value and the line move during a fight; a heart
-run that ends adds the truth as the last point (1 at the Heart's kill, else 0). By default `DEFAULT_V_MODEL` with the
+run that ends adds the truth as the last point (1 at the Heart's kill, else 0). By default the entry's ``v`` with the
 default display (missing, launch prints the ``rclone copy`` that fetches it and the display shows the map screens
 alone); with a named ``--w-model`` none unless ``--v-model PATH`` names one; ``--v-model none`` turns it off.
 
@@ -56,27 +50,11 @@ full run holding all three at the Act-3 boss, SpireHeart's door into Act 4 (TheE
 ``--act3-only`` is the bridge as it was before: the pinned profile alone, the final act off, a full
 run's win at Act 3's VictoryRoom.
 
-**The HUD** (`sts_bridge.hud`; off unless ``--hud``, the user's decision of 2026-10-08: its rollout
-workers kept the laptop busy and warm): with ``--hud`` launch picks a free UDP port on 127.0.0.1 and
-passes it to the game's JVM (``-Dselfsts.hud.port``, which the bridge mod's render-only overlay
-listens on: version 5, 6 for the larger text) and to the agent's job (``hud_port``); the agent sends
-the panel's stats there (the free-kill set, the fight's and the run's win odds from ``--hud-procs``
-rollout worker processes). Without it (the default; ``--no-hud`` says so explicitly): no port, no
-packets, no rollouts (the HUD's free-kill detector neither). An older mod jar just drops the packets.
-
 **Secret Portal's gate** (on unless ``--no-open-portal``): the game offers Secret Portal only after
 800 s of playtime and the simulator always does (docs/DEVIATIONS.md R-PORTAL). Launch passes
 ``-Dselfsts.portal=open``, and the bridge mod (version 8) opens the gate for the shrine roll alone, so
 the agent never holds on the Act-3 map; an older jar, or ``--no-open-portal``, keeps the game's gate,
 and the agent holds until the clock passes it (`agent.hold_for_portal`).
-
-**Free kills** (`sts_bridge.take`; on unless ``--no-take-free-kills``, the network's policy only):
-where the network's action would draw the training's free-kill penalty (a card play outside a
-non-empty free-kill set and not exempt, or END TURN without its exemption; potions never), the
-bridge plays a kill of the set instead (the network's likeliest), in the simulator's prediction
-too; ``result.json``'s ``free_kills_taken`` lists them and the summary counts them. The plays left
-alone include a non-killing play the counter relics exempt (one advancing Pen Nib, Nunchaku, Ink
-Bottle or Sundial).
 
 **Search at play time** (`sts_bridge.search`; ``--policy net``; the user, 2026-10-08: search when the
 agent plays counts toward the goal): the trainer's lookahead (the evaluation's ``lookahead`` mode) run
@@ -94,9 +72,8 @@ e.g. ``--search-combat-k 24 --search-horizon-turns 2 --search-max-plies 16``, ne
 2026-10-10 without its adaptive expansion, which the bridge does not port; every legal option of every
 searched out-of-combat root is expanded, the DECK_SELECT top-m and its knobs of before 2026-11-06 retired),
 ``--search-procs`` (worker processes for a root's lines, default `SEARCH_PROCS`; the same choices
-sooner) and ``--search-seed``. The free-kill take applies after the search. ``result.json``'s
-``search`` and the summary's header and footer record it; the HUD shows it with its time per
-decision. The simulator's prediction of the run (its own play of the seed before the game starts, compared with the
+sooner) and ``--search-seed``. ``result.json``'s
+``search`` and the summary's header and footer record it. The simulator's prediction of the run (its own play of the seed before the game starts, compared with the
 real run at its end) is off unless ``--predict`` (the user, 2026-11-19; until then it was on without the search);
 ``--predict-auto`` is that older rule, which `sts_bridge.batch` asks for.
 
@@ -146,7 +123,7 @@ Outputs go to
 ``runs/bridge/<name>_<unix seconds>/``: ``job.json``, ``result.json``, ``saves/`` (the game's saves, above), the agent's ``agent.log`` (also
 printed as it grows, ``[agent]``: Secret Portal's hold on the map, Calling Bell's tip, resyncs) and
 ``messages.ndjson`` (every command and message, but a poll that showed nothing new: `agent.Record`), ``game.log`` (the
-game's and ModTheSpire's output), ``hud.ndjson`` (each panel sent and each win estimate), ``w.ndjson`` (the win-probability series) and ``summary.txt`` (``sts_bridge.summary``'s table of the run, also printed when the game
+game's and ModTheSpire's output), ``w.ndjson`` (the win-probability series) and ``summary.txt`` (``sts_bridge.summary``'s table of the run, also printed when the game
 has closed; ``--no-summary`` skips it). Exit 0 when the agent's result says ok, 1 otherwise, 2 on
 a timeout or a launch failure.
 """
@@ -165,7 +142,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import gamedir, rngfix, seeds
+from . import gamedir, networks, rngfix, seeds
 
 # The default --timeout: an Act 1 takes about 4 minutes (about 1 s per engine input with the
 # comparisons), a whole run several times that, plus up to about 5 minutes waiting for Secret
@@ -180,105 +157,17 @@ SEARCH_FULL_TIMEOUT = 86400.0
 # changes, so the marks' look can be tuned while the game runs.
 ADVISOR_STYLE = "runs/bridge/advisor_style.json"
 
-# The default network, relative to the checkout's root, and where the bucket keeps it (the current one at the end of
-# this comment). From 2026-10-12 to 2026-11-16:
-# `ts_lra_1791776894`'s final `agent.pt` (104.9M steps in the run's own count, its raw weights; ts_ctrl's final
-# continued with the LR annealed 1e-4 -> 0 and the EMA beside it; ts_ctrl is ts_wing's final continued with a second
-# anneal; ts_wing's architecture and encoding: schema 1.20, encoder draft 11 with history=1, `--combat-exit
-# const_diff`): Heart kills from Neow at A20 0.763 greedy on 2,048 VALN seeds (+1.5 over
-# ts_ctrl's final, +4.8 over ts_wing's). It plays with its own search by default (every decision kind, the two chains,
-# K 4 worlds at combat roots, the combat exit term C 3 with potions and max HP reset; the bridge prices the term since
-# b252). Before it (2026-10-11 to 10-12) ts_wing's final (`ts_wing_1791734014`, 157.3M; 0.715 greedy, 0.801 under its
-# own search on 1,024; `runs/bridge/models/ts_wing_157M`, from `r2:xxxxxx/runs/ts_wing_1791734014/numpy`: pass it
-# with --model), and before that (2026-10-09 to 10-11) the two-stack recipe's 8-rank run
-# `ts_shared_k4_r8b_1791570872` at `ckpt_249036800.pt` (greedy 0.476; `runs/bridge/models/ts_k4_r8b_249M_search`,
-# from `r2:xxxxxx/runs/ts_shared_k4_r8b_1791570872/numpy_ckpt_249036800_search`), its 235.9M and final, H1's final
-# (`h1_1791463307`, 499.9M steps; greedy 31.1% Heart kills from Neow on 2,048 val seeds;
-# `runs/bridge/models/h1_500M_search`), H1's 118M (2026-10-08, the user's decision: 17.7% greedy, 26% with its
-# search), run500c's final grown to draft 10, and run500b's 144M. Update both as better heart networks arrive
-# (notes/operations.md "The golden test").
-#
-# Since 2026-11-16 (the user): pi3, `net_hiflat_s70750.pt` (sha256 ff7b109f...; draft 15, kind3 policy heads, the W
-# tower; `r2:xxxxxx/data/pi3/pi3/`): 0.9117 Heart kills from Neow at A20 greedy on 80,000 seeds (0.9106 on the play
-# tests' 2,048). Its trained search is not ported to the bridge, so it plays greedily (`search_job` turns the search off
-# and says why; notes/communication-mod-notes.md "2026-11-16"). ts_lra's final, the default before it, stays reachable as
-# `--model runs/bridge/models/ts_lra_105M` (`r2:xxxxxx/runs/ts_lra_1791776894/numpy`).
-#
-# Since 2026-11-20 (the user: the final triplet pi3c10 + W(p3c10) + vp_c10, all three pi3c10's own fits): pi3c10,
-# `data/vpwin/pi3c/runs/pi3c10_1795090177/final.pt` (sha256 fdb4c5b8b519d589...), the final network of the lineage:
-# round 10 of combat policy improvement (rounds 8-10 from pi3c7w, the judge refit every round or two: round 10's
-# W(p3c9)); pi3's architecture, exported by pi3c7w's command; 0.9358 Heart kills greedy on 100,000 val seeds
-# (+0.22 (0.09) over pi3c7w's 0.9336 on the same seeds; its own natural games 0.9371 of 1.8M; the recipe's plateau,
-# notes/research.ideas.md 2026-11-19 and 2026-11-20). Greedy, as pi3c7w (below): a policy-only fit, its critics pi3's
-# (`search.UNTRAINED_CRITICS`). pi3c7w stays reachable as `--model runs/bridge/models/pi3c7w_1794977703`
-# (`r2:xxxxxx/data/vpwin/pi3c/runs/pi3c7w_1794977703/numpy`).
-#
-# From 2026-11-18 ~12:00 UTC to 2026-11-20 (the user, passed on by session self-sts-ac: the triplet pi3c7w + W(p3c6) +
-# vp_c7): pi3c7w, `data/vpwin/pi3c/runs/pi3c7w_1794977703/final.pt` (sha256 384d40688b315114...): round 7 of combat
-# policy improvement from pi3c6, its labels judged by W(p3c6) (the refit judge); pi3c6's record, so pi3's architecture
-# and export command; 0.9330 Heart kills greedy on 80,000 seeds (+0.24 (0.09) over pi3c6, +2.13 over pi3). Greedy, as
-# pi3c6 (below): a policy-only fit, its critics pi3's (`search.UNTRAINED_CRITICS`). pi3c6 stays reachable as
-# `--model runs/bridge/models/pi3c6_1794958610` (`r2:xxxxxx/data/vpwin/pi3c/runs/pi3c6_1794958610/numpy`).
-#
-# From 2026-11-18 (the user: "very likely ... the final or penultimate greedy network of this entire training saga"):
-# pi3c6, `data/vpwin/pi3c/runs/pi3c6_1794958610/final.pt` (sha256 dbdc47ba88b84954...): pi3 after six rounds of combat
-# policy improvement from measured action values (its macro play anchored to pi3's); pi3's record with `model`
-# replaced, so pi3's architecture, arguments and export command; 0.9305 Heart kills from Neow at A20 greedy on 80,000
-# seeds (pi3 0.9117: +1.88 (0.11)). Greedy: **its own critics were never refit** (pi3's heads, frozen, under a trunk
-# that moved), so nothing shown to the user may read them, and the search its export inherited from pi3 was never
-# measured for it. The bridge reads a policy export's critics in its search alone, which `search.unsearchable` refuses
-# for this export by name (`search.UNTRAINED_CRITICS`: a guard, whatever becomes of pi3's unported search settings; in
-# the simulator the trainer's combat search with these critics does win, 96.58% with the staged macro search on a
-# separate W), and the display's W and V are separate exports. pi3, the default before it, stays reachable as
-# `--model runs/bridge/models/pi3_hiflat_s70750` (`r2:xxxxxx/data/pi3/pi3/numpy_hiflat_s70750`).
-#
-# Since 2026-12-02 the three defaults are the triplet's re-exports after the switch (schema 2.0, encoder draft 16; the
-# `_s2` directories, r2 `numpy_s2/` beside each fit): the switch's migrated checkpoints of 2026-11-23 (every compare
-# PASS; r2 `runs/switch-ref/migrated/`) exported by 2026-11-20's commands, W's init pi2_route migrated with them. The
-# pre-switch exports (the names without `_s2`) are refused by `Net` since the switch landed (2026-11-24).
-DEFAULT_MODEL = "models/pi3c10"
-DEFAULT_MODEL_R2 = "r2:xxxxxx/data/vpwin/pi3c/runs/pi3c10_1795090177/numpy_s2"
-# The win-probability display's network tied to the default one (`sts_bridge.wtrack`): since 2026-11-20 the W fit
-# wfit_p3c10_1795153427 (final.pt sha256 602babeb83a2de45...), pi3c10's own: W(p3c9) (the round-10 judge, itself
-# W(p3c6) refit on pi3c7w's then pi3c9's games) resumed for one pass over 17M of pi3c10's games with deviations (lr
-# 6e-6; init pi2_route.pt), whose W is P(the run kills the Heart) under **pi3c10's** play in whole A20 heart runs (on
-# 711,837 held-out games of pi3c10, predicted less realized: -0.15 points over every row, -0.34 at a game's first
-# row, held BCE 0.11147, ECE 0.0016; W(p3c9) on the same games +0.14, -0.24, 0.11150, 0.0014: a tie, kept as the
-# final policy's own fit; notes/research.ideas.md 2026-11-20 06:10 UTC). With the default network, such a run and no
-# --w-model it is on when the export is in the checkout (else launch prints the line that fetches it and plays on).
-# **A new default network without a fit of its own** (the user's rule, 2026-11-18, asked for pi3c6; before it the
-# rule was None): the display keeps the previous network's fit and the fit's note (`DEFAULT_W_NOTE`,
-# `DEFAULT_V_NOTE`) says on the launch line whose play it describes; None (not shown by default) only when there is
-# no fit worth showing. A note is None when the fit is the default network's own, as both are since 2026-11-20.
-# Before it, from 2026-11-18 to 11-20: wfit_p3c6_1794969734 (`r2:xxxxxx/data/pi3/wfit/runs/wfit_p3c6_1794969734/numpy`),
-# pi3c6's: W(p3f) resumed for one pass over 16M fastgen games of pi3c6 (on held-out games of pi3c6 -0.41 points at
-# a game's first row, +0.03 over the natural rows, +0.15 over every row, ECE 0.0015; research.ideas 2026-11-18 03:05
-# UTC); beside pi3c7w (the default from 2026-11-18 ~12:00 UTC) it carried the note "fit to pi3c6's play: within a
-# point for this network" (-0.55 at a game's first row on pi3c7w's games). From 2026-11-16 to 11-18 W(p3f), pi3's.
-DEFAULT_W_MODEL = "models/w_p3c10"
-DEFAULT_W_MODEL_R2 = "r2:xxxxxx/data/pi3/wfit/runs/wfit_p3c10_1795153427/numpy_s2"
-DEFAULT_W_NOTE = None
-# The display's network inside a fight, tied to the default one as W is (`sts_bridge.wtrack` "What V is"): since
-# 2026-11-20 (the final triplet) vp_c10_1795162871 (final.pt sha256 8556efc751ed0d8d...), pi3c10's own: vp_c7 resumed
-# for one pass over the turn starts of 4M of pi3c10's games (250,000 of them held out), its targets the 4-reroll mean
-# of W(p3c10) at the next map screen (0 at a death, 1 at the Heart's kill); on 40.6M held-out turn starts bias +0.06
-# points, ECE 0.0006, every act within 0.1 (vp_c7 on the same rows +0.04, ECE 0.0012, Act 1 -0.34; research.ideas
-# 2026-11-20 09:58 UTC). So the in-fight points and the map screens' W read one network's play, as under vp_c7 beside
-# pi3c7w (Acts 1-2 level on two fake-game runs then; late in a run whose W is low the line can still jump at a
-# fight's first turn: wtrack's module docs). On with the default display when the export is in the checkout (else
-# launch prints the line that fetches it and the display shows the map screens alone). A better fit is a file swap:
-# the same format (`export_numpy --w-fit`, init pi3's net_hiflat_s70750.pt), these two names. None: no V for the
-# default. Before it: vp_c7_1794985723 (pi3c7w's V, 2026-11-18 to 11-20: vp_pol resumed on 1.75M of pi3c7w's games,
-# targets W(p3c6); `r2:xxxxxx/data/vpwin/fit/runs/vp_c7_1794985723/numpy`); vp_pol_1794883043 (pi3's V;
-# `r2:xxxxxx/data/vpwin/fit/runs/vp_pol_1794883043/numpy`).
-DEFAULT_V_MODEL = "models/v_c10"
-DEFAULT_V_MODEL_R2 = "r2:xxxxxx/data/vpwin/fit/runs/vp_c10_1795162871/numpy_s2"
-DEFAULT_V_NOTE = None
+# The networks played without --model, with their panel's W and V (`sts_bridge.networks`, networks.json), and the Ironclad's
+# default's exports by name (the tests' and the notes').
+NETWORKS = networks.load()
+DEFAULT_MODEL, DEFAULT_MODEL_R2 = NETWORKS.of_class("ironclad").model, NETWORKS.of_class("ironclad").model_r2
+DEFAULT_W_MODEL, DEFAULT_W_MODEL_R2 = NETWORKS.of_class("ironclad").w, NETWORKS.of_class("ironclad").w_r2
+DEFAULT_V_MODEL, DEFAULT_V_MODEL_R2 = NETWORKS.of_class("ironclad").v, NETWORKS.of_class("ironclad").v_r2
 # The classes a run can play (``--character``: the env's names, `compare.PLAYER_CLASS`).
 CHARACTERS = ("ironclad", "silent", "defect", "watcher")
 # The search's worker processes by default (measured on the M1 Max, H1 118M, 300 A20 decisions: 32 s of
-# search in the agent's process, 19 s with 2 workers, 12 s with 4, 10 s with 6; the game and the HUD's
-# estimate workers share the cores).
+# search in the agent's process, 19 s with 2 workers, 12 s with 4, 10 s with 6; the game and the
+# advisor's workers share the cores).
 SEARCH_PROCS = 4
 
 
@@ -287,9 +176,10 @@ def fetch_line(r2: str, path: Path) -> str:
     return f"it ships with the release at {path}: clone or download the release again (README.md)"
 
 
-def model_path(spec: str | None, cwd: Path | None = None) -> str:
+def model_path(spec: str | None, cwd: Path | None = None, character: str = "ironclad", full: bool = False) -> str:
     """``--model`` as the absolute path the job carries (`net.resolve_model`; the default
-    `DEFAULT_MODEL` in this checkout). Raises SystemExit with what to do when it is missing, and
+    ``character``'s entry of `NETWORKS` in this checkout; ``full``: the one ``--search full`` plays). Raises SystemExit with
+    what to do when it is missing or the class has none, and
     on a W fit's export (``w_fit``: the display's network, ``--w-model``)."""
     from .net import model_files, resolve_model
 
@@ -310,12 +200,15 @@ def model_path(spec: str | None, cwd: Path | None = None) -> str:
             raise SystemExit(f"--model {spec}: {what} (agent.json's w_fit: its W is a win probability, its policy "
                              f"heads were never fit): pass it as {opt}")
         return str(path)
-    path = gamedir.repo_root() / DEFAULT_MODEL
+    net = NETWORKS.full() if full else NETWORKS.of_class(character)
+    if net is None:
+        raise SystemExit(f"no network plays the {character} yet (networks: {', '.join(sorted(NETWORKS.default))}); pass --model")
+    path = gamedir.repo_root() / net.model
     try:
         return str(resolve_model(path))
     except FileNotFoundError:
         raise SystemExit(
-            f"the default network {DEFAULT_MODEL} is not in this checkout: {fetch_line(DEFAULT_MODEL_R2, path)}\n"
+            f"the default network {net.model} is not in this checkout: {fetch_line(net.model_r2, path)}\n"
             "or pass --model (README.md)") from None
 
 
@@ -325,11 +218,11 @@ def w_model_path(spec: str | None, model: str, root: Path | None = None, cwd: Pa
     absolute path, or None for no display; a line for the terminal, or None)``. ``none`` turns the display off. A path is
     that export, which must be a W fit's (`wtrack.refusal`; SystemExit naming why) of the run's ``character``
     (`class_refusal`), whatever the run. Not given:
-    `DEFAULT_W_MODEL` when ``model`` is the default network's export (``root``'s, default this checkout's: the W fit is
-    P(win) under one network's play, the default's own or, said by `DEFAULT_W_NOTE`, its predecessor's; it is
-    shown for no other network) and the run is a whole A20 heart run (``heart_a20``: the runs
-    the fit is P(kill the Heart) of) and the W export is there; missing, no display and the ``rclone copy`` line that
-    fetches it (the launch goes on); another network or another run, no display."""
+    the ``w`` of ``model``'s table entry (`NETWORKS`, under ``root``, default this checkout: the W fit is P(win) under one
+    network's play, its own or, said by the entry's ``w_note``, another's) when the run is a whole A20 heart run
+    (``heart_a20``: the runs the fit is P(kill the Heart) of) and the W export is there; missing, no display and the
+    ``rclone copy`` line that fetches it (the launch goes on); an entry without a W, no display and a line saying so; a
+    network outside the table, or another run, no display."""
     from .net import resolve_model
     from .wtrack import refusal
 
@@ -344,38 +237,36 @@ def w_model_path(spec: str | None, model: str, root: Path | None = None, cwd: Pa
         if why:
             raise SystemExit(f"--w-model {spec}: {why}")
         return str(path), None
-    if not heart_a20 or not DEFAULT_W_MODEL:  # (None: a default network without a W fit)
+    if not heart_a20:
         return None, None
     root = gamedir.repo_root() if root is None else Path(root)
-    try:
-        default = resolve_model(root / DEFAULT_MODEL)
-    except FileNotFoundError:
+    net = NETWORKS.of(model, root)
+    if net is None:
         return None, None
-    if os.path.realpath(model) != os.path.realpath(default):
-        return None, None
-    path = root / DEFAULT_W_MODEL
+    if net.w is None:
+        return None, f"no win-probability panel: the network {net.name} has none yet"
     try:
-        path = resolve_model(path)
+        path = resolve_model(root / net.w)
     except FileNotFoundError:
-        return None, (f"no win-probability display: its network {DEFAULT_W_MODEL} is not in this checkout; "
-                      f"{fetch_line(DEFAULT_W_MODEL_R2, path)}")
-    why = refusal(path)
+        return None, (f"no win-probability display: its network {net.w} is not in this checkout; "
+                      f"{fetch_line(net.w_r2, root / net.w)}")
+    why = refusal(path) or class_refusal(path, character)
     if why:
-        return None, f"no win-probability display: {DEFAULT_W_MODEL}: {why}"
+        return None, f"no win-probability display: {net.w}: {why}"
     return str(path), None
 
 
 def v_model_path(spec: str | None, w_model: str | None, w_default: bool, root: Path | None = None,
-                 cwd: Path | None = None, character: str = "ironclad") -> tuple[str | None, str | None]:
+                 cwd: Path | None = None, character: str = "ironclad", model: str | None = None) -> tuple[str | None, str | None]:
     """``--v-model`` (the display's points inside a fight) resolved beside the display's W export ``w_model``
     (`w_model_path`'s; None: no display): ``(the V export's absolute path, or None for the map screens alone; a line for
     the terminal, or None)``. ``none`` turns the points inside a fight off. A path is that export, which must be a
     win-probability V's (`wtrack.refusal`; SystemExit naming why) of the run's ``character`` (`class_refusal`) and needs
     the display on (SystemExit). Not given:
-    `DEFAULT_V_MODEL` when the display is the default one (``w_default``: ``--w-model`` not given, so ``w_model`` is the
-    default display's W in a whole A20 heart run: V, like W, is one network's play, shown with the default alone) and the V export is there
-    (``root``'s, default this checkout's); missing, the map screens alone and the ``rclone copy`` line that fetches it;
-    a named ``--w-model``, no V unless named."""
+    the ``v`` of ``model``'s table entry (`NETWORKS`; ``model`` None: the Ironclad's default) when the display is the default
+    one (``w_default``: ``--w-model`` not given: V, like W, is one network's play) and the V export is there (``root``'s,
+    default this checkout's); missing, the map screens alone and the ``rclone copy`` line that fetches it; a named
+    ``--w-model``, or an entry without a V, no V unless named."""
     from .net import resolve_model
     from .wtrack import refusal
 
@@ -393,18 +284,20 @@ def v_model_path(spec: str | None, w_model: str | None, w_default: bool, root: P
         if why:
             raise SystemExit(f"--v-model {spec}: {why}")
         return str(path), None
-    if not w_model or not w_default or not DEFAULT_V_MODEL:  # (None: a default network without a V fit)
+    if not w_model or not w_default:
         return None, None
     root = gamedir.repo_root() if root is None else Path(root)
-    path = root / DEFAULT_V_MODEL
+    net = NETWORKS.of_class("ironclad") if model is None else NETWORKS.of(model, root)
+    if net is None or net.v is None:
+        return None, None
     try:
-        path = resolve_model(path)
+        path = resolve_model(root / net.v)
     except FileNotFoundError:
         return None, (f"the win-probability display shows the map screens alone: its network inside fights "
-                      f"{DEFAULT_V_MODEL} is not in this checkout; {fetch_line(DEFAULT_V_MODEL_R2, path)}")
-    why = refusal(path, "turn_start")
+                      f"{net.v} is not in this checkout; {fetch_line(net.v_r2, root / net.v)}")
+    why = refusal(path, "turn_start") or class_refusal(path, character)
     if why:
-        return None, f"the win-probability display shows the map screens alone: {DEFAULT_V_MODEL}: {why}"
+        return None, f"the win-probability display shows the map screens alone: {net.v}: {why}"
     return str(path), None
 
 
@@ -453,14 +346,15 @@ def search_job(model: str, args) -> dict:
         root = gamedir.repo_root()
         out = {**full_job(root, args.search_torch_dir, args.search_recipe, args.search_device), "search_seed": args.search_seed,
                "search_python": str(Path(args.search_python).absolute() if args.search_python else root / torch_python())}
-        # The search plays its own torch checkpoint (pi3c10's): the shadow, the taker and the HUD read --model's export,
+        # The search plays its own torch checkpoints (`networks.Networks.search_full`'s): the shadow reads --model's export,
         # so another --model would pair a network with the observations of another.
         if getattr(args, "model", None):
             from .net import resolve_model
 
-            default = gamedir.repo_root() / DEFAULT_MODEL
-            if not default.exists() or os.path.realpath(resolve_model(args.model)) != os.path.realpath(resolve_model(default)):
-                raise ValueError(f"--search full plays the default network's own checkpoint ({DEFAULT_MODEL}): drop --model "
+            full = NETWORKS.full()
+            paired = gamedir.repo_root() / full.model
+            if not paired.exists() or os.path.realpath(resolve_model(args.model)) != os.path.realpath(resolve_model(paired)):
+                raise ValueError(f"--search full plays the network {full.name}'s own checkpoints ({full.model}): drop --model "
                                  f"{args.model}")
         if not Path(out["search_python"]).exists():
             raise ValueError(f"--search full runs the agent with an interpreter that has torch, and {out['search_python']} is not "
@@ -622,7 +516,7 @@ def spaced_message(spaced: str) -> str:
 
 
 def free_udp_port() -> int:
-    """A UDP port on 127.0.0.1 that nothing listens on now (the HUD's: the game's overlay binds it
+    """A UDP port on 127.0.0.1 that nothing listens on now (the game's overlay binds it
     as it starts)."""
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
         s.bind(("127.0.0.1", 0))
@@ -656,13 +550,13 @@ def jvm_path(path: str | Path) -> str:
 LAUNCH_CLASS = "selfsts.launch.Launch"
 
 
-def jvm_command(files: gamedir.GameFiles, game: Path, hud_port: int | None, open_portal: bool = False,
+def jvm_command(files: gamedir.GameFiles, game: Path, overlay_port: int | None, open_portal: bool = False,
                 autoplay: bool = True, rng_fix: bool = False, continue_save: bool = False) -> list[str]:
     """The game's JVM command: the game's own Java by its path, ModTheSpire's jar and the launcher's on the class path,
     and the launcher (`LAUNCH_CLASS`) told where the game's jar and the game folder's ``mods/`` are: it sets
     ModTheSpire's ``Loader.STS_JAR`` and ``Loader.MOD_DIR`` and calls ``Loader.main`` with the arguments after
     ``--`` (ModTheSpire with BaseMod, CommunicationMod and our bridge mod), so nothing is linked into the game's
-    folder (`gamedir`). The profile's home redirected (`gamedir`), the HUD's port when the HUD is on, Secret Portal's
+    folder (`gamedir`). The profile's home redirected (`gamedir`), the overlay's port when a panel needs it, Secret Portal's
     gate open (``open_portal``: the bridge mod's `PortalGatePatch`, version 8), and the run starting with the
     human playing (``autoplay`` off: the bridge mod's `Advisor`, version 13; ``--advise``), and the main menu's
     Continue pressed once (``continue_save``: `CONTINUE_PROPERTY`, the bridge mod's `ContinuePress`, version 23; a
@@ -678,7 +572,7 @@ def jvm_command(files: gamedir.GameFiles, game: Path, hud_port: int | None, open
         "-Dsun.java2d.dpiaware=true",
         *(["-Dfile.encoding=UTF-8"] if gamedir.windows() else []),
         f"-Duser.home={jvm_path(game / 'home')}",
-        *([f"-Dselfsts.hud.port={hud_port}"] if hud_port else []),
+        *([f"-Dselfsts.hud.port={overlay_port}"] if overlay_port else []),
         *(["-Dselfsts.portal=open"] if open_portal else []),
         *([] if autoplay else ["-Dselfsts.autoplay=off"]),
         *([CONTINUE_PROPERTY] if continue_save else []),
@@ -960,11 +854,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--actions", default=None, help="for --policy replay: a JSON list of env actions, or a file holding one")
     ap.add_argument("--model", default=None,
                     help=f"the numpy network for --policy net: an export directory or a PREFIX.{{json,npz}}, relative to the "
-                         f"current directory (default {DEFAULT_MODEL} in the checkout)")
+                         "current directory (default: the class's network in the table sts_bridge/networks.json: "
+                         f"{', '.join(f'{c} {n}' for c, n in NETWORKS.default.items())})")
     ap.add_argument("--policy-seed", type=int, default=0)
     ap.add_argument("--character", default=None, choices=list(CHARACTERS),
-                    help="the class the run plays (the game's `start`, the shadow's sts.character). Default: with --policy "
-                         "net the network's own (its agent.json's env_config; another is refused), else the Ironclad")
+                    help="the class the run plays (the game's `start`, the shadow's sts.character): with --policy net and no "
+                         "--model, that class's network (the table sts_bridge/networks.json; with --model the network's own "
+                         "class, and naming another is refused). Default: the Ironclad")
     seed = ap.add_mutually_exclusive_group()
     seed.add_argument("--seed", help="the game's seed string (SeedHelper, as shown in game); required unless resuming")
     seed.add_argument("--seed-long", type=int, help="the seed as the game's long")
@@ -1031,9 +927,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                     help="the game's frame cap (vsync off); 10 matches the engine's tick (default: the profile's 60)")
     ap.add_argument("--summary", action=argparse.BooleanOptionalAction, default=True,
                     help="print the run's table (sts_bridge.summary) at the end and write summary.txt")
-    ap.add_argument("--hud", action=argparse.BooleanOptionalAction, default=False,
-                    help="the stats panel in the game window (sts_bridge.hud; needs the bridge mod's version 5, 6 for "
-                         "the larger text): free kills, win odds by rollouts; off by default (the user, 2026-10-08)")
     ap.add_argument("--open-portal", action=argparse.BooleanOptionalAction, default=True,
                     help="open Secret Portal's 800 s playtime gate in the game, as the simulator assumes (the bridge "
                          "mod's version 8; no hold on the Act-3 map); --no-open-portal keeps the game's gate and "
@@ -1043,9 +936,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                          "the shadow engine seeds its random streams as the mod does (sts_engine::rng::fix). Off by "
                          "default, but --resume RUN_DIR of a run that played with it resumes with it (its job.json); "
                          "--no-rng-fix resumes that one without")
-    ap.add_argument("--take-free-kills", action=argparse.BooleanOptionalAction, default=True,
-                    help="with --policy net: play a free kill where the network's action would draw the training's "
-                         "free-kill penalty (sts_bridge.take); --no-take-free-kills: the network's own play")
     ap.add_argument("--search", default=None, type=search_spec,
                     help="with --policy net: the play-time search (sts_bridge.search: the trainer's lookahead with the numpy "
                          "network on copies of the shadow's env): combat (the four in-combat decision kinds), all (every "
@@ -1097,15 +987,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--w-model", default=None,
                     help="the win-probability display (sts_bridge.wtrack; the bridge mod's version 10 draws it): a W fit's "
                          "export (sts_train.export_numpy --w-fit) evaluated at each map selection screen, drawn as a "
-                         f"sparkline with the latest value; 'none' turns it off. Default: {DEFAULT_W_MODEL} with the default "
-                         "network in a whole A20 heart run (its W is P(kill the Heart) in those runs under the play it was fit "
-                         "to: the default network's, or its predecessor's when the launch line says so), none with another "
-                         "--model or run; a path is shown whatever the run")
+                         "sparkline with the latest value; 'none' turns it off. Default: the W beside the network in the table "
+                         "sts_bridge/networks.json, in a whole A20 heart run (P(kill the Heart) in those runs under the play it "
+                         "was fit to: the network's own, or another's when the launch line says so); none with a network that "
+                         "has no W there, or another run; a path is shown whatever the run")
     ap.add_argument("--v-model", default=None,
                     help="the win-probability display inside a fight (sts_bridge.wtrack): a win-probability V's export "
                          "(sts_train.export_numpy --w-fit on a vpfit checkpoint) evaluated at the start of each of the "
-                         f"player's turns, its points added to the sparkline; 'none' turns them off. Default: {DEFAULT_V_MODEL} "
-                         "with the default display (the default network in a whole A20 heart run), none with a named "
+                         "player's turns, its points added to the sparkline; 'none' turns them off. Default: the V beside the "
+                         "network in the table sts_bridge/networks.json, with the default display; none with a named "
                          "--w-model; a path needs the display on")
     ap.add_argument("--advisor", action=argparse.BooleanOptionalAction, default=True,
                     help="the advisor (sts_bridge.advisor; the bridge mod's version 13): the P key in the game window "
@@ -1139,9 +1029,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                          "game's reply at a decision before they record no reply (default 5). A real-game run that "
                          "waits longer tells a reply that comes a little later from a moment the mod never answers at; "
                          "each line of recover_check.ndjson says how many polls its reply took")
-    ap.add_argument("--hud-procs", type=int, default=4,
-                    help="worker processes for the HUD's win estimates (default 4, at low priority; lower it if the "
-                         "game stutters; 0: no estimates)")
     args = ap.parse_args(argv)
     if args.resume == PICK:
         args = picked(ap, args)
@@ -1215,14 +1102,18 @@ def main(argv: list[str] | None = None) -> int:
         from .net import export_character
 
         try:
-            model = model_path(args.model)
+            full = args.search == "full"
+            if full and args.character not in (None, NETWORKS.full().character):
+                raise SystemExit(f"--search full plays the {NETWORKS.full().character} alone (its checkpoints are "
+                                 f"{NETWORKS.full().name}'s): the {args.character} plays without it")
+            model = model_path(args.model, character=args.character or "ironclad", full=full)
         except SystemExit as e:
             print(f"[launch] {e}", flush=True)
             return 2
         try:
             character = export_character(model)  # the network's class (its agent.json's env_config)
         except (OSError, ValueError) as e:
-            print(f"[launch] --model {args.model or DEFAULT_MODEL}: cannot read its agent.json ({e})", flush=True)
+            print(f"[launch] --model {args.model or model}: cannot read its agent.json ({e})", flush=True)
             return 2
         if args.character not in (None, character):
             print(f"[launch] --character {args.character}: the network {Path(model).name} plays the {character} (its "
@@ -1263,12 +1154,24 @@ def main(argv: list[str] | None = None) -> int:
     v_model = None
     if args.mode == "shadow" and (w_model or args.v_model):  # (another mode has no display: both options ignored)
         try:
-            v_model, note = v_model_path(args.v_model, w_model, w_default=not args.w_model, character=character)
+            v_model, note = v_model_path(args.v_model, w_model, w_default=not args.w_model, character=character,
+                                         model=model)
         except SystemExit as e:
             print(f"[launch] {e}", flush=True)
             return 2
         if note:
             print(f"[launch] {note}", flush=True)
+    if args.mode == "shadow":
+        # Each numpy export against this engine's observation schema, before the game starts (`net.schema_refusal`: an
+        # export reads columns by the offsets it was exported with; the agent's `Net.load` refuses the same).
+        from .net import schema_refusal
+
+        for opt, path in (("--model", model if args.policy == "net" else None), ("--w-model", w_model),
+                          ("--v-model", v_model)):
+            why = schema_refusal(path) if path else None
+            if why:
+                print(f"[launch] {opt} {Path(path).name}: {why}", flush=True)
+                return 2
     root = gamedir.repo_root()
     out = root / "runs/bridge" / f"{args.name}_{int(time.time())}"
     out.mkdir(parents=True)
@@ -1287,6 +1190,9 @@ def main(argv: list[str] | None = None) -> int:
         "actions": _actions(args.actions),
         "out": str(out),
     }
+    played = NETWORKS.of(model, root) if model else None
+    if played is not None and played.caps:
+        job["caps"] = played.caps  # (`networks.Network.caps`)
     if character != "ironclad":
         job["character"] = character  # the class the game starts and the shadow plays; left out for the Ironclad, as before
     if args.stop == "none":
@@ -1299,8 +1205,6 @@ def main(argv: list[str] | None = None) -> int:
         # The game runs the RNG Fix mod and the shadow seeds as it does (agent.main); a resumed run's shadow adopts the
         # streams the mod's load left, and seeds the later floors' as the mod does.
         job["rng_fix"] = True
-    if args.policy == "net" and args.take_free_kills:
-        job["take_free_kills"] = True  # sts_bridge.take; left out under --no-take-free-kills, the network alone
     if search is not None:
         job.update(search)  # sts_bridge.search: the kinds searched ("off" too) and the knobs given
     if resume is not None:
@@ -1326,17 +1230,13 @@ def main(argv: list[str] | None = None) -> int:
     refusal = refusal_mode(args)  # (the refusal's resync under autoplay: its own switch, `refusal_mode`)
     # (A resumed run joins the game through the same wire: `agent._play`'s attach.)
     canon = args.mode == "shadow" and bool(recovery or args.recover_check or args.recover_adopt_every or resume or refusal)
-    # The overlay's one port (the JVM's -Dselfsts.hud.port): the HUD's packets, the W display's, the advisor's and the
-    # recovery's requests go there.
-    port = free_udp_port() if (args.hud or w_model or advisor or canon) and args.mode == "shadow" else None
+    # The overlay's one port (the JVM's -Dselfsts.hud.port): the W display's packets, the advisor's and the recovery's
+    # requests go there (`sts_bridge.overlay`).
+    port = free_udp_port() if (w_model or advisor or canon) and args.mode == "shadow" else None
     if advisor:
         job["advisor"] = True  # sts_bridge.advisor; left out under --no-advisor, the bridge as before
         job["advisor_port"] = port
         job["advisor_style"] = str(root / ADVISOR_STYLE)
-    hud_port = port if args.hud and args.mode == "shadow" else None
-    if hud_port:
-        job["hud_port"] = hud_port  # sts_bridge.hud (--hud); left out by default, the bridge as before
-        job["hud_procs"] = args.hud_procs
     if w_model:
         job["w_model"] = w_model  # sts_bridge.wtrack (--w-model, or the default display's)
         job["w_port"] = port
@@ -1429,10 +1329,11 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as e:
         print(f"[launch] {e}", flush=True)
         return 2
-    # A default fit of another network's play is said beside it (`DEFAULT_W_NOTE`, `DEFAULT_V_NOTE`); a named one is not.
+    # A default fit of another network's play is said beside it (the entry's ``w_note``, ``v_note``); a named one is not.
     # (A default V comes with a default W alone: `v_model_path`.)
-    w_shown_default = bool(w_model) and not args.w_model
-    v_shown_default = bool(v_model) and not args.w_model and not args.v_model
+    entry = NETWORKS.of(model, gamedir.repo_root()) if w_model else None
+    w_note = entry.w_note if entry and not args.w_model else None
+    v_note = entry.v_note if entry and v_model and not args.w_model and not args.v_model else None
     print(f"[launch] {out.name}: seed {seed_str} ({seed_long}), A{args.ascension}, mode {args.mode}"
           f"{f', the {character}' if character != 'ironclad' else ''}"
           f"{', full run' if args.stop == 'none' else ''}{', heart run (the final act on)' if final_act else ''}"
@@ -1440,11 +1341,10 @@ def main(argv: list[str] | None = None) -> int:
           f"{' (as the resumed run played)' if args.rng_fix_recorded else ''}"
           f"{resumed_line(job['resume']) if resume is not None else ''}"
           f"{f', network {Path(model).name}' if args.policy == 'net' else ''}"
-          f"{f', HUD on port {hud_port}' if hud_port else ''}"
           f"{f', win probability from {Path(w_model).name} at each map screen' if w_model else ''}"
-          f"{f' ({DEFAULT_W_NOTE})' if w_shown_default and DEFAULT_W_NOTE else ''}"
+          f"{f' ({w_note})' if w_note else ''}"
           f"{f' and from {Path(v_model).name} at each turn of a fight' if v_model else ''}"
-          f"{f' ({DEFAULT_V_NOTE})' if v_shown_default and DEFAULT_V_NOTE else ''}"
+          f"{f' ({v_note})' if v_note else ''}"
           f"{search_line(search) if search else ''}"
           f"{', the advisor on (keys in the game window: P you play / the network plays, L the last rooms, C the deck)' if advisor else ''}"
           f"{', starting with you playing' if args.advise else ''}"

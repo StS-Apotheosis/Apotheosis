@@ -19,9 +19,9 @@ inside the attention kernel (`relation_score_mod`) instead of materializing ``[B
 - `relation_score_mod`: ``score + bias`` with the bias of `model.relations` and `model.Block`
   (two different tokens of one creature, an action and its source row, two different actions of
   one source row), summed in the same order; in bfloat16 the bias is rounded to bfloat16 first,
-  as the padded layout's ``attn_mask`` is. With ``beta_intent`` (encoding draft 17, a network whose INTENT gate is open:
-  `model.Block`) a fourth term, where the key is an INTENT token and the query is not, read from the source ids (an INTENT
-  token's is the reserved `spec_data.INTENT_SRC`); without it (None: a closed network) the function of before, term for term.
+  as the padded layout's ``attn_mask`` is. With ``beta_intent`` (encoding draft 17: `model.Block`) a fourth
+  term, where the key is an INTENT token and the query is not, read from the source ids (an INTENT token's is the reserved
+  `spec_data.INTENT_SRC`); None: no such term (a caller's own three relations, the kernels' tests).
 - `attend`'s ``kernel`` (`KERNELS`; `TransformerAgent.use_kernels`, the trainer's ``--attn-kernel``): the inference
   passes' kernel; "flex_tuned" reads the three relations from one packed int32 per token (`pack_attr`,
   `packed_score_mod`) over the 16-token block mask at the tiles measured on a B200 (`TUNED_OPTIONS`). The learner's
@@ -161,7 +161,7 @@ def relation_score_mod(j: Jagged, beta_same: torch.Tensor, beta_src: torch.Tenso
     """``score + bias`` (module docs). The betas are read through one row per key token (``[T, H]``,
     expanded): FlexAttention's backward accumulates a captured tensor's gradient with atomic adds
     in its key-block programs, and into the ``H`` entries of a bare beta every pair of the batch
-    would add (about 40 ms per update step at 16k samples; by query row about 30). ``beta_intent``: draft 17's gate term
+    would add (about 40 ms per update step at 16k samples; by query row about 30). ``beta_intent``: draft 17's term
     (module docs), last in the sum; None: no term."""
     c, s, a = j.creature, j.src, j.act
     T = c.shape[0]
@@ -195,7 +195,7 @@ def packed_score_mod(attr: torch.Tensor, beta_same: torch.Tensor, beta_src: torc
                      beta_intent: torch.Tensor | None = None):
     """`relation_score_mod` over `pack_attr`'s one int32 per token, the betas read as ``[H]`` (an inference kernel: no
     gradient reaches a beta here, so the backward's row layout is not needed). The same terms in the same order
-    (``beta_intent``: draft 17's gate term, from the packed source ids; None: the three of before)."""
+    (``beta_intent``: draft 17's term, from the packed source ids; None: the three alone)."""
     isrc = S.INTENT_SRC
 
     def score_mod(score, b, h, qi, ki):
@@ -232,7 +232,7 @@ def mask(j: Jagged) -> BlockMask:
 def attend(q, k, v, j: Jagged, bm: BlockMask, beta_same, beta_src, beta_sib, kernel: str = "flex", beta_intent=None) -> torch.Tensor:
     """Attention of ``q, k, v [1, H, T, Dh]`` within each sample, with the relation bias; ``kernel`` one of `KERNELS`
     (`kernel_in_use`: the tuned one with gradients off alone; its mask is ``j``'s, packed at `block_of`'s block).
-    ``beta_intent`` ``[H]``: draft 17's gate term (a block whose gate is open: `model.Block.forward_jagged`); None, the
+    ``beta_intent`` ``[H]``: draft 17's term (`model.Block.forward_jagged` passes every block's); None, the
     kernels of before."""
     if kernel_in_use(kernel) == "flex_tuned":
         if j.block != TUNED_BLOCK:

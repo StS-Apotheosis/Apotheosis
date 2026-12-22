@@ -64,6 +64,11 @@ HP_SPAN = 2.0  # the most HP an episode or a fight moves a return by: 160 HP at 
 MARGIN = 1.0  # room beyond each derived bound
 EXIT_DIFF = 1.0  # |W(y') - W(y°)|'s bound in the exit term C + W(y') - W(y°)
 TURN_CAP = 30  # a run episode's combat turn cap (sts_env::sts::RUN_TURN_CAP): the turn cost's most per fight
+# (TURN_CAP is the Ironclad's. The run turn cap is per character since 2026-12-15, `sts_env.run_turn_cap`, the Silent's
+# higher: her lineage trains scalar critics (the kit's lines; `--value-dist scalar` sizes no support), so nothing here reads
+# her cap. An HL-Gauss run of a character with a higher cap would need `default_ranges` to take the config's cap: at the
+# kit's turn costs, 0.001-0.0025 a turn, each 10 turns above 30 lower a fight's worst return by 0.01-0.025, inside MARGIN
+# for any cap in sight, so the supports of before would still hold her returns.)
 RUN_FLOOR_ACTS = 4  # a run's floor credit is at most 4 acts' worth (a heart run's 57 floors pay 57/17 p)
 RUN_CROSSINGS = 3  # the act crossings that can pay --act-bonus in a run
 CRITICS = ("combat", "macro")  # the support rows: the critic v, the critic w

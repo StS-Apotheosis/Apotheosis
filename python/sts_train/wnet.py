@@ -116,7 +116,7 @@ def tower_value(agent, trunk, tower, t) -> torch.Tensor:
     from ``wfit2.tower_value``, less its gradient switches.)"""
     from .encoding.model import TYPE, relations
 
-    rel = relations(t, bool(getattr(agent, "intents_open", False)))  # (draft 17: the gate's indicator with an open gate)
+    rel = relations(t)
     with torch.autocast(t.x.device.type, dtype=torch.bfloat16, enabled=bool(agent.amp)):
         tw = tower(trunk(t.x, *rel), *rel)
     if tw.dtype in (torch.bfloat16, torch.float16):

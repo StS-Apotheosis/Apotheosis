@@ -12,7 +12,9 @@
 //!   is reserved and always zero; a later version may give it a name. (Schema 2.0, the one major
 //!   change so far, widened `scalars` and inserted the table `orbs` before the derived tables:
 //!   every column kept its table, its index and its meaning, and every table but `counts` and
-//!   `hashes` its place in the order; [`SCHEMA_VERSION`].)
+//!   `hashes` its place in the order; [`SCHEMA_VERSION`]. Schema 2.2 is the second widening of a
+//!   table with no reserved column: `relics` grew from 6 to 9 columns by appending, every older
+//!   column at its index.)
 //! - The freeze is split (DESIGN §7, M1 plan Decision 19); `python/sts_env/tests/test_freeze.py`
 //!   pins each frozen part, which then only grows, where its reference had a reserved column.
 //!   **Part v1.0 (the M1 exit, schema 1.0) is frozen:** decision kinds 0–1, layout slots 0–70,
@@ -469,11 +471,79 @@ use serde_json::{Value, json};
 /// 13,824 B. Every other column equals 2.0's apart from `schema_version` (and the `hashes` row
 /// of `scalars`) and, under Runic Dome, those two `aux` fields; a declared determinism change.
 ///
+/// 2.2 (Orange Pellets' three flags; the user's design of 2026-12-08, the switch's design
+/// docs/research/2026-12-15-pellets-switch/README.md §1): three BOOL columns **appended** to
+/// `relics`, which goes from `[48, 6]` to `[48, 9]`: `need_attack` (6), `need_skill` (7),
+/// `need_power` (8), in the game's card-type order.
+/// - **The rule.** In the row of an Orange Pellets, at a combat decision (the room in COMBAT),
+///   `need_X` is 1 while the relic's flag for that card type is clear: a card of that type is
+///   still to be used this turn before the relic removes the player's debuffs
+///   (J:relics/OrangePellets.java:11-13, 25-47; the engine's `RelicStatics`). 0 in every other
+///   relic's row and at every decision out of combat ([`crate::sts::view::relic_need`]). The
+///   bits are the engine's flags as they stand, also at a decision between END TURN and the next
+///   turn's start (Well-Laid Plans' retain select, Nilry's Codex's choice: no card use with the
+///   hook can come before the reset, so they say nothing of the future there).
+/// - **What a decision shows:** 1, 1, 1 at a fight's first decision and after each turn's start
+///   (the reset precedes any card); after an Attack and a Skill 0, 0, 1; at a select a card's own
+///   action opens, the flags after that card's own use (`onUseCard` runs in `UseCardAction`'s
+///   constructor, before any of the card's actions); at a select opened by the card that
+///   completes the triple 1, 1, 1 already, while the debuffs are still in `powers` (the removal
+///   waits at the bottom of the queue); later in that turn the legs owed toward a second
+///   trigger. Two copies (a spec can deal them; no run can) share the flags: both rows show the
+///   same bits.
+/// - **Public:** a function of the relic held and of the types of the cards used since the
+///   turn's start, each of which the player watched (copies and autoplays included). The game
+///   draws nothing for them (the relic shows no counter): public as Necronomicon's `activated`
+///   is. The out-of-combat zero hides the one value that is not this fight's (the statics keep
+///   the last fight's flags until the next battle start).
+/// - **Not read by the preview** ([`crate::preview`]): its RELIC event compares the five columns
+///   it compared at 2.1, so a play that moves these bits alone emits no event and the S tokens
+///   of a network of before are what they were.
+///
+/// No other column, table, enum or vocabulary changes, and no play. The ring's step grows by
+/// 288 B to 13,712 B (the budget stays). `relics` had no reserved column, so this is the second
+/// change of a frozen table's shape after 2.0's wider `scalars`
+/// (`python/sts_env/tests/test_freeze.py`, `WIDENED`): columns 0-5 keep their index, name and
+/// kind. Every other value of the observation equals 2.1's apart from `schema_version` (and the
+/// `hashes` rows of `scalars` and `relics`); a declared determinism change.
+///
+/// 2.3 (the held card's cost; the user, 2026-12-16: "at bare minimum we should include the
+/// (possibly changed) energy cost of the card being cloned"): two columns **appended** to
+/// `powers`, which goes from `[64, 8]` to `[64, 10]`: `card_cost` (8, INT) and
+/// `card_free_to_play_once` (9, BOOL), the held card's raw `cost` and `freeToPlayOnce`, the two
+/// fields the `cards` table carries for a card row (`cards.cost`, `cards_b.free_to_play_once`)
+/// with the same values: the cost as the card object holds it (X-cost -1, unplayable -2, a
+/// changed cost as changed), the flag 1 while the card is free once.
+/// - **The rows:** filled where `card_id` is (the held card of a Night Terror power, Nightmare's
+///   copy, J:powers/NightmarePower.java:24-25, `makeStatEquivalentCopy` then `resetAttributes`,
+///   J:cards/AbstractCard.java:839-864, 2522-2532: the copy keeps the chosen card's `cost` and
+///   `freeToPlayOnce`, so Setup or Forethought before Nightmare make three free copies, Madness,
+///   Enlightenment's upgrade and Snecko Eye's draws a copy of the changed cost; and of a Stasis
+///   power, the Bronze Orb's stolen card, J:powers/StasisPower.java:15-21, the card object
+///   itself); 0, 0 on every other power row ([`crate::sts::view::power_card`]). A held cost of
+///   0 is told from "no card" by `card_id`, as on an empty `cards` row.
+/// - **Public:** Nightmare's card is chosen from the hand, whose rows show both fields; the
+///   copy's are the chosen card's at that moment and nothing changes them while the power holds
+///   it. The Bronze Orb takes its card out of the draw pile, whose multiset (each card with
+///   both fields) is public, before and after.
+///   (docs/research/2026-12-11-runic-dome/hidden-information.md section 8.)
+/// - **Not read by the preview** ([`crate::preview`]): its POWER events compare the columns
+///   they compared at 2.2.
+///
+/// No other column, table, enum or vocabulary changes, and no play. The ring's step grows by
+/// 256 B to 13,968 B, past 2.2's budget of 13,824 B: the budget is raised to 14,336 B (a
+/// compile-time cap: what a step costs is [`bytes_per_step`]). `powers` had no reserved
+/// column, so this is the third change of a frozen table's shape (after 2.0's `scalars` and
+/// 2.2's `relics`; `python/sts_env/tests/test_freeze.py`, `WIDENED`): columns 0-7 keep their
+/// index, name and kind. Every other value of the observation equals 2.2's apart from
+/// `schema_version` (and the `hashes` rows of `scalars` and `powers`); a declared determinism
+/// change.
+///
 /// The interface's freeze parts (v1.0 combat, v1.1 selects and potions, v1.2 meta, v1.3 M5's
 /// appends; DESIGN §7) are not schema minors: part v1.1 froze at 1.4 (the M2 exit),
 /// unrenumbered; the meta part (1.8 on) froze as v1.2 at 1.11 (the M3 exit), unrenumbered;
-/// 1.12-1.15 froze as v1.3 at 1.15 (the M5 exit), unrenumbered. 1.16-2.1 are not frozen yet.
-pub const SCHEMA_VERSION: (u16, u16) = (2, 1);
+/// 1.12-1.15 froze as v1.3 at 1.15 (the M5 exit), unrenumbered. 1.16-2.3 are not frozen yet.
+pub const SCHEMA_VERSION: (u16, u16) = (2, 3);
 pub const SCHEMA_VERSION_I32: i32 = SCHEMA_VERSION.0 as i32 * 256 + SCHEMA_VERSION.1 as i32;
 /// Per-step budget of the ring (§8, §11): 8,192 B until schema 1.18 (7,980 B used), 8,704 B
 /// from 1.19, whose `paths` and `bags` add 448 B (8,428 B used; 8,444 B from 1.20's wider
@@ -481,8 +551,10 @@ pub const SCHEMA_VERSION_I32: i32 = SCHEMA_VERSION.0 as i32 * 256 + SCHEMA_VERSI
 /// 10,240 B from 1.22, whose `act_deck` adds 1,024 B (10,076 B used), 10,752 B from 1.23, whose
 /// `counts` and `hashes` add 256 B (10,332 B used; 10,540 B from 1.26, whose wider `paths` adds
 /// 208 B; 10,664 B from 2.0, whose wider `scalars` adds 64 B and whose `orbs` adds 60 B),
-/// 13,824 B from 2.1, whose `intents` adds 2,760 B (13,424 B used).
-pub const BUDGET_BYTES: usize = 13824;
+/// 13,824 B from 2.1, whose `intents` adds 2,760 B (13,424 B used; 13,712 B from 2.2, whose
+/// wider `relics` adds 288 B), 14,336 B from 2.3, whose wider `powers` adds 256 B (13,968 B
+/// used). The budget is a cap checked at compile time; nothing is allocated by it.
+pub const BUDGET_BYTES: usize = 14336;
 
 // ---------------------------------------------------------------------------------------------
 // Types
@@ -1556,7 +1628,10 @@ columns! {
     /// is per instance: negative Strength is a DEBUFF. `card_id`, `card_upgrades` (1.13): the
     /// card a power holds, which its tooltip names (StasisPower's: the Bronze Orb's stolen card;
     /// 2.0: Nightmare's, the card it adds next turn), its id + 1 and upgrades; 0 for every other
-    /// power.
+    /// power. `card_cost`, `card_free_to_play_once` (2.3, appended): that card's raw `cost` and
+    /// `freeToPlayOnce`, as `cards.cost` and `cards_b.free_to_play_once` show a card (X-cost -1,
+    /// unplayable -2; Nightmare's copy keeps the chosen card's changed cost and free flag); 0 for
+    /// every other power (`sts::view::power_card`).
     mod pc; static POWER_COLUMNS;
     0 OWNER = "owner": Kind::Enum(&E_POWER_OWNER);
     1 POWER_ID = "power_id": Kind::Id(&V_POWER);
@@ -1566,6 +1641,8 @@ columns! {
     5 POWER_TYPE = "power_type": Kind::Enum(&E_POWER_TYPE);
     6 CARD_ID = "card_id": Kind::Id(&V_CARD);
     7 CARD_UPGRADES = "card_upgrades": INT;
+    8 CARD_COST = "card_cost": INT;
+    9 CARD_FREE_TO_PLAY_ONCE = "card_free_to_play_once": BOOL;
 }
 
 columns! {
@@ -1601,11 +1678,15 @@ columns! {
 }
 
 columns! {
-    /// `relics [48, 6] i16`, written every step, in acquisition order. `aux0`/`aux1` hold
-    /// whitelisted relic fields that are public or derivable from the public history (schema
-    /// 1.3): Art of War `aux0` = `gainEnergyNext`, Necronomicon `aux0` = `activated`; schema 2.0:
-    /// Emotion Chip `aux0` = `pulse` (HP was lost since the last turn start: the relic pulses),
-    /// at combat decisions; 0 for every other relic.
+    /// `relics [48, 9] i16` (6 columns until schema 2.1), written every step, in acquisition
+    /// order. `aux0`/`aux1` hold whitelisted relic fields that are public or derivable from the
+    /// public history (schema 1.3): Art of War `aux0` = `gainEnergyNext`, Necronomicon `aux0` =
+    /// `activated`; schema 2.0: Emotion Chip `aux0` = `pulse` (HP was lost since the last turn
+    /// start: the relic pulses), at combat decisions; 0 for every other relic. `need_attack`,
+    /// `need_skill`, `need_power` (schema 2.2, appended): in an Orange Pellets' row at a combat
+    /// decision, 1 while a card of that type is still to be used this turn for the relic to
+    /// trigger (its flag clear); 0 in every other row and out of combat
+    /// (`sts::view::relic_need`).
     mod rc; static RELIC_COLUMNS;
     0 RELIC_ID = "relic_id": Kind::Id(&V_RELIC);
     1 COUNTER = "counter": INT;
@@ -1613,6 +1694,9 @@ columns! {
     3 GRAYSCALE = "grayscale": BOOL;
     4 AUX0 = "aux0": INT;
     5 AUX1 = "aux1": INT;
+    6 NEED_ATTACK = "need_attack": BOOL;
+    7 NEED_SKILL = "need_skill": BOOL;
+    8 NEED_POWER = "need_power": BOOL;
 }
 
 columns! {
@@ -2404,11 +2488,14 @@ pub const CARD_COLS: usize = 15;
 pub const CARD_B_COLS: usize = 12;
 pub const MONSTER_COLS: usize = 24;
 pub const POWER_ROWS: usize = 64;
-pub const POWER_COLS: usize = 8;
+/// 10 since schema 2.3 (8 until 2.2: the held card's `card_cost` and `card_free_to_play_once`
+/// are appended).
+pub const POWER_COLS: usize = 10;
 pub const POTION_COLS: usize = 8;
 pub const OPTION_COLS: usize = 12;
 pub const RELIC_ROWS: usize = 48;
-pub const RELIC_COLS: usize = 6;
+/// 9 since schema 2.2 (6 until 2.1: Orange Pellets' three `need_*` columns are appended).
+pub const RELIC_COLS: usize = 9;
 pub const MAP_ROWS: usize = 106;
 pub const MAP_COLS: usize = 3;
 /// `paths` (schema 1.19): the current node (1.26: or the root), then one row per MAP option (at
@@ -2938,9 +3025,11 @@ mod tests {
     fn byte_budget_matches_design() {
         // DESIGN §8 table (schema 0.4): 7,980 B/step against the 8,192 B budget.
         assert_eq!(T_CARDS.bytes() + T_CARDS_B.bytes(), 2880 + 1152);
-        assert_eq!(T_POWERS.bytes(), 1024);
+        // (Schema 2.3's `powers` is 10 columns: 1,280 B, 256 B more than the 1,024 B of 0.4 to 2.2.)
+        assert_eq!(T_POWERS.bytes(), 1280);
         assert_eq!(T_OPTIONS.bytes(), 768);
-        assert_eq!(T_RELICS.bytes(), 576);
+        // (Schema 2.2's `relics` is 9 columns: 864 B, 288 B more than the 576 B of 0.4 to 2.1.)
+        assert_eq!(T_RELICS.bytes(), 864);
         assert_eq!(T_MAP.bytes(), 318);
         assert_eq!(T_MONSTERS.bytes(), 288);
         // (Schema 2.0's `scalars` is 80 columns: 320 B, 64 B more than the 256 B of 0.4 to 1.26.)
@@ -2966,11 +3055,14 @@ mod tests {
         assert_eq!(T_ORBS.bytes(), 60);
         // Schema 2.1's `intents`: 2,760 B more, against a budget raised to 13,824 B.
         assert_eq!(T_INTENTS.bytes(), 2760);
+        // Schema 2.2's wider `relics`: 288 B more (48 rows x 3 columns x 2 B), within the budget
+        // (112 B left). Schema 2.3's wider `powers`: 256 B more (64 rows x 2 columns x 2 B),
+        // against a budget raised to 14,336 B.
         assert_eq!(
             bytes_per_step(),
-            7980 + 464 + 608 + 1024 + 256 + 208 + 64 + 60 + 2760
+            7980 + 464 + 608 + 1024 + 256 + 208 + 64 + 60 + 2760 + 288 + 256
         );
-        assert_eq!((bytes_per_step(), BUDGET_BYTES), (13424, 13824));
+        assert_eq!((bytes_per_step(), BUDGET_BYTES), (13968, 14336));
         const { assert!(bytes_per_step() <= BUDGET_BYTES) };
     }
 
@@ -3832,8 +3924,7 @@ mod tests {
     #[test]
     fn the_2_1_additions_sit_where_they_belong() {
         use sts_engine::monsters::move_effects::MoveEffects;
-        assert_eq!(SCHEMA_VERSION, (2, 1));
-        assert_eq!(SCHEMA_VERSION_I32, 513);
+        assert!(SCHEMA_VERSION >= (2, 1));
         // The scalars: the four sums in columns 2.0 reserved, 70-79 unnamed.
         assert_eq!(
             (
@@ -3905,11 +3996,111 @@ mod tests {
         assert_eq!((cn::INTENT, cn::NAMED), (21, 22));
     }
 
+    /// Schema 2.2: Orange Pellets' three bits are the last three columns of `relics`, appended
+    /// (a reader that addresses columns 0-5 by index reads what it read: the bridge's numpy
+    /// network, which only refuses a table narrower than its export's), and nothing else moved.
+    #[test]
+    fn the_2_2_additions_sit_where_they_belong() {
+        assert!(SCHEMA_VERSION >= (2, 2));
+        assert_eq!((rc::NEED_ATTACK, rc::NEED_SKILL, rc::NEED_POWER), (6, 7, 8));
+        assert_eq!((rc::NAMED, RELIC_COLS, RELIC_ROWS), (9, 9, 48));
+        let names: Vec<&str> = RELIC_COLUMNS.iter().map(|c| c.name).collect();
+        // 2.1's six columns at their indices, then the three new ones in the game's card-type
+        // order (`AbstractCard.CardType`: ATTACK, SKILL, POWER).
+        assert_eq!(
+            names,
+            [
+                "relic_id",
+                "counter",
+                "used_up",
+                "grayscale",
+                "aux0",
+                "aux1",
+                "need_attack",
+                "need_skill",
+                "need_power"
+            ]
+        );
+        assert!(
+            matches!(RELIC_COLUMNS[rc::RELIC_ID].kind, Kind::Id(v) if std::ptr::eq(v, &V_RELIC))
+        );
+        for c in [rc::USED_UP, rc::GRAYSCALE] {
+            assert!(matches!(RELIC_COLUMNS[c].kind, Kind::Bool), "{}", names[c]);
+        }
+        for c in [rc::COUNTER, rc::AUX0, rc::AUX1] {
+            assert!(matches!(RELIC_COLUMNS[c].kind, Kind::Int), "{}", names[c]);
+        }
+        for c in &RELIC_COLUMNS[rc::NEED_ATTACK..] {
+            assert!(matches!(c.kind, Kind::Bool), "{}", c.name);
+        }
+        assert_eq!(
+            (T_RELICS.dtype, T_RELICS.shape, T_RELICS.bytes()),
+            (Dtype::I16, &[48usize, 9][..], 864)
+        );
+        // Nothing else of 2.1 moved: the tables and their order, the hashed prefix, the scalars.
+        assert_eq!((OBS_TABLES.len(), HASHED_TABLES), (20, 18));
+        assert_eq!(OBS_TABLES[8].name, "relics");
+        assert_eq!((sc::NAMED, SCALARS), (70, 80));
+        assert_eq!(ENUMS[ENUMS.len() - 1].name, "intent_when");
+        assert_eq!(bytes_per_step(), 13424 + 288 + 256);
+    }
+
+    /// Schema 2.3: the held card's raw cost and its free flag are the last two columns of
+    /// `powers`, appended (a reader that addresses columns 0-7 by index reads what it read: the
+    /// bridge's numpy network, which only refuses a table narrower than its export's), the same
+    /// kinds as the `cards` / `cards_b` columns they repeat for the held card, and nothing else
+    /// moved.
+    #[test]
+    fn the_2_3_additions_sit_where_they_belong() {
+        assert_eq!(SCHEMA_VERSION, (2, 3));
+        assert_eq!(SCHEMA_VERSION_I32, 515);
+        assert_eq!((pc::CARD_COST, pc::CARD_FREE_TO_PLAY_ONCE), (8, 9));
+        assert_eq!((pc::NAMED, POWER_COLS, POWER_ROWS), (10, 10, 64));
+        let names: Vec<&str> = POWER_COLUMNS.iter().map(|c| c.name).collect();
+        assert_eq!(
+            names,
+            [
+                "owner",
+                "power_id",
+                "amount",
+                "amount2",
+                "just_applied",
+                "power_type",
+                "card_id",
+                "card_upgrades",
+                "card_cost",
+                "card_free_to_play_once"
+            ]
+        );
+        assert!(matches!(POWER_COLUMNS[pc::CARD_COST].kind, Kind::Int));
+        assert!(matches!(CARD_COLUMNS[cc::COST].kind, Kind::Int));
+        assert!(matches!(
+            POWER_COLUMNS[pc::CARD_FREE_TO_PLAY_ONCE].kind,
+            Kind::Bool
+        ));
+        assert!(matches!(
+            CARD_B_COLUMNS[cb::FREE_TO_PLAY_ONCE].kind,
+            Kind::Bool
+        ));
+        assert_eq!(
+            (T_POWERS.dtype, T_POWERS.shape, T_POWERS.bytes()),
+            (Dtype::I16, &[64usize, 10][..], 1280)
+        );
+        // Nothing else of 2.2 moved: the tables and their order, the hashed prefix, the scalars,
+        // `relics`.
+        assert_eq!((OBS_TABLES.len(), HASHED_TABLES), (20, 18));
+        assert_eq!(OBS_TABLES[5].name, "powers");
+        assert_eq!((sc::NAMED, SCALARS), (70, 80));
+        assert_eq!((rc::NAMED, RELIC_COLS), (9, 9));
+        assert_eq!(ENUMS[ENUMS.len() - 1].name, "intent_when");
+        assert_eq!(bytes_per_step(), 13712 + 256);
+    }
+
     #[test]
     fn schema_json_is_stable_shape() {
         let st = StaticTables::zeroed();
         let v = schema_value("toy", &st);
-        assert_eq!(v["bytes_per_step"], 13424);
+        assert_eq!(v["bytes_per_step"], 13968);
         assert_eq!(v["tables"].as_array().unwrap().len(), 28);
         assert_eq!(v["tables"][11]["name"], "paths");
         assert_eq!(v["tables"][12]["name"], "bags");
@@ -3949,8 +4140,10 @@ mod tests {
         );
     }
 
-    /// The env's two fingerprints: `schema_hash` at schema 2.1 (2026-12-12: the `intents` table,
-    /// `scalars` 66-69, `counts.intent`, the enum `intent_when`; `4f61020840b917f3` at 2.0),
+    /// The env's two fingerprints: `schema_hash` at schema 2.3 (2026-12-16: `powers`' `card_cost`
+    /// and `card_free_to_play_once`; `9a15be64fa0bf4c7` at 2.2, 2026-12-15: `relics`' three
+    /// `need_*` columns; `7e56c7256371a200` at 2.1, 2026-12-12: the `intents` table, `scalars`
+    /// 66-69, `counts.intent`, the enum `intent_when`; `4f61020840b917f3` at 2.0),
     /// `static_digest` as **re-taken once, at the switch** to 2.0 (2026-11-23:
     /// one announced change of schema and encoder with a migration script for the kept
     /// networks, agreed with the training session). Recorded data and checkpoints are refused
@@ -3966,7 +4159,7 @@ mod tests {
         use crate::game::EnvGame;
         let st = crate::sts::StsGame::static_tables(&Default::default());
         let v = schema_value("sts", &st);
-        assert_eq!(v["schema_hash"], "7e56c7256371a200");
+        assert_eq!(v["schema_hash"], "36779264876bcb1b");
         assert_eq!(v["static_digest"], "7b9c48c0aa9c2aa3");
         // The toy game's digest did not move at the switch (its static rows are all among the
         // pre-port ids' rows, which were digested before it too).

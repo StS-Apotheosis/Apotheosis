@@ -62,6 +62,20 @@ ROOM and S each moved up by one again), and its features are `spec_data.FEATURES
 of kind ``SHARED`` (INTENT's ``dmg``, ``hits`` and ``total``) reads another token's number key and adds none. `draft17_keys`
 and `draft17_flags` name what is new (the rows a model built from scratch starts at zero, as the migration
 `sts_train.migrate_intents` does); every row index past ``E_type``'s first ten moved again.
+
+Draft 18 (Orange Pellets' state; schema 2.2's three ``relics`` columns) adds flags alone, with no switch, no argument and no
+gate: ``relic.need_attack``, ``relic.need_skill`` and ``relic.need_power`` are `spec_data.FEATURES`' last, so their rows
+follow ``intent.i_to_draw`` and come before the effect flags (every flag row past them moved by three). `draft18_flags`
+names them: each starts at zero in a model built from scratch and in a migrated one (`sts_train.migrate_pellets`).
+
+Draft 19 (the held card's cost; schema 2.3's two ``powers`` columns) is part of the ``acts`` switch, with no argument of its
+own: with ``acts`` on, `spec_data.HELD_FEATURES` follows draft 9's features in the acts layer (`_layers`), so its key
+``power.card_cost`` (class C) follows ``power.card_upgrades`` and its flag ``power.card_free_once`` is the acts layer's first
+flag (draft 9 has none): every later layer's key and flag rows move by them (no checkpoint stores a row index), and each
+later draft still adds its rows after every other row of the drafts below it. With ``acts`` off the inventory is draft
+18's to the row.
+`draft19_keys` and `draft19_flags` name them: each starts at zero in a model built from scratch and in a migrated one
+(`sts_train.migrate_held_cost`).
 """
 
 from __future__ import annotations
@@ -115,7 +129,7 @@ def final_features(meta: bool = False) -> list[tuple]:
 def _layers(meta: bool, history: bool, acts: bool, final: bool, paths: bool = False, wing: bool = False,
             draw: bool = False, gold: bool = False, s: bool = False, route: bool = False) -> list[tuple[bool, list[tuple]]]:
     """``(on, feature rows)`` of the layers above the combat encoding, in order."""
-    return [(meta, S.META_FEATURES), (history, S.HISTORY_FEATURES), (acts, S.ACTS_FEATURES), (final, final_features(meta)),
+    return [(meta, S.META_FEATURES), (history, S.HISTORY_FEATURES), (acts, S.ACTS_FEATURES + S.HELD_FEATURES), (final, final_features(meta)),
             (paths, S.PATHS_FEATURES), (wing, S.WING_FEATURES), (draw, S.DRAW_FEATURES), (gold, S.GOLD_FEATURES), (s, S.S_FEATURES),
             (route, S.ROUTE_FEATURES)]
 
@@ -192,6 +206,21 @@ def draft17_keys() -> list[str]:
 def draft17_flags() -> list[str]:
     """The flags draft 17 adds (INTENT's four): each starts at zero."""
     return [f"intent.{name}" for token, name, _s, kind, _a, _n in S.FEATURES if token == "INTENT" and kind == "FLAG"]
+
+
+def draft18_flags() -> list[str]:
+    """The flags draft 18 adds (RELIC's three: Orange Pellets' legs still owed): each starts at zero."""
+    return [f"relic.{name}" for name in S.DRAFT18_RELIC_FLAGS]
+
+
+def draft19_keys() -> list[str]:
+    """The number key draft 19 adds (POWER's held card's cost; under the acts switch): it starts at zero."""
+    return [f"power.{name}" for name in S.DRAFT19_POWER_KEYS]
+
+
+def draft19_flags() -> list[str]:
+    """The flag draft 19 adds (POWER's held card's free flag; under the acts switch): it starts at zero."""
+    return [f"power.{name}" for name in S.DRAFT19_POWER_FLAGS]
 
 
 @dataclass

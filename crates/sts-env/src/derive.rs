@@ -211,6 +211,9 @@ fn c16(x: i32) -> i16 {
 /// Writes `obs.counts` and `obs.hashes` from the row's other tables as they stand (the mask
 /// included): the last step of writing a row. Idempotent; never reads the two tables it writes.
 pub fn write(obs: &mut ObsRow<'_>) {
+    if obs.hashes.is_empty() {
+        return;
+    }
     let mut lap = crate::prof::Lap::start();
     write_counts(obs);
     lap.mark(crate::prof::Sec::Counts);

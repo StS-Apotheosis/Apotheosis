@@ -437,7 +437,7 @@ def take(shadow, canon: dict, fields_digest: str, seq: int | None = None, unsent
     `shadow.Shadow.adopt`'s (the agent's own last action, never taken by the game, is not counted); ``hints`` false:
     the shadow's own hints are not given (`shadow.Shadow.adopt`'s: a resumed run's, whose replica stands at the seed's
     Neow and knows nothing of the save's history)."""
-    from .estimate import recoverable
+    from .mirror import recoverable
 
     got = reply_state(canon, fields_digest, seq)
     if isinstance(got, str):
@@ -451,7 +451,7 @@ def take(shadow, canon: dict, fields_digest: str, seq: int | None = None, unsent
     except ValueError as e:
         why = str(e)
         return Taken("unsupported" if why.startswith("unsupported") else "failed", why, width=width)
-    except BaseException as e:  # noqa: BLE001 - a Rust panic too (`estimate.recoverable`)
+    except BaseException as e:  # noqa: BLE001 - a Rust panic too (`mirror.recoverable`)
         if not recoverable(e):
             raise
         return Taken("failed", f"the engine failed loading the state: {type(e).__name__}: {e}", width=width)
@@ -864,7 +864,7 @@ RESEND_POLLS = 10
 
 class Requests:
     """The agent's side of the wire for one run (module docs): ``send(datagram)`` puts a request on the overlay's port
-    (`hud.Sender.send`, or the fake game's `canon_request`), ``link`` keeps the replies (``link.canons``: seq ->
+    (`overlay.Sender.send`, or the fake game's `canon_request`), ``link`` keeps the replies (``link.canons``: seq ->
     ``(reply, the message that carried it)``), and every request and outcome is a line of ``recover.ndjson`` in ``out``
     (``recover_check.ndjson`` for the checks; each line's ``sig``: `sig` of the game's message there). One request is
     pending at a time; a reply to an older one is dropped. Waiting is never a failure: the mod stays silent while no

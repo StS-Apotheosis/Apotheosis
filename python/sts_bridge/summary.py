@@ -892,10 +892,6 @@ def _footer(result: dict | None, ps: list[Phase]) -> list[Span]:
     else:
         out = [(f"{outcome} on floor {floor} with {hp} HP", "bold yellow")]
     out += _adopted(result)
-    taken = result.get("free_kills_taken")
-    if taken:
-        out.append((f". The bridge took {len(taken)} free kill{'s' if len(taken) != 1 else ''} the network passed up",
-                    "cyan"))
     search = result.get("search")
     if search and search.get("searched"):
         out.append((f". The search played {search['searched']} decisions ({search.get('seconds', 0):.0f} s), "

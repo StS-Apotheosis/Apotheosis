@@ -1,10 +1,12 @@
 """Encoding draft 17's migration of a checkpoint: the INTENT tokens (schema 2.1's ``intents`` table; the spec
-docs/research/2026-12-11-runic-dome/intents-table-spec.md section 2.4; `encoding.model`'s module docs "The INTENT gate").
+docs/research/2026-12-11-runic-dome/intents-table-spec.md section 2.4; `encoding.model`'s module docs "The INTENT tokens").
 
 A checkpoint of before draft 17 (encoder draft 16) lacks what the draft adds to the state dict: every attention block's
 ``beta_intent``, the tables ``E_imove`` and ``E_when``, INTENT's row of ``E_type`` and its mixer, seventeen number keys and
-four flags. It is migrated once, by name, function-preserving: the gate closed, so the migrated network builds no INTENT
-token and computes the checkpoint's function to the bit.
+four flags. It is migrated once, by name, function-preserving: ``beta_intent`` is -30 on every head (`UNREAD`), so the
+migrated network builds the INTENT tokens as every network does and no other token attends to one: it computes the
+checkpoint's function to float tolerance. (Until 2026-12-21 such a network's "gate was closed": it built no token and
+computed the checkpoint's function to the bit; the files are the same.)
 
 **What is here** (the encoder's part, built with draft 17):
 
@@ -15,6 +17,10 @@ token and computes the checkpoint's function to the bit.
 - `migrate_state`: **the tensor rule**, a pure function of two state dicts (the checkpoint's and a new build's, which
   gives the names and shapes): `RULES` in words. `strip_state` is its inverse view (a new build's state dict as draft
   16 had it), which `migrate_switch.migrate_state` uses to carry a pre-switch checkpoint to this encoder in one run.
+- **The running encoder is draft 18** (Orange Pellets' three RELIC flags, `sts_train.migrate_pellets`): ``migrate`` carries
+  a draft-16 file there in one run. The new build is read as draft 17 had it (`migrate_pellets.strip_state`), this
+  script's rule and its second pass run on that view as before, and draft 18's own rule adds its three zero rows at the
+  end (its lines "draft 18: ..." in the tensor table); the record says ``draft`` 16 to 18.
 
 **The command line** (the migration's own part; CPU, float32, torch):
 
@@ -26,11 +32,11 @@ token and computes the checkpoint's function to the bit.
     uv run python -m sts_train.migrate_intents check --migrated OUT --ref REF.npz --ref-states OLD.npz --states NEW.npz --out CHECK.json
 
 - **``migrate IN OUT``** reuses `migrate_switch`'s machinery (its formats, `recognise`, `load_ckpt`, the rule per top-level
-  key, `model_sha256`): a policy-like or a W-like file (a V fit's is W-like) of encoder draft 16 becomes one of draft 17,
-  **closed**. ``model`` is migrated by `migrate_state` and held against the checkpoint a second time (`carried_differences`:
+  key, `model_sha256`): a policy-like or a W-like file (a V fit's is W-like) of encoder draft 16 becomes one of draft 17.
+  ``model`` is migrated by `migrate_state` and held against the checkpoint a second time (`carried_differences`:
   the migrated state as draft 16 had it is the checkpoint's, tensor for tensor), loaded strictly into a new build of the
-  file's own arguments, which must then read closed; ``whead`` is carried after it loads strictly into that build's ``w``;
-  the schema keys are rewritten to the env's (a model is built on its checkpoint's schema, and an opened gate needs the
+  file's own arguments; ``whead`` is carried after it loads strictly into that build's ``w``;
+  the schema keys are rewritten to the env's (a model is built on its checkpoint's schema, and the tokens need the
   ``intents`` table there); the arguments and the run records are carried verbatim. **Every optimizer state is dropped**
   (`migrate_switch.OPTIMIZER_KEYS`: ``opt``, ``pi3c_opt``, ``optimizer``; any other key that holds an optimizer's state
   stops the script by name), as at the switch: the states are positional over the trained parameters, and draft 17 puts
@@ -47,15 +53,15 @@ token and computes the checkpoint's function to the bit.
   digest: the champion triplet of the 2026-12-02 switch) the original is **that record's**, so the guards go on naming the
   pre-switch file; for any other file (a fit, which carries its start's record: its model is its own) the original is the
   file itself. ``of`` names the file this run read (sha256, bytes, its model's digest), ``previous`` holds the record the
-  file carried, verbatim; then the schema pairs, this script's version and commit, the gate's value and block count, the
-  dropped keys.
+  file carried, verbatim; then the schema pairs, this script's version and commit, ``beta_intent``'s value and block count
+  (``gate``), the dropped keys.
 - **Refused, by name, nothing written:** a file torch cannot read; a file of neither family; a pre-switch file
   (`migrate_switch` carries it to draft 17 in one run); a file that is not of before draft 17 (already migrated: its
   blocks have a ``beta_intent``); a policy-like file whose schema pair is not schema 2.0's (`PRE_INTENTS`); an env without
   the ``intents`` table; OUT that exists (``--overwrite``) or is IN.
-- **``inspect``**: `migrate_switch`'s listing, and which draft the file is of (16: to migrate; 17: its gate, closed or the
-  range of its values).
-- **The three checks of the spec's 2.4** on recorded states. ``states`` replays stored games (a directory with
+- **``inspect``**: `migrate_switch`'s listing, and which draft the file is of (16: to migrate; 17: the range of its
+  ``beta_intent``).
+- **The check** (the first of the spec's 2.4) on recorded states. ``states`` replays stored games (a directory with
   ``worlds.parquet``: ``game``, ``arm``, ``actions``, ``dome_k``; ``games.parquet``: ``game``, ``seed``; ``summary.json``:
   ``env_config``; the chapter's stage 0 kept them) through `sts_env._native.EnvEpisode` and keeps a few decisions of every
   fight-on decision's (act, room kind) cell a game: one set without Runic Dome (the ``greedy`` arm, ``runic_dome`` 0), one
@@ -65,19 +71,18 @@ token and computes the checkpoint's function to the bit.
   off and on; `BATCH` rows a pass, the padded layout, float32). **``states`` and ``record`` read nothing of draft 17 and
   import this package by its absolute name**, so a checkout of before the draft runs them from this file by path
   (``python -P <this file> record ...`` in that checkout's environment): the reference of an unmigrated network, which
-  this code refuses to load, is recorded there, on the same host at the same thread count. ``check``: (1) the old tables
+  this code refuses to load, is recorded there, on the same host at the same thread count. ``check``: the old tables
   of the two states files equal outside the columns schema 2.1 adds (`NEW_COLUMNS`, the row hashes that follow them) and
   the one pair it corrects under Runic Dome (`DOME_CORRECTED`: counted, its states judged apart; any other column that
-  differs is UNEXPECTED and fails), and the migrated network's outputs equal to the reference's **bit for bit** with the
-  deduplication off, on the reference's own rows and on the new env's (with it on: a report, `DEDUP_NOTE`); (2) with
-  `TransformerAgent.force_intents` under the closed gate, the largest difference from (1)'s outputs; (3) per gate value
-  (`GATES`) and set: the mean and 95th-percentile KL of the closed policy from the opened one over the legal actions, the
-  share of states whose greedy action changes, the mean absolute and mean signed change of each value. Its json holds
-  all of it, the corrected cells by monster among them (`corrected_detail`).
+  differs is UNEXPECTED and fails), and the migrated network's outputs within `migrate_switch.TOLERANCE` of the reference's
+  and its greedy action equal on every state, with the deduplication off, on the reference's own rows and on the new env's
+  (with it on: a report, `DEDUP_NOTE`). Its json holds all of it, the corrected cells by monster among them
+  (`corrected_detail`). (The spec's checks 2 and 3, the tokens forced present under a closed gate and the table of opening
+  values, were measured at the migration, docs/research/2026-12-11-runic-dome; they went with the gate.)
 
 **The rule** (`RULES`; the spec's 2.4). Each tensor of the new build, by name:
 
-- ``<block>.beta_intent`` (one per attention block, beside its ``beta_same``): `spec_data.INTENT_GATE_CLOSED` on every head;
+- ``<block>.beta_intent`` (one per attention block, beside its ``beta_same``): `UNREAD`, -30, on every head;
 - ``encoder.tables.cat.E_type``: the checkpoint's rows by type name (INTENT is code 10 in every configuration: rows 0-9
   stay, the rows from 10 move up by one), and INTENT's row a copy of MONSTER's;
 - ``encoder.tables.cat.E_imove``: a copy of the checkpoint's ``E_move1``; ``encoder.tables.cat.E_when``: zero;
@@ -86,7 +91,8 @@ token and computes the checkpoint's function to the bit.
 - ``encoder.mixer.INTENT.*``: copies of the checkpoint's ``encoder.mixer.MONSTER.*``;
 - every other tensor: the checkpoint's, which must have it under the same name and shape.
 
-A model built from scratch starts at the same values from its own draws (`encoding.model.Tables`, `TokenEncoder`, `Block`).
+A model built from scratch starts at the same values from its own draws (`encoding.model.Tables`, `TokenEncoder`), but for
+``beta_intent``, which is born at 0 like every relation scalar (`encoding.model.Block`).
 """
 
 from __future__ import annotations
@@ -98,12 +104,15 @@ import numpy as np
 
 REFUSAL = ("a checkpoint of before the INTENT tokens (encoder draft 16): migrate it with `python -m sts_train.migrate_intents`")
 E_TYPE = "encoder.tables.cat.E_type"
-GATE = ".beta_intent"  # every attention block's gate, beside its ...
+GATE = ".beta_intent"  # every attention block's relation scalar of the INTENT tokens, beside its ...
 RELATION = ".beta_same"  # ... relation scalars: a state dict with the one and without the other is of before draft 17
 MIXER = "encoder.mixer."
+# ``beta_intent`` of a migrated network, on every head: an INTENT key's weight is e^-30 of any other key's, below float32's
+# resolution, so the network reads no INTENT token: what it was trained to.
+UNREAD = -30.0
 # The rule's lines, for a report (`migrate_state`'s rows name one each).
 RULES = {
-    "closed": "the INTENT gate: -30 on every head (spec_data.INTENT_GATE_CLOSED)",
+    "closed": "beta_intent: -30 on every head (UNREAD: no token attends to an INTENT token)",
     "type rows": "E_type: the checkpoint's rows by type name, INTENT's a copy of MONSTER's",
     "copy of": "a copy of another of the checkpoint's tensors (E_imove of E_move1, INTENT's mixer of MONSTER's)",
     "zero": "zero (E_when, the new number keys and flags)",
@@ -187,8 +196,6 @@ def migrate_state(old: dict, fresh: dict) -> tuple[dict, list[tuple[str, str, st
     new build's."""
     import torch
 
-    from .encoding import spec_data as S
-
     rules = new_tensor_rules(fresh)
     intent, monster = _type_rows()
     out: dict = {}
@@ -201,8 +208,8 @@ def migrate_state(old: dict, fresh: dict) -> tuple[dict, list[tuple[str, str, st
             if mine is not None:
                 refusals.append(f"{name}: the checkpoint already has this tensor, which draft 17 adds: not a checkpoint of before it")
             elif rule == "closed":
-                out[name] = torch.full_like(new, S.INTENT_GATE_CLOSED)
-                rows.append((name, rule, f"{S.INTENT_GATE_CLOSED:g} on {new.numel()} heads"))
+                out[name] = torch.full_like(new, UNREAD)
+                rows.append((name, rule, f"{UNREAD:g} on {new.numel()} heads"))
             elif rule == "zero":
                 out[name] = torch.zeros_like(new)
                 rows.append((name, rule, f"{list(new.shape)}"))
@@ -256,6 +263,16 @@ PRE_INTENTS = {"version": [2, 0], "schema_hash": "4f61020840b917f3", "static_dig
 SHA_TABLE = "migrate_intents.sha256.txt"  # beside the outputs: a line ``old sha256 -> new sha256`` per migration
 
 
+def beta_intent_range(agent) -> dict:
+    """The ``beta_intent`` of ``agent``'s attention blocks, for a migration's record: how many blocks and heads, the least
+    and the largest value."""
+    import torch
+
+    v = [b.beta_intent.detach().float().reshape(-1).cpu() for _n, b in agent.named_attention_blocks()]
+    x = torch.cat(v)
+    return {"blocks": len(v), "heads": int(x.numel()), "min": float(x.min()), "max": float(x.max())}
+
+
 class MigrationError(SystemExit):
     """A file ``migrate`` or ``check`` refuses (a SystemExit: the command line prints the message and exits 1)."""
 
@@ -263,12 +280,10 @@ class MigrationError(SystemExit):
 def carried_differences(old: dict, new: dict, limit: int = 12) -> list[str]:
     """**The migrated state against the checkpoint, a second pass written apart from `migrate_state`**: why ``new`` is not
     ``old`` with draft 17's part added, a line each (empty: it is). Every tensor of the checkpoint equal under its name
-    (``E_type``: its rows around INTENT's); every tensor the checkpoint lacks at its rule's value (the gate at
-    `spec_data.INTENT_GATE_CLOSED` on every head, the zero tables zero, a copy equal to its source in the checkpoint);
+    (``E_type``: its rows around INTENT's); every tensor the checkpoint lacks at its rule's value (``beta_intent``
+    `UNREAD` on every head, the zero tables zero, a copy equal to its source in the checkpoint);
     INTENT's row of ``E_type`` MONSTER's; no tensor besides."""
     import torch
-
-    from .encoding import spec_data as S
 
     out: list[str] = []
     intent, monster = _type_rows()
@@ -289,8 +304,8 @@ def carried_differences(old: dict, new: dict, limit: int = 12) -> list[str]:
             continue
         rule, src = rules.get(name, (None, None))
         if rule == "closed":
-            if not bool((n == S.INTENT_GATE_CLOSED).all()):
-                out.append(f"{name}: not {S.INTENT_GATE_CLOSED:g} on every head")
+            if not bool((n == UNREAD).all()):
+                out.append(f"{name}: not {UNREAD:g} on every head")
         elif rule == "zero":
             if bool(n.any()):
                 out.append(f"{name}: not zero")
@@ -302,10 +317,12 @@ def carried_differences(old: dict, new: dict, limit: int = 12) -> list[str]:
     return out[:limit] + ([f"... and {len(out) - limit} more"] if len(out) > limit else [])
 
 
-def key_rules(ck: dict, carry: tuple[str, ...] = ()) -> tuple[list[tuple[str, str, str]], list[str], list[dict]]:
+def key_rules(ck: dict, carry: tuple[str, ...] = (), draft: int = 17) -> tuple[list[tuple[str, str, str]], list[str], list[dict]]:
     """The rule per top-level key, `migrate_switch.key_rules`' lines (its key lists) but for ``migrated_from``, which a file
     of after the switch may hold and which the new record takes in (module docs "The record"): ``(rows, refusals,
-    dropped)``; ``dropped``: per dropped optimizer key its counts (``states``, ``groups``, ``parameters``)."""
+    dropped)``; ``dropped``: per dropped optimizer key its counts (``states``, ``groups``, ``parameters``). ``draft``: the
+    encoder draft the migration carries the file to (its line on a dropped optimizer state names it; `migrate_pellets`
+    passes 18)."""
     import torch
 
     from . import migrate_switch as MS
@@ -326,7 +343,7 @@ def key_rules(ck: dict, carry: tuple[str, ...] = ()) -> tuple[list[tuple[str, st
             else:
                 d, said = {"key": k, "states": None, "groups": None, "parameters": None}, " (it holds None)" if v is None else ""
             dropped.append(d)
-            rows.append((k, "optimizer state", "DROPPED" + said + ": positional over the trained parameters, and draft 17 adds parameters "
+            rows.append((k, "optimizer state", "DROPPED" + said + f": positional over the trained parameters, and draft {draft} adds parameters "
                          "among them; a fit that goes on from the migrated file starts every parameter's state afresh"))
         elif k in MS.SCHEMA_KEYS:
             rows.append((k, "schema identity", "REWRITTEN to the env's"))
@@ -359,8 +376,8 @@ def plan(src: str, carry: tuple[str, ...] = ()) -> dict:
     import torch
     import sts_env
 
+    from . import migrate_pellets as MP
     from . import migrate_switch as MS
-    from .encoding import spec_data as S
     from .source import source_info
 
     try:
@@ -385,7 +402,7 @@ def plan(src: str, carry: tuple[str, ...] = ()) -> dict:
     before = MS.pre_switch(ck)
     why16 = pre_intents(ck)
     if before is not None:
-        refusals.append(f"it is {MS.REFUSAL} ({before}): that script carries it to draft 17 in one run")
+        refusals.append(f"it is {MS.REFUSAL} ({before}): that script carries it to the running draft in one run")
     elif why16 is None:
         gates = [k for k in (state if isinstance(state, dict) else {}) if isinstance(k, str) and k.endswith(GATE)]
         refusals.append("it is not a checkpoint of before the INTENT tokens: "
@@ -406,24 +423,40 @@ def plan(src: str, carry: tuple[str, ...] = ()) -> dict:
             agent, _tables, _schema = MS._new_build(args)  # (no value of draft 17 is drawn: the seed decides nothing kept)
         except SystemExit as e:
             raise MigrationError(str(e).replace("migrate_switch:", "migrate_intents:", 1)) from None
-        fresh = agent.state_dict()
+        # This script's rule carries draft 16 to draft 17. The running encoder is draft 18 (Orange Pellets' three RELIC
+        # flags), so the new build is first read as draft 17 had it (`migrate_pellets.strip_state`), and that draft's own
+        # rule adds its part at the end (`migrate_pellets.migrate_state`: three zero rows, the function this script's).
+        # (since draft 19, the held card's cost: the build is read as draft 18 had it first, `migrate_held_cost.strip_state`,
+        # and draft 19's rule adds its two zero tensors after draft 18's)
+        from . import migrate_held_cost as MH
+
+        full19 = agent.state_dict()
+        full = MH.strip_state(full19)
+        fresh = MP.strip_state(full)
         new_state, rows, bad = migrate_state(state, fresh)
         rep["tensors"] = rows
-        rep["counts"] = {"file": len(state), "new": len(fresh), "copied": len(fresh) - len(rows)}
+        rep["counts"] = {"file": len(state), "new": len(full19), "copied": len(fresh) - len(rows)}
         refusals += bad
         if not bad:
             diffs = carried_differences(state, new_state)
             if diffs:
                 refusals.append("the migrated state is not the checkpoint's with draft 17's part added:\n      " + "\n      ".join(diffs))
+            new_state, rows18, bad18 = MP.migrate_state(new_state, full)
+            rep["tensors"] = rows + [(name, "draft 18: " + rule, detail) for name, rule, detail in rows18]
+            refusals += ["draft 18: " + r for r in bad18]
+            bad = bad18
+            if not bad:
+                new_state, rows19, bad19 = MH.migrate_state(new_state, full19)
+                rep["tensors"] += [(name, "draft 19: " + rule, detail) for name, rule, detail in rows19]
+                refusals += ["draft 19: " + r for r in bad19]
+                bad = bad19
+        if not bad:
             try:  # (the whole state, strictly: every tensor of the new build, none besides)
                 agent.load_state_dict(new_state)
             except RuntimeError as e:
                 refusals.append(f"the migrated state does not load strictly into the new build: {str(e)[:400]}")
             else:
-                if agent.intents_open or "intents" in agent.tables:
-                    refusals.append("the new build with the migrated state loaded does not read closed")
-                rep["gate"] = {"value": float(S.INTENT_GATE_CLOSED), "blocks": len(agent.gate_blocks()),
-                               "heads": int(agent.intent_gate().numel()), "open": bool(agent.intents_open)}
+                rep["gate"] = {"value": UNREAD, **{k: v for k, v in beta_intent_range(agent).items() if k in ("blocks", "heads")}}
             if "whead" in ck:
                 try:
                     agent.w.load_state_dict(ck["whead"])
@@ -440,7 +473,7 @@ def plan(src: str, carry: tuple[str, ...] = ()) -> dict:
         "script": MIGRATION, "sha256": root.get("sha256"), "file": root.get("file"), "bytes": root.get("bytes"), "format": root.get("format"),
         "original": "the earlier record's (this file is itself a migration: its model is that record's)" if itself else "the file itself",
         "of": {"sha256": digest, "file": Path(src).name, "bytes": size, "format": fmt.name, "model_sha256": old_digest},
-        "previous": prev, "draft": {"from": 16, "to": 17}, "schema": {"from": own, "to": to},
+        "previous": prev, "draft": {"from": 16, "to": 19}, "schema": {"from": own, "to": to},
         "source": {k: src_info.get(k) for k in ("commit", "dirty", "from")}, "torch": torch.__version__,
         "gate": rep.get("gate"), "dropped": [d["key"] for d in dropped], "dropped_states": dropped,
         "unknown_keys": [str(k) for k in ck if str(k) not in known],
@@ -493,7 +526,7 @@ def plan_lines(rep: dict) -> list[str]:
         out.append(f"  REFUSED ({len(rep['refusals'])}): nothing is written")
         out += [f"    - {r}" for r in rep["refusals"]]
     else:
-        out.append("  nothing refused: `migrate IN OUT` writes the migrated file, its gate closed")
+        out.append("  nothing refused: `migrate IN OUT` writes the migrated file")
     return out
 
 
@@ -537,7 +570,9 @@ def migrate(src: str, dst: str | None = None, carry: tuple[str, ...] = (), overw
 
 
 def inspect_lines(path: str) -> list[str]:
-    """``inspect``: `migrate_switch.inspect_lines`, and the draft the file is of (16: to migrate; 17: its gate)."""
+    """``inspect``: `migrate_switch.inspect_lines`, and the draft the file is of (16: to migrate here; 17: to migrate with
+    `migrate_pellets`; 18: to migrate with `migrate_held_cost` (with the acts switch), else RELIC's three need_* rows; 19:
+    POWER's two held-card tensors, zero or trained; from 17 on its ``beta_intent``)."""
     from . import migrate_switch as MS
 
     lines = MS.inspect_lines(path)
@@ -553,11 +588,22 @@ def inspect_lines(path: str) -> list[str]:
     elif why16 is not None:
         said = f"encoder draft 16 ({why16}): `python -m sts_train.migrate_intents migrate IN OUT` migrates it"
     elif gates:
-        from .encoding import spec_data as S
+        from . import migrate_held_cost as MH
+        from .migrate_pellets import draft_line, pre_pellets
 
         lo, hi = min(float(g.min()) for g in gates), max(float(g.max()) for g in gates)
-        said = (f"encoder draft 17: {len(gates)} blocks' beta_intent in [{lo:g}, {hi:g}]: the gate is "
-                + ("closed (no INTENT token is built)" if hi <= S.INTENT_GATE_OPEN_ABOVE else "OPEN (the network reads the intents table)"))
+        # (draft 17: `migrate_pellets`' word; draft 18 or later with the acts switch: `migrate_held_cost`'s, which names a
+        # draft-18 file and the two draft-19 tensors of a later one)
+        if pre_pellets(ck) is not None:
+            line = draft_line(ck)
+        else:
+            line = MH.draft_line(ck)
+            if line is None:  # (no acts switch: draft 19 adds nothing, so the file is draft 18's and draft 19's alike)
+                line = draft_line(ck)
+                line = line and line.replace("encoder draft 18:", "encoder draft 18 or 19 (no acts switch: draft 19 adds nothing to "
+                                             "it):", 1)
+        said = ((line or "encoder draft 17 or later") + f"; {len(gates)} blocks' beta_intent in [{lo:g}, {hi:g}]"
+                + (": no token attends to an INTENT token (a network migrated from before them)" if hi == UNREAD else ""))
     else:
         said = "no attention blocks: not the transformer agent's (nothing to migrate)"
     mf = ck.get("migrated_from") if isinstance(ck, dict) else None
@@ -571,7 +617,7 @@ def inspect_lines(path: str) -> list[str]:
     return lines[:3] + [f"  draft: {said}"] + lines[3:]
 
 
-# ---- the checks' recorded states and outputs (module docs "The three checks") ---------------------------------------
+# ---- the check's recorded states and outputs (module docs "The check") ---------------------------------------
 # `states` and `record` run in a checkout of before draft 17 too (from this file, by path): they import the package by
 # its absolute name and read nothing this draft added.
 STATES = "migrate_intents.states/1"
@@ -582,7 +628,6 @@ SETS = ("nodome", "dome")  # the states' two sets, and the arm of the stored gam
 SET_ARM = {"nodome": "greedy", "dome": "dome"}  # ... (``dome``: the worlds whose take was forced, the decisions after it)
 FIGHT_KINDS = ("COMBAT_TURN", "HAND_SELECT", "GRID_SELECT", "CARD_CHOICE")  # a decision inside a fight is one of these
 SELECT_SEED = 20261211
-GATES = (-8.0, -6.0, -5.0, -4.0, -3.0, -2.0, -1.0, 0.0)  # check 3's opening values
 OUTPUTS = ("logits", "value", "value_v", "value_w", "value_wnet")
 # What schema 2.1 writes where 2.0 wrote a constant: the columns the old tables may differ in at one state (the version
 # itself; the four incoming scalars and the INTENT count, reserved zeros before). Anything else is listed by `check`.
@@ -828,7 +873,7 @@ def record(ckpt: str, states_path: str, out: str | None = None, batch: int = BAT
     return arrays, meta
 
 
-# ---- the three checks (the spec's 2.4) ------------------------------------------------------------------------------
+# ---- the check (the spec's 2.4) ------------------------------------------------------------------------------
 def table_differences(old: dict, new: dict, schema, sets) -> tuple[list[dict], "object"]:
     """The old tables of two states files of the same decisions, table by table: ``(lines, apart)``. A line per table
     column that differs anywhere (``hashes``: per row, an observation table's hash): ``{"table", "column", "states",
@@ -926,50 +971,37 @@ def output_differences(got: dict, want: dict, keep=None) -> dict:
     return out
 
 
-def opening_row(closed: dict, opened: dict, keep) -> dict:
-    """Check 3's numbers over the states of ``keep``: the KL of the closed policy from the opened one over the legal
-    actions (mean, 95th percentile, largest), the share of states whose greedy action changes, and per value the mean
-    absolute and the mean signed change (opened less closed)."""
-    import torch
-    from sts_train import export_numpy
+def function_bound(agent) -> float:
+    """What a migrated network's outputs may differ by from the unmigrated one's: 0 (bit for bit) for a network that was
+    trained on the INTENT tokens, and `migrate_switch.TOLERANCE` for one migrated from before them (every ``beta_intent``
+    `UNREAD`), whose reference was recorded by code that built it no INTENT token: the same function, another summation."""
+    from . import migrate_switch as MS
 
-    idx = np.flatnonzero(keep)
-    if not len(idx):
-        return {"states": 0}
-    a, b = closed["logits"][idx].astype(np.float64), opened["logits"][idx].astype(np.float64)
-    legal = a > -1e8
-
-    def log_softmax(x):  # over the legal actions (the others at -inf)
-        x = np.where(legal, x, -np.inf)
-        top = x.max(axis=1, keepdims=True)
-        return x - top - np.log(np.exp(x - top).sum(axis=1, keepdims=True))
-
-    with np.errstate(invalid="ignore"):  # (-inf less -inf at the illegal actions, which the sum leaves out)
-        la, lb = log_softmax(a), log_softmax(b)
-        kl = np.where(legal, np.exp(la) * (la - lb), 0.0).sum(axis=1)
-    greedy = lambda x: np.asarray([export_numpy.greedy_action(torch.from_numpy(r)) for r in x], dtype=np.int64)  # noqa: E731
-    row = {"states": int(len(idx)), "kl_mean": float(kl.mean()), "kl_p95": float(np.quantile(kl, 0.95)), "kl_max": float(kl.max()),
-           "greedy_changed": float((greedy(closed["logits"][idx]) != greedy(opened["logits"][idx])).mean())}
-    for k in ("value", "value_v", "value_w", "value_wnet"):
-        if k in closed and k in opened:
-            d = opened[k][idx].astype(np.float64) - closed[k][idx].astype(np.float64)
-            row[k + "_abs"], row[k + "_signed"] = float(np.abs(d).mean()), float(d.mean())
-    return row
+    return MS.TOLERANCE if beta_intent_range(agent)["max"] <= UNREAD else 0.0
 
 
-def check(migrated: str, ref: str, ref_states: str, states_path: str, out: str | None = None, gates=GATES, checks=(1, 2, 3),
+def function_verdict(d: dict, bound: float) -> tuple[bool, str]:
+    """The verdict on `output_differences`' ``d`` with the deduplication off: whether every output is within ``bound`` (0: bit
+    for bit), and the words that say so."""
+    out = {k: v for k, v in d.items() if not k.startswith("greedy") and not k.endswith("_dedup")}
+    if all(v["exact"] for v in out.values()):
+        return True, "EXACT (bit for bit)"
+    worst = max(v["max_abs"] for v in out.values())
+    if bound and worst <= bound:
+        return True, f"WITHIN {bound:g} (a network that reads no INTENT token; the largest difference {worst:.3g})"
+    return False, "NOT EXACT"
+
+
+def check(migrated: str, ref: str, ref_states: str, states_path: str, out: str | None = None,
           batch: int | None = None, echo: bool = False) -> dict:
-    """``check`` (module docs): the three checks of the spec's 2.4 on a migrated file. ``ref``: `record`'s file of the
+    """``check`` (module docs) on a migrated file. ``ref``: `record`'s file of the
     unmigrated network on ``ref_states`` (the env of before); ``states_path``: the same decisions in this env. Returns
-    the report (``ok``: check 1's verdict: the old tables equal outside the stated columns, and with the deduplication
-    off every output equal bit for bit and the greedy action equal on every state, on the reference's own rows and on
-    this env's; the pass with the deduplication on is a report (`DEDUP_NOTE`); checks 2 and 3 are measurements); writes
-    it to ``out`` as json."""
+    the report (``ok``: the old tables equal outside the stated columns, and with the deduplication off every output within
+    `migrate_switch.TOLERANCE` and the greedy action equal on every state, on the reference's own rows and on this env's;
+    the pass with the deduplication on is a report, `DEDUP_NOTE`); writes it to ``out`` as json."""
     import torch
     import sts_env
     from sts_train import migrate_switch as MS
-
-    from .encoding import spec_data as S
 
     lines: list[str] = []
 
@@ -1020,7 +1052,7 @@ def check(migrated: str, ref: str, ref_states: str, states_path: str, out: str |
     if differs:
         say("  ANOTHER IDENTITY than the reference's (" + "; ".join(f"{k}: reference {x}, now {y}" for k, (x, y) in differs.items())
             + "): the last bits depend on these; an inexact output below may be this, not the migration")
-    # The intents the new states hold (what the tokens of checks 2 and 3 are built from).
+    # The intents the new states hold (what the tokens are built from).
     if "intents" in new:
         it = new["intents"]
         c_move, c_mon, c_when = (schema.col("intents", c) for c in ("move_id", "monster", "when"))
@@ -1036,23 +1068,21 @@ def check(migrated: str, ref: str, ref_states: str, states_path: str, out: str |
             f"{name}: {v['states_with_tokens']} states with tokens, {v['tokens_mean']:.2f} rows a state, {v['now_split_states']} with a split NOW group"
             for name, v in rep["intents"].items()))
     _fmt, agent, tables, net = _load_network(migrated)
-    if getattr(agent, "intents_open", False):
-        raise MigrationError(f"migrate_intents check: {migrated}'s gate is open: the checks are of a migrated, closed network")
+    bound = function_bound(agent)
     ok = True
-    closed_new = None
     # The migrated file's own schema (a policy-like file's: its model is built on it) is this env's.
     own = MS._pair_of(MS.load_ckpt(migrated))
     if own is not None and own != MS._schema_pair(schema):
         say(f"  the migrated file's schema {own} is not this env's {MS._schema_pair(schema)}: migrate it again on this env")
         ok = False
     rep["migrated"]["schema"] = own
-    # Check 1, the tables: the same decisions in the env of before and in this one (run whatever ``checks`` names).
+    # The tables: the same decisions in the env of before and in this one.
     tlines, apart = table_differences(old, new, schema, sets)
     bad = [x for x in tlines if x["class"] == "UNEXPECTED"]
     compared = sorted(k for k in old if k in schema.tables and k in new)
     detail = corrected_detail(old, new, schema)
     rep["tables"] = {"compared": compared, "differ": tlines, "apart_states": int(apart.sum()), "ok": not bad, "dome_corrected": detail}
-    say(f"  CHECK 1, the tables ({len(compared)} old tables, the env of before against this one): "
+    say(f"  THE TABLES ({len(compared)} old tables, the env of before against this one): "
         + ("equal outside the columns schema 2.1 adds" if not [x for x in tlines if x["class"] != "new"] else
            ("equal outside schema 2.1's columns and its correction under Runic Dome" if not bad else "DIFFER")))
     for x in tlines:
@@ -1063,73 +1093,29 @@ def check(migrated: str, ref: str, ref_states: str, states_path: str, out: str |
         say(f"    {column} where it differs (monster: the env of before -> this env, monster rows): "
             + "; ".join(f"{k} x {v}" for k, v in seen.items()))
     ok &= not bad
-    if 1 in checks:
-        # Check 1, the function: the migrated network on the reference's own rows, then on this env's.
-        got_old = both_dedups(agent, tables, net, old, batch)
-        d_old = output_differences(got_old, want)
-        closed_new = both_dedups(agent, tables, net, new, batch)
-        d_new = output_differences(closed_new, want, ~apart)
-        d_apart = output_differences(closed_new, want, apart) if apart.any() else None
-        rep["check1"] = {"on_reference_rows": d_old, "on_new_rows": d_new, "on_new_rows_apart": d_apart}
-        for title, d in (("the reference's own rows (the env of before; the same bytes in)", d_old),
-                         (f"this env's rows{f' (the {int(apart.sum())} states apart left out)' if apart.any() else ''}", d_new)):
-            exact = all(v["exact"] for k, v in d.items() if not k.startswith("greedy") and not k.endswith("_dedup"))
-            exact_d = all(v["exact"] for k, v in d.items() if not k.startswith("greedy") and k.endswith("_dedup"))
-            say(f"  CHECK 1, the migrated network on {title}: the deduplication off (each token embedded on its own: the function "
-                f"verdict): {'EXACT (bit for bit)' if exact else 'NOT EXACT'}; on (a report: {DEDUP_NOTE}): "
-                f"{'exact (bit for bit)' if exact_d else 'not exact'}")
-            for k, v in d.items():
-                say(f"    {k:<18} " + (f"differs on {v['differs']} of {v['states']} states" if k.startswith("greedy") else
-                                       ("exact" if v["exact"] else f"max |difference| {v['max_abs']:.3g} at state {v['state']}; "
-                                        f"{v['states_differing']} of {v['states']} states differ")))
-            ok &= exact and d["greedy"]["differs"] == 0
-        if d_apart is not None:
-            say(f"    on the {int(apart.sum())} states apart (an old column differs: reported, not judged): "
-                + ", ".join(f"{k} {'exact' if v['exact'] else format(v['max_abs'], '.3g')}" for k, v in d_apart.items() if not k.startswith("greedy")))
-        rep["check1"]["ok"] = bool(ok)
-        say(f"  CHECK 1: {'PASS' if ok else 'FAIL'}")
-    agent.encoder.dedup = False
-    if closed_new is None and (2 in checks or 3 in checks):
-        closed_new = passes(agent, tables, net, new, batch)
-    if 2 in checks:
-        # Check 2: the tokens forced present under the closed gate.
-        agent.force_intents(True)
-        forced = passes(agent, tables, net, new, batch)
-        counts = getattr(agent, "last_counts", None) or {}
-        tokens = int(counts["INTENT"].sum()) if "INTENT" in counts else None  # (the last batch's: the tokens were built)
-        agent.force_intents(False)
-        d2 = output_differences(forced, closed_new)
-        rep["check2"] = {"outputs": d2, "last_batch_intent_tokens": tokens}
-        say("  CHECK 2, the tokens forced present under the closed gate, against the closed outputs (the deduplication off): "
-            + ", ".join(f"{k} max |difference| {v['max_abs']:.3g}" for k, v in d2.items() if not k.startswith("greedy"))
-            + f"; greedy differs on {d2['greedy']['differs']} of {d2['greedy']['states']} states")
-        if agent.intents_open:
-            raise MigrationError("migrate_intents check: the agent reads open after the force was taken off")
-    if 3 in checks:
-        # Check 3: the opening table.
-        rep["check3"] = {name: {} for name in SETS}
-        for g in gates:
-            agent.set_intent_gate(float(g))
-            opened = passes(agent, tables, net, new, batch)
-            for name, m in in_set.items():
-                rep["check3"][name][f"{g:g}"] = opening_row(closed_new, opened, m)
-        agent.set_intent_gate(S.INTENT_GATE_CLOSED)
-        again = passes(agent, tables, net, new, batch)
-        back = all(np.array_equal(again[k], closed_new[k]) for k in again)
-        rep["check3"]["closed_again_equal"] = bool(back)
-        vals = [k for k in ("value", "value_v", "value_w", "value_wnet") if k in closed_new]
-        for name in SETS:
-            say(f"  CHECK 3, the opening table, set {name} ({rep['states']['sets'][name]} states; KL of the closed policy from the opened "
-                "one over the legal actions; values: opened less closed):")
-            say("    gate   KL mean    KL p95     KL max     greedy changed  " + "  ".join(f"{k} |d| mean / d mean" for k in vals))
-            for g in gates:
-                r = rep["check3"][name][f"{g:g}"]
-                if not r.get("states"):
-                    continue
-                say(f"    {g:>4g}   {r['kl_mean']:.3e}  {r['kl_p95']:.3e}  {r['kl_max']:.3e}  {100 * r['greedy_changed']:6.2f}%         "
-                    + "  ".join(f"{r[k + '_abs']:.4f} / {r[k + '_signed']:+.4f}" for k in vals))
-        say(f"    closed again, the outputs are the closed ones bit for bit: {'yes' if back else 'NO'}")
+    # Check 1, the function: the migrated network on the reference's own rows, then on this env's.
+    got_old = both_dedups(agent, tables, net, old, batch)
+    d_old = output_differences(got_old, want)
+    got_new = both_dedups(agent, tables, net, new, batch)
+    d_new = output_differences(got_new, want, ~apart)
+    d_apart = output_differences(got_new, want, apart) if apart.any() else None
+    rep["function"] = {"on_reference_rows": d_old, "on_new_rows": d_new, "on_new_rows_apart": d_apart}
+    for title, d in (("the reference's own rows (the env of before; the same bytes in)", d_old),
+                     (f"this env's rows{f' (the {int(apart.sum())} states apart left out)' if apart.any() else ''}", d_new)):
+        same, word = function_verdict(d, bound)
+        exact_d = all(v["exact"] for k, v in d.items() if not k.startswith("greedy") and k.endswith("_dedup"))
+        say(f"  THE FUNCTION, the migrated network on {title}: the deduplication off (each token embedded on its own: the "
+            f"verdict): {word}; on (a report: {DEDUP_NOTE}): {'exact (bit for bit)' if exact_d else 'not exact'}")
+        for k, v in d.items():
+            say(f"    {k:<18} " + (f"differs on {v['differs']} of {v['states']} states" if k.startswith("greedy") else
+                                   ("exact" if v["exact"] else f"max |difference| {v['max_abs']:.3g} at state {v['state']}; "
+                                    f"{v['states_differing']} of {v['states']} states differ")))
+        ok &= same and d["greedy"]["differs"] == 0
+    if d_apart is not None:
+        say(f"    on the {int(apart.sum())} states apart (an old column differs: reported, not judged): "
+            + ", ".join(f"{k} {'exact' if v['exact'] else format(v['max_abs'], '.3g')}" for k, v in d_apart.items() if not k.startswith("greedy")))
     rep["ok"] = bool(ok)
+    say(f"  CHECK: {'PASS' if ok else 'FAIL'}")
     rep["lines"] = lines
     if out:
         Path(out).write_text(json.dumps(rep, indent=1, sort_keys=True, default=str) + "\n")
@@ -1143,12 +1129,12 @@ def parse_args(argv: list[str] | None = None):
     p = argparse.ArgumentParser(
         prog="python -m sts_train.migrate_intents",
         description="Encoding draft 17's migration of a checkpoint (the INTENT tokens; docs/research/2026-12-11-runic-dome/"
-                    "intents-table-spec.md section 2.4): inspect, migrate (--list: the dry run), and the three checks on recorded "
+                    "intents-table-spec.md section 2.4): inspect, migrate (--list: the dry run), and the check on recorded "
                     "states (states, record, check).")
     sub = p.add_subparsers(dest="cmd", required=True)
     i = sub.add_parser("inspect", help="print a checkpoint's keys, tensors, format and draft; computes nothing")
     i.add_argument("ckpts", nargs="+", metavar="CKPT")
-    m = sub.add_parser("migrate", help="migrate a checkpoint of encoder draft 16 (schema 2.0) to draft 17, its gate closed",
+    m = sub.add_parser("migrate", help="migrate a checkpoint of encoder draft 16 (schema 2.0) to draft 17",
                        description="`migrate --list IN` prints what would happen to every top-level key and to every tensor that "
                                    "is not a plain copy, writes nothing, and exits 1 on anything it would refuse. `migrate IN OUT` "
                                    "writes the migrated file (never over IN, never over an existing file without --overwrite), its "
@@ -1174,14 +1160,12 @@ def parse_args(argv: list[str] | None = None):
     r.add_argument("--states", required=True, metavar="STATES.npz")
     r.add_argument("--out", required=True, metavar="REF.npz")
     r.add_argument("--torch-threads", type=int, default=1, help="torch CPU threads (default 1): part of a recording's identity")
-    c = sub.add_parser("check", help="the three checks of the spec's 2.4 on a migrated file")
+    c = sub.add_parser("check", help="the tables and the function of a migrated file against its recorded reference")
     c.add_argument("--migrated", required=True, help="the file `migrate` wrote")
     c.add_argument("--ref", required=True, metavar="REF.npz", help="`record`'s file of the unmigrated network, made in a checkout of before")
     c.add_argument("--ref-states", required=True, metavar="OLD.npz", help="the states file the reference was recorded on (the env of before)")
     c.add_argument("--states", required=True, metavar="NEW.npz", help="the same decisions in this env (`states --plan OLD.npz`)")
     c.add_argument("--out", default=None, metavar="CHECK.json")
-    c.add_argument("--gates", default=",".join(f"{g:g}" for g in GATES), help="check 3's gate values, comma-separated")
-    c.add_argument("--checks", default="1,2,3", help="which checks' passes to run (default 1,2,3; 0: none, the tables' comparison alone)")
     c.add_argument("--torch-threads", type=int, default=None, help="torch CPU threads (default: the reference's recorded count)")
     return p.parse_args(argv)
 
@@ -1201,8 +1185,8 @@ def main(argv: list[str] | None = None) -> int:
         print("\n".join(plan_lines(rep)), flush=True)
         if args.list:
             return 1 if rep["refusals"] else 0
-        print(f"migrate_intents migrate: {args.src} (sha256 {rep['sha256']}) -> {rep['dst']} (sha256 {rep['new_sha256']}), its gate "
-              f"closed; dropped {rep['migrated_from']['dropped']}; the record {rep['record']}; the line is appended to "
+        print(f"migrate_intents migrate: {args.src} (sha256 {rep['sha256']}) -> {rep['dst']} (sha256 {rep['new_sha256']}); "
+              f"dropped {rep['migrated_from']['dropped']}; the record {rep['record']}; the line is appended to "
               f"{Path(rep['dst']).parent / SHA_TABLE}", flush=True)
         return 0
     if args.cmd == "states":
@@ -1223,8 +1207,7 @@ def main(argv: list[str] | None = None) -> int:
     with np.load(args.ref, allow_pickle=False) as z:
         recorded = (json.loads(str(z["meta"])).get("machine") or {}).get("threads")
     torch.set_num_threads(args.torch_threads or recorded or 1)
-    rep = check(args.migrated, args.ref, args.ref_states, args.states, args.out, tuple(float(g) for g in args.gates.split(",") if g),
-                tuple(int(x) for x in args.checks.split(",") if x), echo=True)
+    rep = check(args.migrated, args.ref, args.ref_states, args.states, args.out, echo=True)
     return 0 if rep["ok"] else 1
 
 

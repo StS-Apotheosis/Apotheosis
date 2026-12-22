@@ -15,18 +15,27 @@ notes/design.md "Which character a run is (2026-11-23)").
   stall rule and the final act: `eval.with_stall`); else, with no checkpoint, the config's own.
 - **What is written** (`with_character`): the resolved character into the config the tool plays, so the record names it;
   never the Ironclad where the config leaves the key out, so an Ironclad run's configs, records and command lines are byte
-  for byte those of before the rule. The file sampler plays each scenario row's own character and the env refuses the key
-  with it: another character than the Ironclad on a file-sampler config is refused here, naming the way out (a Neow config:
-  no ``sampler``, ``"neow_fraction": 1.0``).
+  for byte those of before the rule.
+- **A scenario file is one character's** (`check_rows`; the Silent's stage 1, 2026-12-14): the file sampler plays each row
+  as its spec's own character, so a file-sampler config (``"sampler": "file"``) is played only where every row of its
+  file is the resolved character's, by the env's own reading of the file (`file_rows`: ``sts_env.scenario_classes``).
+  Another character than the Ironclad is written into the config as everywhere, and with the file sampler the env takes
+  the key as an assertion (it refuses the config unless every row is that character's), so the record alone still says
+  whose games a file config plays (`of_config`, `of_checkpoint`, ``rewards.hp_scale_of``: no special case). The Ironclad
+  is never written, and a config without the key is unchecked by the env, so this rule checks it: a keyless file config
+  whose file holds another character's rows is refused here, naming ``--character`` (never played as the Ironclad's, at
+  the Ironclad's HP scale and under the Ironclad's record). A file that cannot be read here is not checked (the env
+  refuses its config itself where a tool builds it).
 
 ppo.py's ``--init-ckpt`` is the checkpoint of a training run (a restart keeps the checkpoint's character; a warm start
 across characters says ``--character``), its ``--env-config`` the given config, its ``--eval-env-config`` a second given
-config that must agree. Stdlib only."""
+config that must agree. Stdlib only, but `file_rows`, which asks the env (``sts_env``, imported there)."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 
 NAMES = ("ironclad", "silent", "defect", "watcher")  # the env's CHARACTER_NAMES, in PlayerClass::ALL order
 IRONCLAD = "ironclad"
@@ -115,22 +124,65 @@ def resolve(stated: str | None, given: dict | None, ckpt: str | None, flag: str 
     return ckpt if ckpt is not None else IRONCLAD
 
 
+def file_rows(config: dict | None) -> tuple[str, ...] | None:
+    """The characters whose rows a file-sampler config's scenario file holds (the env's names, in `NAMES` order), by the
+    env's own reading of the file (``sts_env.scenario_classes``: the file loaded and checked as the config's, under its
+    ``content``; the env built next on the same file shares the table, so nothing is read twice). None for a config
+    without a scenario file (another sampler, another game), and for a file the env cannot read here (no such file, a
+    refused row: the env says so itself where a tool builds the config)."""
+    sts = _sts(config)
+    if not sts or sts.get("sampler") != "file" or not sts.get("scenarios"):
+        return None
+    import sts_env
+
+    try:
+        return tuple(sts_env.scenario_classes(os.fspath(sts["scenarios"]), sts.get("content")))
+    except (ValueError, TypeError):
+        return None
+
+
+def _whose(names) -> str:
+    return " and ".join(f"{TITLES[n]}'s" for n in names)
+
+
+def check_rows(config: dict | None, name: str, flag: str = "the env config") -> None:
+    """A file-sampler ``config`` about to play ``name`` (module docs "A scenario file is one character's"): SystemExit
+    naming ``flag`` unless every row of its scenario file is ``name``'s (`file_rows`; nothing checked where that is
+    None)."""
+    rows = file_rows(config)
+    if rows is None or rows == (name,):
+        return
+    path = _sts(config)["scenarios"]
+    if len(rows) != 1:
+        raise SystemExit(f"{flag} draws its starts from the scenario file {path}, which holds rows of several characters "
+                         f"({_whose(rows)}; each row plays its spec's own \"character\"): one run plays one character, so "
+                         f"give a file of {TITLES[name]}'s scenarios alone")
+    if name == IRONCLAD:  # (the key is never written for the Ironclad, and the env checks nothing without it)
+        raise SystemExit(f"{flag} draws its starts from the scenario file {path}, whose rows are {_whose(rows)} (each row "
+                         f"plays its spec's own \"character\"), while the games here are the Ironclad's (no --character, "
+                         f"config or checkpoint names another) and the env checks nothing without the key: they would be "
+                         f"recorded and rewarded as the Ironclad's. Give --character {rows[0]} (written into the config, "
+                         f"where the env then checks every row), or \"character\": \"{rows[0]}\" in the config, or a file "
+                         f"of the Ironclad's scenarios")
+    raise SystemExit(f"{flag} draws its starts from the scenario file {path}, whose rows are {_whose(rows)} (each row plays "
+                     f"its spec's own \"character\"), so it cannot play {TITLES[name]}: give a file of {TITLES[name]}'s "
+                     f"scenarios, or play {TITLES[name]} from Neow (no \"sampler\" or \"scenarios\", \"neow_fraction\": "
+                     f"1.0, \"character\": \"{name}\")")
+
+
 def with_character(config: dict, name: str, flag: str = "the env config") -> dict:
     """``config`` playing ``name``: the key written into its ``"sts"`` block (a copy), ``config`` itself where it already
-    plays it (the Ironclad where the key is left out: never written) or is another game's. The file sampler, which plays
-    each row's own character, is refused another character than the Ironclad (SystemExit naming ``flag``)."""
+    plays it (the Ironclad where the key is left out: never written) or is another game's. A file-sampler config is
+    checked first (`check_rows`: every row of its scenario file ``name``'s, else SystemExit naming ``flag``); the key
+    written into one is the env's assertion of the same."""
     sts = _sts(config)
     if sts is None:
         if name != IRONCLAD:
             raise SystemExit(f"{flag} is the {config.get('game')!r} game's: it has no character to play {TITLES[name]}")
         return config
+    check_rows(config, name, flag)
     if of_config(config, flag) == name:
         return config
-    if sts.get("sampler") == "file":
-        raise SystemExit(f"{flag} draws its starts from a scenario file (\"sampler\": \"file\"), whose rows each play their own "
-                         f"character (the env refuses the \"character\" key with it), so it cannot play {TITLES[name]}: play "
-                         f"{TITLES[name]} from Neow (no \"sampler\" or \"scenarios\", \"neow_fraction\": 1.0, "
-                         f"\"character\": \"{name}\")")
     out = {k: v for k, v in sts.items() if k != "character"}
     if name != IRONCLAD:
         out["character"] = name

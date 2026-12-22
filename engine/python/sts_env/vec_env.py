@@ -17,7 +17,7 @@ caller's copy of slot ``s`` has completed, and no bound array may be written by 
 ``reset``/``step`` call runs.
 
 Config keys (all optional): ``game`` ("sts", the real engine, by default; or "toy", the
-placeholder test fixture), ``decision_cap`` (6000), ``turn_cap`` (200; a run episode naming none of them takes ``RUN_DECISION_CAP`` 3,000 and ``RUN_TURN_CAP`` 30, each on its own), ``stall_turns`` (0:
+placeholder test fixture), ``decision_cap`` (6000), ``turn_cap`` (200; a run episode naming none of them takes its character's decision cap, ``run_decision_cap(name)`` of its ``sts.character``: the Ironclad's ``RUN_DECISION_CAP`` 3,000, the Silent's own, higher, since 2026-12-15; and its character's turn cap, ``run_turn_cap(name)``: the Ironclad's ``RUN_TURN_CAP`` 30, the Silent's own, higher, since 2026-12-15; each on its own; the numbers live in ``sts_env::sts``'s two functions alone), ``stall_turns`` (0:
 off; below), ``auto`` ({decision kind: "Agent"|"Random"|"FirstLegal"}), ``single_legal_auto`` (True), ``final_obs``
 ("truncated"|"all"), ``illegal`` ("flag"|"raise"; default: raise in debug builds, flag in
 release builds), ``hand_dmg`` (True), ``max_auto_chain``, ``max_start_attempts`` (1000),
@@ -78,7 +78,10 @@ replaces the Ironclad's above (the deck, Ascender's Bane after it from A10, the 
 the uniform sampler's default ``max_hp``), a Neow start embarks as it, the export's ``run`` line names it, and the
 doors take its content only (``deck_extra``: its colour, the library's colorless cards and curses; ``relics_extra``: the
 shared relics and its own; ``potions``, ``potions_random``, ``EnvEpisode.obtain_potion``: its potion pool). A scenario
-row plays its own spec's ``character`` (the key is refused with the file sampler). A class whose starter is not ported
+row plays its own spec's ``character``; with the file sampler the key is an assertion (2026-12-14): a config naming
+another class than the Ironclad is refused unless every row of its file is that class's (the file and the first other
+row named; its Neow starts play the named class), and a config without the key plays each row as its own class, a Neow
+start as the Ironclad, nothing checked (``sts_env.scenario_classes(path)`` names the classes of a file's rows). A class whose starter is not ported
 yet (the Defect's, the Watcher's) starts at Neow only (``neow_fraction`` 1), and its run ends ``UNIMPLEMENTED`` at its
 first unported class. The observation does not show the class (no column changes during the port).
 
@@ -282,8 +285,14 @@ and lands on its map (``events.act_delta`` 1, the heal between acts in ``hp_heal
 later act whose content is not ported yet (exact content), or that the content mask closes, ends it
 ``UNIMPLEMENTED`` (truncated). Observed as an act episode on every act (``scalars.act`` moves, the
 map and options tables, ``act_boss_id`` the act's own boss; A20's second Act-3 boss shows once its
-room is entered). Its decision cap defaults to ``RUN_DECISION_CAP`` and its combats' turn cap to
-``RUN_TURN_CAP`` (``sts_env::sts``; the config's own values override them); the stall rule stays per combat. Exported
+room is entered). Its decision cap defaults to its character's (``sts_env.run_decision_cap``: ``RUN_DECISION_CAP`` for the Ironclad;
+by the config's ``sts.character`` key alone, never by a scenario file's rows: a file-sampler run config without the key takes
+the Ironclad's whatever class its rows are) and its combats' turn cap to its character's by the same rule
+(``sts_env.run_turn_cap``: ``RUN_TURN_CAP``, 30, for the Ironclad; the Silent's her own since 2026-12-15, the number in
+``sts_env::sts::run_turn_cap`` alone; the config's own values override both caps). The stall rule stays per combat, 20
+turns under the trainer, and with the within-turn guard and the decision cap it is what bounds a loop under a higher turn
+cap; a revive fight (Awakened One, the 3 Darklings) ends at the lower of ``revive_turn_cap`` (the trainer's 50) and the
+turn cap, so under a turn cap above 50 at turn 51. Exported
 as one v2 line with ``stop: "none"``. ``exam`` is refused. An act episode started in Act 3 ends at
 ``VICTORY`` too (its boss room's Proceed leads to the VictoryRoom). From schema 1.13 every episode
 also writes ``ep_stats`` 26 ``start_act`` and 27 ``start_floor`` (where it started: the row's act
@@ -319,7 +328,15 @@ their index on the screen), a pick is their SELECT_CARD and SKIP skips (``skip_m
 potions can be discarded there, not used. Values the game's UI shows are whitelisted:
 ``powers.amount2`` (Combust's HP loss), ``monsters.aux0``/``aux1`` (Hexaghost's lit orbs, The
 Guardian's mode and mode-shift threshold) and ``relics.aux0`` (Art of War's and Necronomicon's
-flags).
+flags). From schema 2.2 ``relics`` has three more columns, appended (``[48, 9]``; every older
+column at its offset): ``need_attack``, ``need_skill``, ``need_power``, in an Orange Pellets' row
+at a combat decision 1 while a card of that type is still to be used this turn before the relic
+removes the player's debuffs (1, 1, 1 at a turn's start and again right after a trigger); 0 in
+every other relic's row and at every decision out of combat. From schema 2.3 ``powers`` has two more
+columns, appended (``[64, 10]``; every older column at its offset): ``card_cost`` and
+``card_free_to_play_once``, the held card's raw ``cost`` and ``freeToPlayOnce`` (Nightmare's copy, the
+Bronze Orb's stolen card) with the values ``cards.cost`` and ``cards_b.free_to_play_once`` give a card
+row (X-cost -1, unplayable -2); 0 on every other power row.
 
 From schema 1.4 (the v1.1 freeze): ``events.elite_won``/``boss_won`` mark a won elite or boss
 combat; a slime's split is neither a kill nor damage dealt; an intent the UI does not draw (a
@@ -351,6 +368,28 @@ new turn or a new combat resets the count. When it reaches ``turn_stall_plays`` 
 exactly as the stall rule ends it (outcome ``STALLED``, ``events.stalled`` 1, the HP columns of a
 death): loops that never end a turn (Hex + Medical Kit + Dark Embrace playing Dazed at 0 energy)
 which the turn-counting rule cannot see. The count is not in the observation.
+
+The play cap after a spent Invincible (config only; no schema change), ``invincible_turn_plays``
+(0, off, by default; ``ppo.py --invincible-turn-plays``; the user's rule of 2026-12-17): a legality
+mask, never an end. From the first COMBAT_TURN decision of a player turn at which a living monster's
+Invincible stands at 0 (the Corrupt Heart's: no more damage can land on it this turn) and the
+player's block is at least the most damage the monsters' moves can display against the player (the
+number of ``scalars.incoming_max``: the shown attack, under Runic Dome the most over the public
+belief), that many more card plays (PLAY at COMBAT_TURN decisions; a play's own selections stay
+legal; USE_POTION is not counted) are legal in the turn; after them END_TURN is the only legal
+action at the turn's COMBAT_TURN decisions (potions masked too), which ``single_legal_auto`` then
+applies by itself. The condition is not read again once the count runs; the next turn starts
+afresh. The count is not an observation column: the mask shows it.
+
+The hard cap on a turn's cards (config only; no schema change), ``turn_card_plays`` (0, off, by
+default; ``ppo.py --turn-card-plays``; the user's rule of 2026-12-17): the same kind of mask in every
+fight. At a COMBAT_TURN decision at which ``scalars.cards_played_this_turn`` (the game's own count: a
+copy played by Double Tap or Burst is a card of it) is at least that number, END_TURN is the only
+legal action (potions masked too; a play's own selections stay legal), which ``single_legal_auto``
+then applies by itself. The count is an observation column, so the policy can see the cap come.
+
+The caps held (config only; the bridge's alone), ``play_caps_hold`` (false, by default): the two caps above are read and
+counted and mask nothing; ``EnvEpisode.play_capped()`` says where one binds, and the caller plays END_TURN there.
 
 The new-best count (config only), ``stall_best`` (False by default; ``ppo.py`` sets it): the
 stall rule's count runs from the last turn start that set a new best (the monsters' summed HP below
@@ -663,19 +702,26 @@ class VecEnv:
             )
         return ids
 
-    def pool_expand(self, parents: np.ndarray, actions: np.ndarray, out: dict[str, np.ndarray]) -> np.ndarray:
+    # The caller may skip these together if neither the agent nor the search reads them.
+    POOL_AUX = frozenset(("cards_draw", "next_hand", "counts", "hashes"))
+
+    def pool_expand(self, parents: np.ndarray, actions: np.ndarray, out: dict[str, np.ndarray], *,
+                    auxiliary: bool = True) -> np.ndarray:
         """A new wave: child ``k`` is slot ``parents[k]`` stepped with ``actions[k]``; its row is
-        ``out[k]``. Returns the children's slot ids."""
+        ``out[k]``. Returns the children's slot ids. With ``auxiliary=False`` the output arrays
+        in ``POOL_AUX`` must still be supplied but are left untouched and must not be read."""
         p = np.ascontiguousarray(parents, dtype=np.uint32)
         a = np.ascontiguousarray(actions, dtype=np.int32)
-        start, n = self._core.pool_expand(p, a, out)
+        start, n = self._core.pool_expand(p, a, out, auxiliary=auxiliary)
         return np.arange(start, start + n, dtype=np.uint32)
 
-    def pool_step(self, slots: np.ndarray, actions: np.ndarray, out: dict[str, np.ndarray]) -> None:
-        """Steps the slots (distinct, of any waves) in place; row ``k`` of ``out`` is ``slots[k]``'s."""
+    def pool_step(self, slots: np.ndarray, actions: np.ndarray, out: dict[str, np.ndarray], *,
+                  auxiliary: bool = True) -> None:
+        """Steps the slots (distinct, of any waves) in place; row ``k`` of ``out`` is ``slots[k]``'s.
+        As in `pool_expand`, ``auxiliary=False`` leaves ``POOL_AUX`` unwritten."""
         s = np.ascontiguousarray(slots, dtype=np.uint32)
         a = np.ascontiguousarray(actions, dtype=np.int32)
-        self._core.pool_step(s, a, out)
+        self._core.pool_step(s, a, out, auxiliary=auxiliary)
 
     def pool_step_chain(self, slots: np.ndarray, actions: np.ndarray, out: dict[str, np.ndarray], stop_kinds: int,
                         budget: np.ndarray) -> np.ndarray:

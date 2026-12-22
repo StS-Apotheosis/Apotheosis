@@ -27,7 +27,7 @@ message of its own (the DOOR_UNLOCK screen sends none): the click after its last
 TheEnding's first map, as the real game's next state.
 
     OMP_NUM_THREADS=1 uv run python -m sts_bridge.tests.fake_game MODEL_DIR [MODEL_DIR ...] --n 32 \\
-        [--ascension 0,20] [--act] [--act3-only] [--seek-keys] [--take-free-kills] [--procs 16] [--max-decisions 6000]
+        [--ascension 0,20] [--act] [--act3-only] [--seek-keys] [--procs 16] [--max-decisions 6000]
         [--max-seconds 120] [--record FILE --want VICTORY|HEART|HEART_KILLED|ACT_END|ETHEREAL] [--end-to-end]
     OMP_NUM_THREADS=1 uv run python -m sts_bridge.tests.fake_game --policy random --character watcher --act --n 3 \\
         [--ascension 0,20] [--end-to-end]
@@ -47,8 +47,7 @@ share a box. ``--seek-keys`` (heart runs; a test device for recording runs that 
 the Rust suite's key-seeking walks): the network's greedy action, except that on the map it heads for
 the burning elite while the emerald key is missing, at a campfire it takes Recall while the ruby key is
 missing (HP at half or more, or in Act 3), and on a reward screen it takes a key item.
-``--take-free-kills``: the bridge's free-kill takes (`sts_bridge.take`, launch's default; off here,
-where the network is measured), counted in the summary. ``--search off|combat|all`` (default off
+``--search off|combat|all`` (default off
 here; ``default``: the network's own trained setting, launch's default) plays with the play-time
 search (`sts_bridge.search`, launch's knobs ``--search-k``, ``--search-beta``, ``--search-macro-beta``,
 ``--search-max-plies``, ``--search-macro-max-plies``, ``--search-seed``; ``--search-procs`` workers per
@@ -450,7 +449,7 @@ def dry_run(sh, choose, max_decisions: int = 6000, max_seconds: float = 120.0) -
         if len(sh.actions) >= max_decisions or time.monotonic() - t0 > max_seconds:
             limited = True
             break
-        sh.step(choose(sh))
+        sh.step(sh.choose(choose))
     end = check()["eng"]
     outcome = "LIMIT" if limited else sh.replica.outcome if sh.replica.kind == "TERMINAL" else "TRUNCATED"
     out = {"inputs": sh.replica.step, "decisions": len(sh.actions), "kinds": seen_kinds, "verbs": verbs,
@@ -1379,6 +1378,14 @@ def key_seeker(choose, schema):
     return pick
 
 
+def _caps(model) -> dict | None:
+    """The play caps launch gives the network ``model`` (its table entry's, `sts_bridge.networks`), or None."""
+    from sts_bridge import gamedir, networks
+
+    entry = networks.load().of(Path(model).absolute(), gamedir.repo_root())
+    return entry and entry.caps
+
+
 def _one(job: tuple) -> dict:
     import traceback
 
@@ -1386,10 +1393,10 @@ def _one(job: tuple) -> dict:
 
     from sts_bridge import rngfix
     from sts_bridge.net import Net, model_files
+    from sts_bridge.networks import with_caps
     from sts_bridge.shadow import Shadow
-    from sts_bridge.take import Taker
 
-    model, asc, seed, stop, max_decisions, max_seconds, final_act, seek, take, search, policy, character, e2e = job
+    model, asc, seed, stop, max_decisions, max_seconds, final_act, seek, search, policy, character, e2e = job
     # A rehearsal under the RNG Fix mod's seeding (sts_bridge.rngfix: an engine with the mode, and
     # ``SELF_STS_RNG_FIX=1`` in this command's environment): the fake game and the shadow both seed as the mod does.
     rng_fix = rngfix.apply()
@@ -1397,11 +1404,11 @@ def _one(job: tuple) -> dict:
            "ascension": asc, "seed": seed, "stop": stop, **({"final_act": True} if final_act else {}),
            **({"rng_fix": True} if rng_fix else {})}
     if e2e:
-        return {**row, **_end_to_end(model, policy, character, asc, seed, stop, final_act, take, max_seconds)}
+        return {**row, **_end_to_end(model, policy, character, asc, seed, stop, final_act, max_seconds)}
     if policy == "net":
         net = Net.load(model)
         meta = json.loads(model_files(model)[0].read_text())
-        env_base = meta["env_config"]
+        env_base = with_caps(meta["env_config"], _caps(model))
     else:
         import numpy as np
 
@@ -1435,11 +1442,7 @@ def _one(job: tuple) -> dict:
                                 game_seed=sh.seed_u64, source=src)
                 choose = player
         choose = key_seeker(choose, VecEnv(num_envs=1, num_threads=1, seed=0, config=sh.cfg).schema()) if seek else choose
-        taker = Taker(choose, net.logits) if take and policy == "net" else None
-        r = dry_run(sh, taker or choose, max_decisions, max_seconds)
-        if taker is not None:
-            taken = taker.finish(sh)
-            r.update(free_kills_taken=len(taken), free_kills_unended=sum(t["ended"] is False for t in taken))
+        r = dry_run(sh, choose, max_decisions, max_seconds)
         if player is not None:
             r["search"] = player.summary()
         return {**row, "ok": True, **r}
@@ -1450,7 +1453,7 @@ def _one(job: tuple) -> dict:
             player.close()
 
 
-def _end_to_end(model, policy: str, character: str, asc: int, seed: int, stop: str, final_act: bool, take: bool,
+def _end_to_end(model, policy: str, character: str, asc: int, seed: int, stop: str, final_act: bool,
                 max_seconds: float) -> dict:
     """One run through `agent.run_shadow` against `FakeGame` (the bridge mod's version 18; module docs'
     ``--end-to-end``): the agent's result, the commands' count and the first (the main menu's ``start``)."""
@@ -1465,7 +1468,8 @@ def _end_to_end(model, policy: str, character: str, asc: int, seed: int, stop: s
                "policy_seed": seed, "fps": 60, "pause": 0, "out": out, "predict": False}
         if policy == "net":
             job["model"] = str(Path(model).absolute())
-            job["take_free_kills"] = bool(take)
+            if _caps(model):
+                job["caps"] = _caps(model)
         elif character != "ironclad":
             job["character"] = character
         if stop == "none":
@@ -1510,9 +1514,6 @@ def main(argv: list[str] | None = None) -> int:
                          "HEART_KILLED")
     ap.add_argument("--act3-only", action="store_true", help="the final act off (default: heart runs, as launch)")
     ap.add_argument("--seek-keys", action="store_true", help="heart runs: head for the three keys (module docs)")
-    ap.add_argument("--take-free-kills", action="store_true",
-                    help="the bridge takes the free kills the network passes up (sts_bridge.take; launch's default; "
-                         "off here: the rehearsal measures the network)")
     ap.add_argument("--search-recipe", default=None, help="--search full: the recipe (launch's flag)")
     ap.add_argument("--search-torch-dir", default=None, help="--search full: the torch checkpoints' directory (launch's flag)")
     ap.add_argument("--search-device", default="auto", help="--search full: auto (cuda, else mps, else cpu) or a torch device")
@@ -1529,8 +1530,8 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     if args.policy == "net" and not args.models:
         ap.error("--policy net needs one or more MODEL_DIRs")
-    if args.policy != "net" and (args.models or args.search != "off" or args.take_free_kills):
-        ap.error(f"--policy {args.policy} plays no network: leave out MODEL_DIR, --search and --take-free-kills")
+    if args.policy != "net" and (args.models or args.search != "off"):
+        ap.error(f"--policy {args.policy} plays no network: leave out MODEL_DIR and --search")
     if args.end_to_end and (args.record or args.search != "off" or args.seek_keys):
         ap.error("--end-to-end plays the agent's own loop: no --record, --search or --seek-keys")
     if args.policy == "net" and args.character:
@@ -1566,7 +1567,7 @@ def main(argv: list[str] | None = None) -> int:
     stop = "act_end" if args.act else "none"
     character = args.character or "ironclad"
     jobs = [(m, int(a), int(rng.integers(0, 1 << 63)), stop, args.max_decisions, args.max_seconds, final_act,
-             args.seek_keys, args.take_free_kills, search, args.policy, character, args.end_to_end)
+             args.seek_keys, search, args.policy, character, args.end_to_end)
             for m in (args.models if args.policy == "net" else [None]) for a in args.ascension.split(",") for _ in range(args.n)]
     rows = []
     with ProcessPoolExecutor(args.procs) as ex:
@@ -1589,11 +1590,7 @@ def main(argv: list[str] | None = None) -> int:
                   f"{sum(r.get('act', 1) >= 2 for r in ok)}, act 3 {sum(r.get('act', 1) >= 3 for r in ok)}; "
                   f"{sum(r.get('inputs', 0) for r in ok)} engine inputs; the exhaust-order tolerance on in "
                   f"{sum(r['ethereal'] > 0 for r in ok)} runs, Exhume picks under it {sum(r['exhume'] for r in ok)}")
-            if args.take_free_kills:
-                print(f"{m} A{a}: free kills taken {sum(r['free_kills_taken'] for r in ok)} in "
-                      f"{sum(r['free_kills_taken'] > 0 for r in ok)} runs, "
-                      f"{sum(r['free_kills_unended'] for r in ok)} of them not ending the fight")
-            if final_act:
+            if final_act and not args.end_to_end:  # (nor its keys)
                 print(f"{m} A{a}: the final act: all three keys in {sum(len(r.get('keys', [])) == 3 for r in ok)} runs, "
                       f"act 4 in {sum(r.get('act', 1) >= 4 for r in ok)}, the Heart's fight in "
                       f"{sum(r.get('heart_fight', False) for r in ok)}, the Heart killed in "
@@ -1618,13 +1615,13 @@ def main(argv: list[str] | None = None) -> int:
                 want = [r for r in ok if r.get("heart_killed" if args.want == "HEART_KILLED" else "heart_fight")]
             else:
                 want = [r for r in ok if r["outcome"] == args.want and (args.want != "VICTORY" or a < 20 or r["floor"] >= 52)]
-            if want:
+            if want and args.record:  # (an end-to-end row holds no action list, and takes no --record)
                 r = min(want, key=lambda r: r["decisions"])
                 picked.append({"name": f"{m}_a{a}_{args.want.lower()}", "seed": r["seed"], "ascension": a, "stop": stop,
                                **({"final_act": True} if final_act else {}),
                                "expect": {k: r[k] for k in ("outcome", "act", "floor")},
                                "source": f"{m}, greedy (Net.greedy{' with --seek-keys' if args.seek_keys else ''}"
-                                         f"{' with --take-free-kills' if args.take_free_kills else ''}) "
+                                         f") "
                                          "under shadow.env_config's default config",
                                "actions": r["actions"]})
     if args.record:

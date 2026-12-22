@@ -228,61 +228,6 @@ def build_agent(args: dict, schema: Schema, env=None) -> tuple[nn.Module, list[s
     return agent, agent.tables
 
 
-def apply_intent_gate(agent, value, say: bool = True, who: str = "", skip: tuple[str, ...] = (), reset: bool = False) -> bool | None:
-    """The trainers' ``--intent-gate X`` (`encoding.spec_data.INTENT_GATE_HELP`): ``value`` into every ``beta_intent`` of ``agent``
-    (`encoding.model.TransformerAgent.set_intent_gate`), after its start weights are loaded and before anything reads its
-    tables (`agent.tables` is edited in place). ``skip``: the module-name prefixes a trainer freezes (`sts_train.pi.fit`'s
-    `FROZEN`): their blocks' gates are left as the weights have them (closed in a migrated network), so a frozen tower
-    never attends to tokens nothing trains it to read. None: nothing (the gate as the weights have it). SystemExit, by name, for a
-    model without the gate's helper (the MLP agent; the entity/action network, which runs closed) and for a schema without
-    the ``intents`` table. Returns whether the gate is open (None when not asked).
-
-    **A start that is already open is never overwritten in silence.** When a gate the flag would write (a block outside
-    ``skip``) stands above `spec_data.INTENT_GATE_OPEN_ABOVE` in the start weights, those are values a fit trained (or an
-    earlier opening wrote): the flag is refused, the message giving their range and saying to drop it, unless ``reset``
-    (the trainers' ``--intent-gate-reset 1``), which overwrites them and prints the range it replaces. So a chain that
-    passes the same flags every round from the last round's network stops at the first open start instead of resetting
-    its gates. ``reset`` without ``value`` is refused (nothing to write)."""
-    if value is None:
-        if reset:
-            raise SystemExit(f"{who}--intent-gate-reset 1 needs --intent-gate X (the value to write into the gates)")
-        return None
-    if not hasattr(agent, "set_intent_gate"):
-        raise SystemExit(f"{who}--intent-gate {value}: {type(agent).__name__} has no INTENT gate to set (the transformer agent's; the "
-                         "entity/action network runs with the gate closed)")
-    from .encoding import spec_data as S
-
-    written = [b for n, b in agent.named_gate_blocks() if not (skip and (n + ".").startswith(tuple(skip)))]
-    stood = [b.beta_intent.detach().float().reshape(-1) for b in written]
-    n_open = sum(bool((g > S.INTENT_GATE_OPEN_ABOVE).any()) for g in stood)
-    if n_open:
-        lo, hi = min(float(g.min()) for g in stood), max(float(g.max()) for g in stood)
-        was = (f"beta_intent from {lo:.4f} to {hi:.4f} over the heads of the attention blocks this flag writes ({len(written)}; {n_open} "
-               f"open: a head above {S.INTENT_GATE_OPEN_ABOVE:g})")
-        if not reset:
-            raise SystemExit(f"{who}--intent-gate {float(value):g}: the start network's INTENT gate is already open ({was}): the flag would "
-                             "overwrite gates a fit trained. Drop --intent-gate to go on from them (a network keeps the gate its weights "
-                             f"have), or add --intent-gate-reset 1 to overwrite them with {float(value):g}")
-        if say:
-            print(f"intent gate: --intent-gate-reset 1: the start's open gates ({was}) are overwritten with {float(value):g}", flush=True)
-    try:
-        is_open = agent.set_intent_gate(float(value), skip=tuple(skip))
-    except ValueError as e:
-        raise SystemExit(f"{who}--intent-gate {value}: {e}") from None
-    if say:
-        named = agent.named_gate_blocks()
-        kept = [(n, b) for n, b in named if skip and (n + ".").startswith(tuple(skip))]
-        left = ""
-        if kept:
-            shut = sum(bool((b.beta_intent <= S.INTENT_GATE_OPEN_ABOVE).all()) for _, b in kept)
-            left = (f"; the {len(kept)} blocks of the frozen modules ({', '.join(sorted({n.split('.')[0] for n, _ in kept}))}) left as stored: "
-                    f"{shut} closed, {len(kept) - shut} open")
-        print(f"intent gate: beta_intent = {float(value):g} on every head of {len(named) - len(kept)} attention blocks{left}: "
-              + ("open (the INTENT tokens and PLAYER's incoming numbers are built; the tables read: " + ", ".join(agent.tables) + ")"
-                 if is_open else "closed (no INTENT token is built)"), flush=True)
-    return is_open
-
-
 def _int_or(v, default: int) -> int:
     """``int(v)``, or ``default`` where ``v`` is None (a recorded 0 stays 0)."""
     return default if v is None else int(v)

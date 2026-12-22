@@ -21,8 +21,8 @@ import selfsts.bridge.HudOverlay;
 import selfsts.bridge.WPanel;
 
 /**
- * The HUD overlay's channel without the game (build.sh's check, and python/sts_bridge/tests/
- * test_hud.py's round trip): {@code HudOverlay.listen} on 127.0.0.1 keeps the latest well-formed
+ * The HUD overlay's channel without the game (build.sh's check, and the round trips of
+ * python/sts_bridge/tests: test_advisor.py, test_wtrack.py): {@code HudOverlay.listen} on 127.0.0.1 keeps the latest well-formed
  * payload of each kind (the HUD's {@code lines}, the win-probability panel's {@code w}) and drops
  * malformed datagrams.
  *

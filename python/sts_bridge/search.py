@@ -110,7 +110,7 @@ search inherits the determinizer's documented gaps from training (crates/sts-eng
 Louse's bite damage before its first bite) stay as rolled, as do the monsters and rewards a combat
 event builds before its fight (their HP, its gold and relics: a line that wins the fight sees
 them). The shadow's env is only read, so the search changes no game the bridge compares
-(play-equivalence by construction, like the HUD).
+(play-equivalence by construction).
 
 **Seeds.** A root's determinization seeds are drawn from
 ``seed`` (``--search-seed``) and the decision's index (`root_seeds`): never from the game's seed, and
@@ -133,7 +133,7 @@ noise (up to 5.7e-5 on ts_map 104.9M's 30,890 recorded roots), so an argmax whos
 above `TIE` in numpy can be a tie in torch (one line of ts_map's recording, a margin of 1.011e-4).
 
 **Workers.** `Pool` runs a root's actions round-robin in worker processes, each with its own mirror
-of the shadow (`estimate.Mirror`: the adopted state after a recovery, the RNG resyncs, the soul-race repairs and the
+of the shadow (`mirror.Mirror`: the adopted state after a recovery, the RNG resyncs, the soul-race repairs and the
 Courier's overrides, checked against the shadow before every job) and its own pool; every line is the one this process would run, so the
 choices are the same, only sooner. A worker failure turns the pool off for the run.
 
@@ -154,6 +154,8 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from sts_env import layout, splitmix64
+
+from .shadow import lines_config
 
 # `sts_train.search`'s kind lists (it imports torch, so the Mac cannot import it; tests/test_search.py
 # checks these against its source).
@@ -810,7 +812,7 @@ class Lookahead:
         ``seeds``: one determinization seed for a combat root (world 0's; its ``combat_k`` worlds
         derive from it, `world_seeds`), ``macro_k`` for an out-of-combat one (`is_macro`).
         ``pool`` (with ``snap``, the
-        shadow's `estimate.snapshot`): the lines in worker processes when there are enough of them
+        shadow's `mirror.snapshot`): the lines in worker processes when there are enough of them
         (`Pool.MIN_LINES`). ``exit``: the root's pre-fight snapshot (`exit_root` of the player's
         tracker), which a combat root needs under the combat exit term (module docs). Returns a
         `Result` (``searched`` False when the determinizer refused the root: the action is then the
@@ -956,7 +958,7 @@ def load_net(model):
 # ---- the worker processes ------------------------------------------------------------------------
 class Pool:
     """Worker processes that run a root's lines in parallel (``launch --search-procs``): each holds
-    the network, a `Lookahead` and a mirror of the shadow env (`estimate.Mirror`: the bridge's RNG
+    the network, a `Lookahead` and a mirror of the shadow env (`mirror.Mirror`: the bridge's RNG
     resyncs and soul-race repairs where they happened and the Courier's overrides from the start, checked against the
     shadow's streams and observation before every job), and runs its share of the root's actions
     (round-robin) on its own pool. Every line is the one `Lookahead.lines` runs in this process (the
@@ -979,7 +981,7 @@ class Pool:
         self.replies: queue.Queue = queue.Queue()
         self.next_id = 1
         self.failure: str | None = None
-        self.sent: dict = {}  # worker pid -> the snapshot base it has the texts of (`estimate.for_worker`)
+        self.sent: dict = {}  # worker pid -> the snapshot base it has the texts of (`mirror.for_worker`)
         env = dict(os.environ)
         for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
             env[k] = "1"
@@ -1023,7 +1025,7 @@ class Pool:
         caller turns the pool off: `fail`)."""
         import queue
 
-        from .estimate import for_worker
+        from .mirror import for_worker
 
         jid, self.next_id = self.next_id, self.next_id + 1
         live = [p for p in self.procs if p.poll() is None]
@@ -1032,7 +1034,7 @@ class Pool:
         n_sh = min(len(live), len(actions))
         shares = [(w, np.arange(len(actions))[w::n_sh]) for w in range(n_sh)]
         for w, pos in shares:
-            # (After an adoption the base's texts go to each worker once: `estimate.for_worker`.)
+            # (After an adoption the base's texts go to each worker once: `mirror.for_worker`.)
             self._write(live[w], for_worker({"op": "job", "id": jid, **snap, "kind": int(kind), "turn": int(root_turn),
                                              "v": float(v_root), "seeds": [int(x) for x in seeds],
                                              "root_actions": [int(a) for a in actions[pos]], "share": w, "exit": exit},
@@ -1105,7 +1107,7 @@ def worker(inp, out) -> int:
     config and seed), then ``job``s, one reply each."""
     import json
 
-    from .estimate import Mirror, recoverable
+    from .mirror import Mirror, recoverable
 
     la = mirror = None
     for line in inp:
@@ -1413,7 +1415,7 @@ class Player:
     def __init__(self, net, kw: dict, cfg: dict, kinds: str = "all", seed: int = 0, procs: int = 0, model=None,
                  game_seed: int | None = None, threads: int = 2, log=None, log_path=None, source: str = "export"):
         self.net, self.kw, self.seed, self.source = net, dict(kw), int(seed), source
-        self.la = Lookahead(net, kw, cfg, threads)
+        self.la = Lookahead(net, kw, lines_config(cfg), threads)  # (the workers' mirrors below replay the shadow's: its own config)
         # The combat exit term's pre-fight snapshot of this player's episode (module docs): every
         # decision's row observed, searched or not; None without the term.
         self.exit_track = self.la.exit_tracker()
@@ -1451,7 +1453,7 @@ class Player:
             return greedy(ml)
         snap = None
         if self.pool is not None and self.pool.failure is None:
-            from .estimate import recoverable, snapshot
+            from .mirror import recoverable, snapshot
 
             try:
                 snap = snapshot(sh, [list(r) for r in sh.rng_sets])
@@ -1465,7 +1467,7 @@ class Player:
         """The search's action at a decision (``ml``, ``v``: the network's), or the network's greedy
         one when the search fails (logged and counted). Under the combat exit term the root's
         pre-fight snapshot is the tracker's (`__call__` observed the decision first)."""
-        from .estimate import recoverable
+        from .mirror import recoverable
 
         K = self.la.macro_k if self.la.is_macro(kind) else 1
         try:
@@ -1487,14 +1489,6 @@ class Player:
             rec["exit"] = res.extra["exit"]
         self.records.append(rec)
         return res.action
-
-    def hud(self) -> dict:
-        """What the HUD shows of the search (`hud.panel`): the kinds, the mean seconds of the last 20
-        searched decisions and the last one's, the fallbacks."""
-        recent = [r["seconds"] for r in self.records[-200:] if r.get("searched")][-20:]
-        last = self.records[-1] if self.records else {}
-        return {"kinds": self.kinds_spec, "mean_s": float(np.mean(recent)) if recent else None,
-                "last_s": last.get("seconds"), "last_searched": bool(last.get("searched")), "failures": len(self.failures)}
 
     def close(self) -> None:
         if self.pool is not None:

@@ -284,6 +284,13 @@ impl PyEnvEpisode {
         Ok(ended)
     }
 
+    /// Whether one of the env's play caps (`invincible_turn_plays`, `turn_card_plays`) binds at the
+    /// current decision (`sts_env::slot`'s docs "Held"). Under `play_caps_hold` the mask does not
+    /// show it: the bridge reads it here at the network's decisions and plays END_TURN.
+    fn play_capped(&self) -> bool {
+        !self.ended && self.slot.play_capped()
+    }
+
     /// The episode ended.
     #[getter]
     fn done(&self) -> bool {

@@ -285,6 +285,10 @@ STAGED_KW = {"macro_staged": dict}
 # two networks' checkpoint paths) and ``combat_rerolls`` (N), taken beside them: play-time settings, never a checkpoint's nor
 # `eval.search_kw_of`'s. Absent (or null), a key is left out: the search of before, its recorded settings and production id.
 COMBAT_V_KW = {"combat_v_net": str, "combat_w_net": str, "combat_rerolls": int}
+# The sure roots of the combat search (`search`'s module docs of that name): ``--search-kw``'s key ``combat_sure``, a JSON
+# object ``{"above": P, "k": k}`` (k optional), taken beside them: play time only, no eval.py flag, never a checkpoint's nor
+# `eval.search_kw_of`'s. Absent (or null), the key is left out: the search of before, its recorded settings and production id.
+COMBAT_SURE_KW = {"combat_sure": dict}
 # The separate W in the combat exit term (`search`'s module docs of that name; eval.py's ``--search-combat-exit-w-net``,
 # ``--search-combat-exit-w-scale``): ``--search-kw``'s keys ``combat_exit_w_net`` (a W fit's checkpoint path) and
 # ``combat_exit_w_scale`` (the multiplier, the user's 4), taken beside them: play-time settings, never a checkpoint's nor
@@ -308,7 +312,8 @@ def search_kw_with(run_args: dict, kinds: str | None = None, override: dict | No
     object of its settings, which the dict holds **with every default written out**, `search.parse_staged`'s, so the
     manifest's ``policy.search`` and a journal's identity name each stage's settings); and `COMBAT_V_KW` (the
     win-probability mode of the combat search: its two networks' paths and its rerolls, in the dict only when given; and
-    `EXIT_W_KW`, the separate W in the combat exit term: its network's path and its multiplier, likewise;
+    `EXIT_W_KW`, the separate W in the combat exit term: its network's path and its multiplier, likewise; and `COMBAT_SURE_KW`,
+    the sure roots of the combat search, its default written out;
     with ``combat_v_net`` given ``combat_rerolls`` is always written, eval's default `eval.COMBAT_REROLLS` when absent, so
     the manifest and a journal's identity name the N played). A null is the key left out (the run's value: eval.py's absent
     flag); any other value must be of its key's type (`_typed`: a boolean a JSON boolean or 0/1, never a string). Raises
@@ -317,13 +322,13 @@ def search_kw_with(run_args: dict, kinds: str | None = None, override: dict | No
 
     override = {k: v for k, v in (override or {}).items() if v is not None}
     base = evaluation.search_kw_of(run_args)
-    extra = {**SPEED_KW, **STAGED_KW, **COMBAT_V_KW, **EXIT_W_KW}
+    extra = {**SPEED_KW, **STAGED_KW, **COMBAT_V_KW, **EXIT_W_KW, **COMBAT_SURE_KW}
     bad = sorted(set(override) - set(base) - set(extra))
     if bad:
         raise ValueError(f"--search-kw: unknown keys {bad} (eval.search_kw_of's are {sorted(base)}; the speed settings "
                          f"{sorted(SPEED_KW)}; the staged macro search's {sorted(STAGED_KW)}; the combat search's "
                          f"win-probability mode's {sorted(COMBAT_V_KW)}; the separate W in the combat exit term's "
-                         f"{sorted(EXIT_W_KW)})")
+                         f"{sorted(EXIT_W_KW)}; the sure roots of the combat search's {sorted(COMBAT_SURE_KW)})")
     if "kinds" in override and kinds is not None:
         raise ValueError("--search-kw names the kinds and --search-kinds is given: one or the other")
     typed = {k: _typed(k, v, extra.get(k) or (None if base[k] is None else type(base[k]))) for k, v in override.items()}
@@ -332,6 +337,13 @@ def search_kw_with(run_args: dict, kinds: str | None = None, override: dict | No
 
         try:
             typed["macro_staged"] = parse_staged(typed["macro_staged"])
+        except ValueError as e:
+            raise ValueError(f"--search-kw: {e}") from None
+    if "combat_sure" in typed:  # (likewise: the probe's worlds written out)
+        from .search import parse_combat_sure
+
+        try:
+            typed["combat_sure"] = parse_combat_sure(typed["combat_sure"])
         except ValueError as e:
             raise ValueError(f"--search-kw: {e}") from None
     takes = set(inspect.signature(evaluation.search_kw_of).parameters) - {"args", "kinds"}
@@ -1028,6 +1040,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    "macro search's settings, {} its defaults: module docs \"The staged macro search\"; combat_v_net, combat_w_net "
                    "and combat_rerolls, the win-probability mode of the combat search: sts_train.search's module docs of that "
                    "name; combat_exit_w_net and combat_exit_w_scale, the separate W in the combat exit term: its module docs of "
+                   "that name; combat_sure, {\"above\": P, \"k\": k}, the sure roots of the combat search: its module docs of "
                    "that name); module docs for the x260 eval's")
     p.add_argument("--root-values", default="stacks", choices=["stacks", "routed"],
                    help="the lookahead modes: where the recorded values come from. stacks (the default): V and W at every row, a "

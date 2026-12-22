@@ -40,13 +40,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--timeout", type=float, default=None,
                     help=f"seconds per run before its game is closed (default {launch.TIMEOUT['run']:.0f}, 1800 with --act1)")
     ap.add_argument("--keep-going", action="store_true", help="continue after a failed run")
-    ap.add_argument("--hud", action=argparse.BooleanOptionalAction, default=False,
-                    help="the stats panel in the game window (launch --hud; off by default)")
     ap.add_argument("--open-portal", action=argparse.BooleanOptionalAction, default=True,
                     help="Secret Portal's gate open in the game (launch --open-portal; --no-open-portal: the game's gate)")
-    ap.add_argument("--take-free-kills", action=argparse.BooleanOptionalAction, default=True,
-                    help="the bridge takes the free kills the network passes up (launch --take-free-kills; "
-                         "--no-take-free-kills: off)")
     ap.add_argument("--search", default=None, type=launch.search_spec,
                     help="the play-time search (launch --search; default: the network's own trained setting)")
     ap.add_argument("--search-k", type=int, default=None, help="launch --search-k")
@@ -71,7 +66,7 @@ def main(argv: list[str] | None = None) -> int:
         args.timeout = launch.TIMEOUT["run"] if full else 1800.0
     if args.policy == "net":
         try:  # once, before any game: an absolute path every launch reads alike
-            args.model = launch.model_path(args.model)
+            args.model = launch.model_path(args.model, full=args.search == "full")
         except SystemExit as e:
             print(f"[batch] {e}", flush=True)
             return 2
@@ -94,9 +89,7 @@ def main(argv: list[str] | None = None) -> int:
             *(["--fps", str(args.fps)] if args.fps else []),
             *(["--act1"] if args.act1 else []),
             *(["--act3-only"] if args.act3_only else []),
-            *(["--hud"] if args.hud else ["--no-hud"]),
             "--w-model", args.w_model, "--no-advisor", "--predict-auto",  # (the prediction as ever: a batch's check)
-            *([] if args.take_free_kills else ["--no-take-free-kills"]),
             *([] if args.open_portal else ["--no-open-portal"]),
             *search_args,
         ])
@@ -110,7 +103,6 @@ def main(argv: list[str] | None = None) -> int:
         row = {"i": i, "seed": seed_str, "ascension": args.ascension, "rc": rc, "dir": out.name,
                "seconds": round(time.time() - t0, 1), **{k: result.get(k) for k in ("ok", "outcome", "why", "class", "diffs", "floor", "hp", "inputs", "predicted", "hazards")},
                **({"act": result.get("act")} if full else {}),
-               "free_kills_taken": len(result.get("free_kills_taken") or []),
                **({"search": {k: (result.get("search") or {}).get(k) for k in ("kinds", "searched", "changed", "seconds",
                                                                                  "failures")}}
                   if result.get("search") else {}),

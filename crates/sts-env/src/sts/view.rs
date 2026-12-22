@@ -18,7 +18,8 @@
 //! - no private power fields except the whitelisted `justApplied` ([`power_just_applied`]),
 //!   the tooltip's second number ([`power_amount2`]) and the card a power holds
 //!   ([`power_card`]); no private relic fields except the whitelisted ones ([`relic_aux`],
-//!   [`relic_public_aux`]);
+//!   [`relic_public_aux`]) and, since schema 2.2, Orange Pellets' three class statics as "still
+//!   needed this turn" ([`relic_need`]: a function of the cards the player watched being used);
 //! - no card `uid`/`uuid`, no handles (`CardRef`, `PowerRef`, `MonRef` values), which correlate
 //!   with creation order;
 //! - at a select screen (v1.1): what the screen shows ([`SelectPublic`]: who opened it, what for,
@@ -88,7 +89,7 @@ use sts_engine::generated::monsters::MoveId;
 use sts_engine::map::{BOSS_NODE, MAP_HEIGHT, MAP_WIDTH, MapRoomNode, winged_is_connected_to};
 use sts_engine::monsters::{Monster, MonsterAi};
 use sts_engine::powers::PowerData;
-use sts_engine::relics::{Relic, RelicData};
+use sts_engine::relics::{Relic, RelicData, RelicStatics};
 use sts_engine::rewards::chests::ChestKind;
 use sts_engine::rewards::reward_item::RewardType;
 use sts_engine::rooms::RoomClass;
@@ -226,8 +227,22 @@ pub struct PowerPublic {
     pub just_applied: bool,
     /// The power object's own `type`: per instance, since negative Strength is a DEBUFF.
     pub power_type: PowerType,
-    /// The card the power holds and its upgrades ([`power_card`]; schema 1.13).
-    pub card: Option<(CardId, i32)>,
+    /// The card the power holds: its id and upgrades (schema 1.13), its raw cost and free flag
+    /// (schema 2.3) ([`power_card`]).
+    pub card: Option<HeldCard>,
+}
+
+/// The card a power holds, as its row shows it ([`power_card`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeldCard {
+    pub id: CardId,
+    pub upgrades: i32,
+    /// The card object's raw `cost` (schema 2.3, `powers.card_cost`): `cards.cost`'s value for
+    /// a card row (X-cost -1, unplayable -2, a changed cost as changed).
+    pub cost: i32,
+    /// Its `freeToPlayOnce` (schema 2.3, `powers.card_free_to_play_once`), as
+    /// `cards_b.free_to_play_once`.
+    pub free_to_play_once: bool,
 }
 
 /// The public `justApplied` of a power (M1 plan Decision 11). Vulnerable, Weak and Frail show
@@ -328,6 +343,44 @@ pub fn relic_public_aux(r: &Relic, in_combat: bool) -> [i32; 2] {
         RelicId::EmotionChip => [(in_combat && r.pulse) as i32, 0],
         _ => relic_aux(&r.data),
     }
+}
+
+/// `relics.need_attack`, `need_skill`, `need_power` of a relic (schema 2.2), in the game's
+/// card-type order (`AbstractCard.CardType`: ATTACK, SKILL, POWER): for Orange Pellets at a
+/// combat decision, whether a card of that type is **still to be used this turn** before the
+/// relic removes the player's debuffs, i.e. the class's static flag for the type is clear
+/// (J:relics/OrangePellets.java:11-13; set by `onUseCard`, :32-39, which runs in
+/// `UseCardAction`'s constructor before any of the card's own actions; all three cleared at
+/// every turn start, :25-29, the battle-start block's included, and by the trigger itself,
+/// :41-47). False for every other relic and at every decision out of combat.
+///
+/// **Public** (docs/research/2026-12-11-runic-dome/hidden-information.md §7): the flags are a
+/// function of whether the relic is held and of the types of the cards used since the turn's
+/// start or the last trigger, each of which the player watched being used (a copy's and an
+/// autoplay's card too: it is on screen from the moment it is played). They read no pile order,
+/// stream or monster field. The game draws nothing for them, so they are public as
+/// Necronomicon's `activated` is ([`relic_aux`]): they follow from this turn's plays. They are
+/// the engine's values as they stand, also between END TURN and the next turn's start (no card
+/// use with the hook comes before the reset there).
+///
+/// **Why 0 out of combat:** the statics outlive the fight (nothing clears them at a victory),
+/// so between fights they hold the last fight's flags, which no decision depends on (the
+/// battle-start block resets them before any card, J:rooms/AbstractRoom.java:272) and which a
+/// state adopted between fights need not know. `in_combat` is the gate [`relic_public_aux`]
+/// uses: the room in COMBAT ([`PublicView::in_combat`]).
+///
+/// The flags are the class's, not the object's (`RelicStatics`): two copies in a spec show the
+/// same bits (the first copy's trigger clears them and the second copy's hook then sets the
+/// played card's flag again, `sts_engine::relics::orange_pellets`).
+pub fn relic_need(id: RelicId, statics: &RelicStatics, in_combat: bool) -> [bool; 3] {
+    if id != RelicId::OrangePellets || !in_combat {
+        return [false; 3];
+    }
+    [
+        !statics.orange_pellets_attack,
+        !statics.orange_pellets_skill,
+        !statics.orange_pellets_power,
+    ]
 }
 
 /// The public AI history of a monster (`monsters.aux0`, `aux1`; M1 plan Decision 11).
@@ -509,17 +562,34 @@ pub fn monster_escrow(m: &Monster) -> (i32, i32) {
 /// `card` (J:powers/NightmarePower.java:30-32: "Add N X into your hand next turn", the card's
 /// name with its upgrade mark). `None` for every other power.
 ///
-/// **Accepted and recorded** (the switch design's O12, the review's N6): Nightmare holds a
-/// stat-equivalent copy of the chosen card (`makeStatEquivalentCopy`, :24-25), and the two
-/// columns show its id and upgrades alone, so a card whose numbers changed during the fight
-/// (a Genetic Algorithm's block, a Claw's damage) is shown as its plain self. Rare; no column
-/// is added for it.
-pub fn power_card(g: &Game, d: &PowerData) -> Option<(CardId, i32)> {
-    match d {
-        PowerData::Stasis(f) => f.card.map(|c| (g.cards[c].id, g.cards[c].times_upgraded)),
-        PowerData::NightTerror(f) => f.card.map(|c| (g.cards[c].id, g.cards[c].times_upgraded)),
+/// **Since schema 2.3 its raw `cost` and `freeToPlayOnce` too** (`powers.card_cost`,
+/// `card_free_to_play_once`; the user, 2026-12-16): Nightmare's copy is
+/// `makeStatEquivalentCopy` then `resetAttributes` (J:powers/NightmarePower.java:24-25;
+/// J:cards/AbstractCard.java:839-864 copies `cost`, `costForTurn` and `freeToPlayOnce`,
+/// :2522-2532 sets `costForTurn` back to `cost`), so the copies it adds keep a cost Madness,
+/// Enlightenment's upgrade or Snecko Eye changed, and are free when the chosen card was (Setup,
+/// Forethought). Public: the chosen card's two fields were on its hand row at the choice, and
+/// nothing changes the held copy; the Bronze Orb's card left the draw pile, whose multiset of
+/// rows (both fields included) is public before and after
+/// (docs/research/2026-12-11-runic-dome/hidden-information.md section 8).
+///
+/// **Accepted and recorded** (the switch design's O12, the review's N6): the columns show the
+/// held card's id, upgrades, cost and free flag alone, so a card whose numbers changed during
+/// the fight (a Genetic Algorithm's block, a Claw's damage) is shown with its plain numbers.
+/// Rare; no column is added for them (the user's scope of 2026-12-16: the cost first).
+pub fn power_card(g: &Game, d: &PowerData) -> Option<HeldCard> {
+    let held = match d {
+        PowerData::Stasis(f) => f.card,
+        PowerData::NightTerror(f) => f.card,
         _ => None,
-    }
+    }?;
+    let c = &g.cards[held];
+    Some(HeldCard {
+        id: c.id,
+        upgrades: c.times_upgraded,
+        cost: c.cost,
+        free_to_play_once: c.free_to_play_once,
+    })
 }
 
 /// What the UI draws over a monster (J:monsters/AbstractMonster.java:782-792, 824-846).
@@ -627,6 +697,10 @@ pub struct RelicPublic {
     pub grayscale: bool,
     /// The whitelisted relic fields ([`relic_aux`]).
     pub aux: [i32; 2],
+    /// Schema 2.2: the card types still to be used this turn for the relic to trigger, as
+    /// ATTACK, SKILL, POWER ([`relic_need`]: Orange Pellets at a combat decision; false for
+    /// every other relic and out of combat).
+    pub need: [bool; 3],
 }
 
 /// An orb slot as it is drawn around the player (schema 2.0): the orb's class (an empty slot is
@@ -2647,12 +2721,14 @@ impl<'a> PublicView<'a> {
 
     pub fn relics(&self) -> impl Iterator<Item = RelicPublic> + 'a {
         let in_combat = self.in_combat();
+        let statics = self.g.relic_statics;
         self.g.player.relics.iter().map(move |r| RelicPublic {
             id: r.id,
             counter: r.counter,
             used_up: r.used_up,
             grayscale: r.grayscale,
             aux: relic_public_aux(r, in_combat),
+            need: relic_need(r.id, &statics, in_combat),
         })
     }
 

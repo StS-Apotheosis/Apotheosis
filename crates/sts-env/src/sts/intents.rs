@@ -481,9 +481,9 @@ struct Key {
     /// `sts_engine::determinize::set_rolled` writes both) and an entry a turn computes
     /// (Hexaghost's Divider).
     damage: u64,
-    /// NOW as the player knows it under Dome (the belief `P(next)` mixes over); empty where the
-    /// intent is on screen (`held` and `ai` are NOW then).
-    now: MoveDist,
+    /// The belief `P(next)` mixes over under Dome. A visible intent already has its NOW in
+    /// `held` and `ai`, so it needs no distribution to initialize or compare.
+    now: Option<MoveDist>,
 }
 
 impl Key {
@@ -557,11 +557,7 @@ impl Key {
                     .iter()
                     .fold(K1, |h, d| mix(h, u64::from(d.base as u32))),
             ),
-            now: if dome && !shown_under_dome {
-                now.clone()
-            } else {
-                MoveDist::new()
-            },
+            now: (dome && !shown_under_dome).then(|| now.clone()),
         }
     }
 }
@@ -660,11 +656,11 @@ fn check_kept(
 /// thread's table.
 #[derive(Clone, Debug)]
 pub struct IntentsCache {
-    slots: [Option<Cached>; MAX_MONSTERS],
+    /// Only live envs own a table. A search slot uses the thread's table
+    /// and needs no space of its own for these distributions.
+    slots: Option<Box<[Option<Cached>; MAX_MONSTERS]>>,
     /// The slot a monster without one takes when all are taken.
     victim: u8,
-    /// A search-pool slot's: the answers live in the worker thread's table.
-    thread: bool,
     /// Lookups answered from the cache, and lookups that computed (the cost's report; they
     /// change nothing).
     pub hits: u64,
@@ -674,9 +670,8 @@ pub struct IntentsCache {
 impl Default for IntentsCache {
     fn default() -> Self {
         IntentsCache {
-            slots: [const { None }; MAX_MONSTERS],
+            slots: Some(Box::default()),
             victim: 0,
-            thread: false,
             hits: 0,
             misses: 0,
         }
@@ -686,7 +681,9 @@ impl Default for IntentsCache {
 impl IntentsCache {
     /// Forgets every monster (an episode's start).
     pub fn clear(&mut self) {
-        self.slots.fill(None);
+        if let Some(slots) = self.slots.as_mut() {
+            slots.fill(None);
+        }
         self.victim = 0;
     }
 
@@ -694,19 +691,20 @@ impl IntentsCache {
     /// thread's leaves by content (a leaf past END TURN holds a monster state its root never
     /// held, and its siblings mostly hold the same), nothing copied with an episode.
     pub fn use_thread_table(&mut self) {
-        self.thread = true;
-        self.clear();
+        self.slots = None;
+        self.victim = 0;
     }
 
     /// The cached answers of `src` (an episode's copy); a search-pool slot takes none.
     pub fn copy_from(&mut self, src: &IntentsCache) {
-        if self.thread {
-            return;
+        if let Some(slots) = self.slots.as_mut() {
+            if let Some(from) = src.slots.as_ref() {
+                slots.clone_from(from);
+            } else {
+                slots.fill(None);
+            }
+            self.victim = src.victim;
         }
-        for (d, s) in self.slots.iter_mut().zip(&src.slots) {
-            d.clone_from(s);
-        }
-        self.victim = src.victim;
     }
 
     /// `P(next)` of monster `m` (list index `k`), whose NOW is `now`, into `out`: the cached
@@ -723,7 +721,7 @@ impl IntentsCache {
         out: &mut MoveDist,
     ) {
         let key = Key::of(g, k, now, dome, shown_under_dome);
-        if self.thread {
+        let Some(slots) = self.slots.as_mut() else {
             let hit = THREAD_TABLE.with(|t| {
                 let mut t = t.borrow_mut();
                 let t = t.get_or_insert_with(|| {
@@ -766,16 +764,15 @@ impl IntentsCache {
                 stats::count(false);
             }
             return;
-        }
-        let found = self
-            .slots
+        };
+        let found = slots
             .iter()
             .position(|s| s.as_ref().is_some_and(|c| c.m == m));
         let i = match found {
-            Some(i) if self.slots[i].as_ref().is_some_and(|c| c.key == key) => {
+            Some(i) if slots[i].as_ref().is_some_and(|c| c.key == key) => {
                 self.hits += 1;
                 stats::count(true);
-                out.clone_from(&self.slots[i].as_ref().expect("found").next);
+                out.clone_from(&slots[i].as_ref().expect("found").next);
                 check_kept(g, m, shown_under_dome, &key, out, self.hits);
                 return;
             }
@@ -789,7 +786,7 @@ impl IntentsCache {
                         .iter()
                         .any(|x| x.r == c.m && !x.c.is_dead && !x.escaped)
                 };
-                match self.slots.iter().position(|s| s.as_ref().is_none_or(&gone)) {
+                match slots.iter().position(|s| s.as_ref().is_none_or(&gone)) {
                     Some(i) => i,
                     None => {
                         let i = self.victim as usize % MAX_MONSTERS;
@@ -802,7 +799,7 @@ impl IntentsCache {
         self.misses += 1;
         stats::count(false);
         compute_next(g, m, shown_under_dome, out);
-        let c = self.slots[i].get_or_insert_with(|| Cached {
+        let c = slots[i].get_or_insert_with(|| Cached {
             m,
             key: key.clone(),
             next: MoveDist::new(),
@@ -887,6 +884,101 @@ pub fn write_group(
     (s.exp, s.max)
 }
 
+/// One listed monster's NOW distribution as the table reads it, into `now`: `None` for a
+/// monster that writes no rows on NOW's account (the module docs: an unaudited class, a move
+/// the engine cannot name as the player knows it, an inexact distribution); else its rolled
+/// attack while the player has not seen the amount ([`Unseen`]), for [`entries`]. `dome` is
+/// `move_dist::hides_intents(g)`.
+fn now_of(
+    g: &Game,
+    k: usize,
+    dome: bool,
+    dome_intents_shown: bool,
+    now: &mut MoveDist,
+) -> Option<Option<Unseen>> {
+    let shown_under_dome = dome_intents_shown && dome;
+    // Whether the monsters' intents are on screen.
+    let on_screen = !dome || dome_intents_shown;
+    let mo = &g.mons.list[k];
+    let (m, id, held, seen) = (mo.r, mo.id, mo.move_, mo.know.rolled_seen);
+    if !monsters::move_dist_audited(id) {
+        return None;
+    }
+    // The class's rolled attack while the player has not seen its number (the module docs):
+    // the midpoint, or while its intent is on screen the screen's own number (read from
+    // the screen, never computed from the amount: public by construction. At a decision
+    // the screen is fresh, so it is the number the amount displays now; the tests'
+    // independent computation holds the two equal, `sts_intents.rs`).
+    let unseen = monsters::rolled_damage(g, id).filter(|_| !seen).map(|r| {
+        let drawn = on_screen && held.is_some_and(|h| h.next_move == r.mv && attacks(h.intent));
+        Unseen {
+            mv: r.mv,
+            mid: r.midpoint(),
+            shown: drawn.then_some(mo.intent_dmg),
+        }
+    });
+    let src = if shown_under_dome {
+        // The research switch: the move as it would be on screen without Dome.
+        match held {
+            Some(mv) => {
+                now.clear();
+                now.add(mv, 1.0, &g.mons.list[k].ai);
+                NowSource::Shown
+            }
+            None => NowSource::None,
+        }
+    } else {
+        move_dist::now(g, m, now)
+    };
+    if !matches!(src, NowSource::Shown | NowSource::Belief) || now.inexact {
+        return None;
+    }
+    Some(unseen)
+}
+
+/// The most damage the monsters' current moves can display against the player, as the player
+/// knows them: the sum over the living monsters of the largest `dmg x hits` among the outcomes
+/// of each one's NOW distribution (a point mass on the shown move; under Runic Dome the
+/// belief), each `dmg` the number the move would display now (`displayed_damage`: the
+/// monster's Strength and Weak, the player's Vulnerable, stance and Intangible, as the intent
+/// draws it; not what Block, Buffer, Torii or Tungsten Rod then take off, and nothing that is
+/// not a monster's attack: Beat of Death, a Burn in the hand). It is `scalars.incoming_max`
+/// computed without the table (`tests/it/sts_invincible_cap.rs` holds the two equal), except
+/// that it is `None`, where the scalar leaves a monster out, when any living monster's part is
+/// not known (the cases of [`now_of`]; more rows than the table lists) and out of combat; and
+/// that it does not ask for an exact `P(next)`, which it does not read. A function of the
+/// public state alone, as the table's NOW rows are. For the env's play cap after a spent
+/// Invincible (`EnvConfig::invincible_turn_plays`).
+pub fn incoming_now_max(g: &Game, dome_intents_shown: bool) -> Option<i32> {
+    if g.room.phase != RoomPhase::Combat || g.player.c.is_dead {
+        return None;
+    }
+    let rows = PublicView::new(g).monster_rows();
+    if rows.overflow > 0 {
+        return None;
+    }
+    let dome = move_dist::hides_intents(g);
+    let mut now = MoveDist::new();
+    let mut e = [Entry::BLANK; MOVE_DIST_CAP];
+    let mut max = 0i32;
+    for r in 0..rows.n {
+        let k = rows.idx[r];
+        let mo = &g.mons.list[k];
+        if mo.c.is_dying || mo.c.is_dead || mo.c.is_escaping {
+            continue;
+        }
+        let unseen = now_of(g, k, dome, dome_intents_shown, &mut now)?;
+        let n = entries(g, mo.r, &now, unseen, &mut e);
+        let group = e[..n]
+            .iter()
+            .map(|e| e.dmg.saturating_mul(e.hits))
+            .max()
+            .unwrap_or(0);
+        max = max.saturating_add(group.max(0));
+    }
+    Some(max)
+}
+
 /// Writes `obs.intents` and `scalars` 66-69 for the game as it stands (the module docs), each
 /// monster's `P(next)` from `cache` where its key stands. The
 /// row's `intents` table and those four scalars must be zero on entry (the encoder zeroed the
@@ -915,8 +1007,6 @@ fn write_with(
     let rows = PublicView::new(g).monster_rows();
     let dome = move_dist::hides_intents(g);
     let shown_under_dome = dome_intents_shown && dome;
-    // Whether the monsters' intents are on screen.
-    let on_screen = !dome || dome_intents_shown;
     let (mut now, mut next) = (MoveDist::new(), MoveDist::new());
     let (mut e_now, mut e_next) = ([Entry::BLANK; MOVE_DIST_CAP], [Entry::BLANK; MOVE_DIST_CAP]);
     let mut row = 0usize;
@@ -927,39 +1017,10 @@ fn write_with(
         if mo.c.is_dying || mo.c.is_dead || mo.c.is_escaping {
             continue;
         }
-        let (m, id, held, seen) = (mo.r, mo.id, mo.move_, mo.know.rolled_seen);
-        if !monsters::move_dist_audited(id) {
+        let (m, id) = (mo.r, mo.id);
+        let Some(unseen) = now_of(g, k, dome, dome_intents_shown, &mut now) else {
             continue;
-        }
-        // The class's rolled attack while the player has not seen its number (the module docs):
-        // the midpoint, or while its intent is on screen the screen's own number (read from
-        // the screen, never computed from the amount: public by construction. At a decision
-        // the screen is fresh, so it is the number the amount displays now; the tests'
-        // independent computation holds the two equal, `sts_intents.rs`).
-        let unseen = monsters::rolled_damage(g, id).filter(|_| !seen).map(|r| {
-            let drawn = on_screen && held.is_some_and(|h| h.next_move == r.mv && attacks(h.intent));
-            Unseen {
-                mv: r.mv,
-                mid: r.midpoint(),
-                shown: drawn.then_some(mo.intent_dmg),
-            }
-        });
-        let src = if shown_under_dome {
-            // The research switch: the move as it would be on screen without Dome.
-            match held {
-                Some(mv) => {
-                    now.clear();
-                    now.add(mv, 1.0, &g.mons.list[k].ai);
-                    NowSource::Shown
-                }
-                None => NowSource::None,
-            }
-        } else {
-            move_dist::now(g, m, &mut now)
         };
-        if !matches!(src, NowSource::Shown | NowSource::Belief) || now.inexact {
-            continue;
-        }
         match cache.as_deref_mut() {
             Some(c) => c.next_into(g, m, k, &now, dome, shown_under_dome, &mut next),
             None => compute_next(g, m, shown_under_dome, &mut next),

@@ -116,6 +116,11 @@ try:  # (an install without Triton has no fused kernels: the integration refuses
     from torch.library import triton_op, wrap_triton
 except ImportError:  # pragma: no cover
     triton = None
+else:
+    try:
+        from triton.language.extra.cuda import libdevice
+    except ImportError:  # pragma: no cover
+        libdevice = None  # Only the tower readout needs CUDA libdevice.
 
 # The kernels' tiles, per card (`card`: the device's compute capability; module docs "Cards and paths") and per path:
 # "plain" (plain loads and masks: the RTX 5090's kernels) or "tma" (TMA descriptors streaming the weight tiles, Blackwell's
@@ -325,6 +330,43 @@ def ref_ln_mlp(x, ln_w, ln_b, eps: float, w_up, b_up, w_down, b_down, ieee: bool
 if triton is not None:
 
     @triton.jit
+    def _tower_norm_kernel(x, w, b, out, T, eps: tl.constexpr, ROWS: tl.constexpr):
+        # Match the persistent reduction on the full token matrix. A norm
+        # fused with a small gather can split a row between warps instead.
+        rows = tl.program_id(0) * ROWS + tl.arange(0, ROWS)
+        cols = tl.arange(0, 256)
+        index = rows[:, None] * 256 + cols[None, :]
+        mask = rows[:, None] < T
+        h = tl.load(x + index, mask, other=0.0)
+        h = h - tl.sum(h, 1)[:, None] / 256.0
+        inv = libdevice.rsqrt(tl.sum(h * h, 1)[:, None] / 256.0 + eps)
+        y = h * inv * tl.load(w + cols)[None, :] + tl.load(b + cols)[None, :]
+        tl.store(out + index, y, mask)
+
+    @triton_op("sts_train::tower_norm", mutates_args={})
+    def tower_norm(x: torch.Tensor, w: torch.Tensor, b: torch.Tensor, eps: float,
+                   small: bool = False) -> torch.Tensor:
+        """Normalize FP32 rows to the BF16 input of an inference MLP.
+        Inductor assigns two warps per row to small groups of mixers. Use
+        the same reduction tree for both macro passes.
+        """
+        if libdevice is None:
+            raise RuntimeError("tower_norm requires triton.language.extra.cuda.libdevice (use the pinned train group)")
+        T = x.shape[0]
+        torch._check(x.is_cuda and x.dim() == 2, lambda: "tower_norm expects a CUDA matrix")
+        torch._check(T < 2**23, lambda: "tower_norm expects fewer than 2**23 rows")
+        _check_tensor("tower_norm", "x", x, (T, 256), (torch.float32,), x)
+        _check_ln("tower_norm", x, w, b)
+        out = torch.empty_like(x, dtype=torch.bfloat16)
+        if T == 0:
+            return out
+        # Set both launch parameters here. A one-config autotuner would
+        # also pass num_warps on direct calls, conflicting with the override.
+        rows, warps = (1, 2) if small else (4, 4)
+        wrap_triton(_tower_norm_kernel)[(triton.cdiv(T, rows),)](x, w, b, out, T, eps, rows, num_warps=warps, num_stages=1)
+        return out
+
+    @triton.jit
     def _row_stats(x_ptr, rows64, rmask, eps, D: tl.constexpr, BLOCK_M: tl.constexpr, BLOCK_K: tl.constexpr):
         """The rows' LayerNorm mean and ``1 / sqrt(var + eps)`` in float32 (the biased variance, centred on the mean, as
         `torch.nn.LayerNorm`'s): two chunked passes over ``x[rows, :]``. A masked row (past T) gets 0 and ``rsqrt(eps)``."""
@@ -379,6 +421,53 @@ if triton is not None:
     def _gelu(u):
         """The erf GELU in float32, `nn.GELU()`'s formula in torch's association: ``u * 0.5 * (1 + erf(u / sqrt(2)))``."""
         return u * 0.5 * (1.0 + tl.erf(u * 0.7071067811865476))
+
+    @triton.jit(do_not_specialize=["T"])
+    def _gelu_down_kernel(x, w, b, out, T, BM: tl.constexpr, BK: tl.constexpr):
+        # One program writes all 256 output columns. Each of the 1024 hidden
+        # activations is loaded and passed through GELU once, in its K tile.
+        m = (tl.program_id(0) * BM + tl.arange(0, BM)).to(tl.int64)
+        n = tl.arange(0, 256)
+        acc = tl.zeros((BM, 256), tl.float32)
+        for k in range(0, 1024 // BK):
+            p = k * BK + tl.arange(0, BK)
+            h = tl.load(x + m[:, None] * 1024 + p[None, :], mask=m[:, None] < T, other=0.)
+            y = _gelu(h.to(tl.float32)).to(tl.bfloat16)
+            wt = tl.load(w + n[:, None] * 1024 + p[None, :])
+            acc = tl.dot(y, tl.trans(wt), acc)
+        acc += tl.load(b + n).to(tl.float32)[None, :]
+        tl.store(out + m[:, None] * 256 + n[None, :], acc.to(tl.bfloat16), mask=m[:, None] < T)
+
+    @triton.jit
+    def _gelu_rows(x, out):
+        # The same float32 erf as the compiled pointwise kernel. ATen's eager
+        # bfloat16 GELU rounds some small negative activations differently.
+        p = tl.program_id(0) * 1024 + tl.arange(0, 1024)
+        tl.store(out + p, _gelu(tl.load(x + p).to(tl.float32)).to(tl.bfloat16))
+
+    @torch.library.custom_op("sts_train::gelu_down", mutates_args=())
+    def gelu_down(x: torch.Tensor, w: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+        """The ordinary AMP MLP's second linear layer, with its input GELU in registers.
+        Both the first linear result and the erf GELU still round to bfloat16."""
+        torch._check(x.is_cuda and x.dim() == 2, lambda: "gelu_down: expected a CUDA matrix")
+        T = x.shape[0]
+        _check_tensor("gelu_down", "x", x, (T, 1024), (torch.bfloat16,), x)
+        _check_tensor("gelu_down", "w", w, (256, 1024), (torch.bfloat16,), x)
+        _check_tensor("gelu_down", "b", b, (256,), (torch.bfloat16,), x)
+        # Keep this choice inside the op. Specializing the whole dynamic graph on
+        # the length would change which examples Inductor compiles the encoder with.
+        if T < 8192:
+            u = torch.empty_like(x)
+            if T:
+                _gelu_rows[(T,)](x, u)
+            return torch.nn.functional.linear(u, w, b)
+        out = x.new_empty((T, 256))
+        _gelu_down_kernel[(triton.cdiv(T, 64),)](x, w, b, out, T, 64, 64, num_warps=4, num_stages=3)
+        return out
+
+    @gelu_down.register_fake
+    def _gelu_down_fake(x, w, b):
+        return x.new_empty((x.shape[0], 256))
 
     @triton.jit(do_not_specialize=["T"])
     def _ln_linear_kernel(x_ptr, lnw_ptr, lnb_ptr, w_ptr, b_ptr, out_ptr, T, N, eps, D: tl.constexpr, BLOCK_M: tl.constexpr,

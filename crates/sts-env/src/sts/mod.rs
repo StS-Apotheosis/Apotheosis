@@ -346,7 +346,11 @@ pub struct StsConfig {
     /// relic, HP, gold, energy and hand size; [`sampler::starter_hp_of`]: its HP at a level), a
     /// Neow start's run (`dungeons::new_run_as`), the potions `potions_random` draws
     /// ([`potion_pool_for`]) and what the config's and the edits' doors admit ([`class_card`],
-    /// [`class_relic`], [`class_potion`]). A scenario row plays its own spec's `character`. The
+    /// [`class_relic`], [`class_potion`]). A scenario row plays its own spec's `character`:
+    /// with the file sampler the key is an assertion (2026-12-14), a config naming another
+    /// class than the Ironclad is refused unless every row of its file is that class's
+    /// (`validate_file`; its Neow starts play the named class), and one that leaves it out
+    /// (the Ironclad's, the same config) plays each row as its own class, unchecked. The
     /// observation shows the class the episode plays since schema 2.0 (`scalars.character`).
     pub character: PlayerClass,
     /// What an episode is ([`Episode`]; default [`Episode::Combat`]): the sampler's combat alone,
@@ -876,7 +880,38 @@ pub const MAX_ASCENSION_LEVELS: usize = 64;
 /// agent decisions p50 ~990, p99 ~1,600, the longest clean Heart kill 2,721 (its auto steps add
 /// about a fifth), the one loop 14,741; so 3,000 applied steps cuts about one clean game in
 /// 3,600 (counted as a loss, a marginal cost the user accepted) and every loop within minutes.
+/// **The Ironclad's**, and the name every Ironclad reader keeps; the rule for a run episode is
+/// [`run_decision_cap`], by the class the config plays.
 pub const RUN_DECISION_CAP: u32 = 3_000;
+
+/// The decision cap of a run episode ([`Episode::Run`]) of `class` when the config names none:
+/// the one rule, which `sts-py`'s config parser applies by the config's `sts.character` (absent:
+/// the Ironclad) and Python reads as `sts_env.run_decision_cap(name)` (`ppo.with_run_cap`,
+/// `eval.with_eval_cap`, the evaluator's step budget). **The one place the numbers live.** The
+/// backstop is sized to each class's own games, since a class that takes more decisions a fight
+/// would otherwise lose clean runs to it:
+/// - the Ironclad: [`RUN_DECISION_CAP`], 3,000, unchanged (his online stage: ~1,230 agent
+///   decisions a run at an 81% Heart rate, the cap ending 0 to 1 run in a thousand);
+/// - the Silent: 9,600 (the user, 2026-12-15, after her online stage's first cycle; 6,400 that
+///   morning, before the stage, from her stage 1's 38.7 agent decisions a fight against the
+///   Ironclad's 25.4, 1.52 times as many, 6.9 a turn against 5.0). In that cycle's 80,000 greedy
+///   A20 games from Neow the cap of 6,400 ended 2, and her longest win ran 4,514 agent decisions,
+///   about 5,700 applied steps (applied over agent is about 1.26 for her), with no Act 4 yet (no
+///   game held the three keys) and under the Ironclad's 30-turn cap: Act 4's two fights and boss
+///   fights as long as her own turn cap allows ([`run_turn_cap`]) put her longest clean wins past
+///   6,400. The Ironclad's 3,000 would have ended about 296 of the 80,000, 168 of them Act 3
+///   victories; 4,500 about 23;
+/// - the Defect and the Watcher: the Ironclad's for now, each decided at that character's
+///   pre-launch input review (measure its decisions a fight in stage 1 first).
+///
+/// The turn cap of a run episode's combats is the class's too, by the same rule: [`run_turn_cap`].
+pub const fn run_decision_cap(class: PlayerClass) -> u32 {
+    match class {
+        PlayerClass::Ironclad => RUN_DECISION_CAP,
+        PlayerClass::TheSilent => 9_600,
+        PlayerClass::Defect | PlayerClass::Watcher => RUN_DECISION_CAP,
+    }
+}
 
 /// The decision cap of the random-play tools' run episodes (`sts-detcheck`, `sts-scenarios
 /// episodes` and `sts-freekill-leak` under `--episode run`): the run cap of 2026-10-06, sized from
@@ -902,7 +937,39 @@ pub const RANDOM_PLAY_DECISION_CAP: u32 = 18_000;
 /// their own cap (50) and this one, always a loss (`EnvConfig::revive_turn_cap`); a stalemate the
 /// stall rule misses (a lone Spiker at 1 HP with lethal Thorns against a player at full HP, found
 /// in the macro search's rollouts at 175-188 turns) now ends within 30 turns.
+/// **The Ironclad's**, and the name every Ironclad reader keeps; the rule for a run episode is
+/// [`run_turn_cap`], by the class the config plays.
 pub const RUN_TURN_CAP: u32 = 30;
+
+/// The turn cap of a run episode's combats ([`Episode::Run`]) of `class` when the config names no
+/// `turn_cap`: the one rule, and **the one place the numbers live**, as [`run_decision_cap`] is the
+/// decision cap's. `sts-py`'s config parser applies it by the config's `sts.character` (absent:
+/// the Ironclad) and Python reads it as `sts_env.run_turn_cap(name)` (`ppo.with_run_cap`, the
+/// kit's `ckpt_args.py`). A combat past this many turns ends as a loss under `caps_lose` (outcome
+/// `TURN_CAP`). The backstop is sized to each class's own fights:
+/// - the Ironclad: [`RUN_TURN_CAP`], unchanged (his online stage's first cycle: 0.11% of the games
+///   ended at it);
+/// - the Silent: the number below (the user, 2026-12-15, from her online stage's first cycle,
+///   80,000 greedy A20 games from Neow under the Ironclad's cap: 5.19% of her games ended
+///   `TURN_CAP`, 4,149 of them, 4,024 at floor 51, the second Act 3 boss of A20, where about one
+///   of her fights in ten reached the Ironclad's cap);
+/// - the Defect and the Watcher: the Ironclad's for now, each decided at that character's
+///   pre-launch input review (measure its fights' turns in stage 1 first).
+///
+/// What still bounds a loop under a higher cap, unchanged and every class's: the stall rule (20
+/// turns without a new best, `EnvConfig::stall_turns`), the within-turn guard (15 plays,
+/// `EnvConfig::turn_stall_plays`) and the run decision cap ([`run_decision_cap`]). **The revive
+/// fights** (Awakened One, the 3 Darklings) end at the lower of their own cap (the trainer's 50,
+/// `EnvConfig::revive_turn_cap`) and this one, always a loss: under the Ironclad's cap this one
+/// binds, under a cap above 50 their own does, as it was built to (it was set while the turn cap
+/// was 200).
+pub const fn run_turn_cap(class: PlayerClass) -> u32 {
+    match class {
+        PlayerClass::Ironclad => RUN_TURN_CAP,
+        PlayerClass::TheSilent => 84,
+        PlayerClass::Defect | PlayerClass::Watcher => RUN_TURN_CAP,
+    }
+}
 
 /// The cards of the Ironclad starter deck (`CombatSpec::ironclad_starter`), which an act-1
 /// sampler's Ascender's Bane follows; another class's is [`starter_deck_len`].
@@ -1637,7 +1704,8 @@ impl StsConfig {
     }
 
     /// [`Sampler::File`]'s part of [`StsConfig::validate`]: O(1) in the file's size (every row
-    /// was checked when it was loaded; the content mask against the ids the table uses).
+    /// was checked when it was loaded; the content mask against the ids the table uses; the
+    /// `character` assertion against the rows' class set, a scan only to name a refused row).
     fn validate_file(&self) -> Result<(), String> {
         let t = self
             .scenarios
@@ -1645,7 +1713,7 @@ impl StsConfig {
             .ok_or("the file sampler needs scenarios (a scenario file)")?;
         let d = StsConfig::default();
         // (`max_hp` against the class's default: `with_character` set it to the class's starting
-        // HP, so a `character` alone is refused as itself, not as `max_hp`.)
+        // HP, so a `character` alone is never refused as `max_hp`.)
         let class_max_hp = StsConfig::default().with_character(self.character).max_hp;
         for (set, key) in [
             (self.encounters != d.encounters, "encounters"),
@@ -1656,18 +1724,7 @@ impl StsConfig {
             (!self.potions.is_empty(), "potions"),
             (self.potions_random != 0, "potions_random"),
             (self.ascension != d.ascension, "ascension"),
-            // Each row plays its spec's own `character` (`ScenarioTable::fill`).
-            (self.character != d.character, "character"),
         ] {
-            if set && key == "character" {
-                return Err(format!(
-                    "character does not apply to the file sampler, which plays each scenario's \
-                     loadout and level as written: each row plays its spec's own character \
-                     (absent: the Ironclad) and a Neow start the Ironclad; a {:?} run from Neow \
-                     takes the default sampler with neow_fraction 1",
-                    character_name(self.character)
-                ));
-            }
             if set {
                 return Err(format!(
                     "{key} does not apply to the file sampler, which plays each scenario's \
@@ -1677,6 +1734,27 @@ impl StsConfig {
         }
         if t.is_empty() {
             return Err(format!("{}: no scenarios", t.path().display()));
+        }
+        // `character` with the file sampler is an assertion ([`StsConfig::character`]; the
+        // Silent's stage 1, 2026-12-14): every row plays its spec's own class as ever
+        // (`ScenarioTable::fill`), and a config that names another class than the Ironclad
+        // is refused unless every row's is that class, the first other row named. Without the
+        // key (the Ironclad's, the same config) nothing is asserted.
+        if self.character != d.character
+            && let Some((row, class)) = t.first_row_not_of(self.character)
+        {
+            return Err(format!(
+                "character {:?} with the file sampler asserts that every scenario of the file is \
+                 the {}'s, and {}:{} (row {row}) plays the {} (its spec's \"character\", absent: \
+                 the Ironclad): give a file of the {}'s scenarios, or leave the key out (each \
+                 row then plays its spec's own character and a Neow start the Ironclad)",
+                character_name(self.character),
+                character_title(self.character),
+                t.path().display(),
+                t.line(row),
+                character_title(class),
+                character_title(self.character),
+            ));
         }
         // The rows only some episodes can play (HL-ENG; `scenario::RowKinds`).
         let (k, path) = (t.kinds(), t.path().display());
@@ -2225,6 +2303,10 @@ pub struct StsGame {
     /// The grid's sorted keys (the mask's row mapping).
     grid_keys: Vec<(CardRow, u32)>,
     legal_fresh: bool,
+    // Once this slot has been probed, use its next observation's hand_dmg
+    // while the game is hot. Only read the result after refresh_legal.
+    prepare_probe: bool,
+    might_kill: Option<bool>,
     /// The golden test's bridge only ([`StsGame::override_next_input`]): the engine input the
     /// next applied action takes in place of its own.
     input_override: Option<Input>,
@@ -2273,7 +2355,7 @@ pub struct StsGame {
     /// Each monster's `P(next)` behind the `intents` table (schema 2.1, [`intents`]): the
     /// episode's, cleared at its start and copied with it; a search-pool slot's is its worker
     /// thread's table.
-    intents: Box<intents::IntentsCache>,
+    intents: intents::IntentsCache,
     /// The refreshed card values of the current observation ([`refresh`]): per `encode`, never
     /// copied with the episode.
     fresh: refresh::Refreshed,
@@ -2889,6 +2971,7 @@ impl StsGame {
             self.option_enabled[i] = self.mask[CHOOSE_OPTION_BASE as usize + i] != 0;
         }
         (self.potion_use, self.potion_discard) = potion_flags(&self.mask);
+        self.might_kill = None;
         self.legal_fresh = true;
         lap.mark(Sec::Legal);
     }
@@ -2955,17 +3038,13 @@ impl StsGame {
             return;
         }
         self.refresh_legal();
-        let mut dmg = [-1i16; MAX_HAND * MAX_MONSTERS];
-        self.hand_dmg(&mut dmg);
-        let mut max_dmg = [-1i32; MAX_HAND];
-        for (h, m) in max_dmg.iter_mut().enumerate() {
-            *m = dmg[h * MAX_MONSTERS..(h + 1) * MAX_MONSTERS]
-                .iter()
-                .map(|&d| d as i32)
-                .max()
-                .unwrap_or(-1);
+        // Usually the observation just computed this for these exact cards and
+        // targets. A fresh pool root or a run without hand_dmg still needs it.
+        if self.might_kill.is_none() {
+            self.prepare_probe = true;
+            self.hand_dmg(&mut [-1; MAX_HAND * MAX_MONSTERS]);
         }
-        let pass = free_kill::might_kill(&self.g, &max_dmg);
+        let pass = self.might_kill.expect("prefilter at a combat turn");
         let mut flags = PROBE_AT_TURN;
         if !pass && !audit {
             out[3] = flags;
@@ -2987,7 +3066,7 @@ impl StsGame {
                 let s = det.compute(g, true, false);
                 let full = free_kill_words(rows, &s, det.set(&s), &[]);
                 if pass {
-                    let p = det.probe(g, first);
+                    let p = det.probe_with_legal(g, first, &self.legal);
                     if p.first_free {
                         flags |= PROBE_FIRST_FREE;
                     }
@@ -3003,7 +3082,7 @@ impl StsGame {
                 }
                 full
             } else {
-                let p = det.probe(g, first);
+                let p = det.probe_with_legal(g, first, &self.legal);
                 if p.first_free {
                     flags |= PROBE_FIRST_FREE;
                 }
@@ -3625,6 +3704,8 @@ impl EnvGame for StsGame {
             grid_keys: Vec::with_capacity(128),
             option_enabled: [false; OPTION_ROWS],
             legal_fresh: false,
+            prepare_probe: false,
+            might_kill: None,
             input_override: None,
             reopens: Reopens::NONE,
             masked_reopens: 0,
@@ -3656,7 +3737,7 @@ impl EnvGame for StsGame {
             exam_max_hp: 0,
             forfeit_keys: 0,
             enc: EncodeScratch::new(),
-            intents: Box::default(),
+            intents: intents::IntentsCache::default(),
             fresh: refresh::Refreshed::default(),
             guard: HandDmgGuard::new(),
             fk: cfg.free_kill.then(|| Box::new(free_kill::Detector::new())),
@@ -4171,6 +4252,17 @@ impl EnvGame for StsGame {
         if cfg!(debug_assertions) || self.cfg.debug_hand_dmg_hash {
             self.guard.check(&self.g);
         }
+        if self.prepare_probe {
+            // Same public, saturated values, including -1 for missing targets.
+            let max_dmg: [i32; MAX_HAND] = std::array::from_fn(|h| {
+                out[h * MAX_MONSTERS..(h + 1) * MAX_MONSTERS]
+                    .iter()
+                    .map(|&d| d as i32)
+                    .max()
+                    .unwrap_or(-1)
+            });
+            self.might_kill = Some(free_kill::might_kill(&self.g, &max_dmg));
+        }
     }
 
     fn combat_turn(&self) -> u32 {
@@ -4345,6 +4437,40 @@ impl EnvGame for StsGame {
             self.g.last_combat_metric_key,
             Some(EncounterId::AwakenedOne | EncounterId::Darklings3)
         )
+    }
+
+    /// A living monster's Invincible at 0 (the Corrupt Heart's: the one class with the power,
+    /// J:monsters/ending/CorruptHeart.java:68-72) and the player's block at least
+    /// [`intents::incoming_now_max`]: `scalars.incoming_max`'s number, the damage the intents
+    /// display (a point mass on the shown move; under Runic Dome the most over the belief),
+    /// with the player's Vulnerable and Intangible in it as the game draws it. Public: the
+    /// power's amount and the block are on screen, the rest is the `intents` table's NOW rows
+    /// (docs/research/2026-12-11-runic-dome/hidden-information.md section 9). Not known (false)
+    /// while any living monster's move cannot be named as the player knows it.
+    fn invincible_spent_covered(&self) -> bool {
+        let g = &self.g;
+        let spent = g.mons.list.iter().any(|m| {
+            !m.c.is_dead
+                && !m.c.is_dying
+                && !m.c.is_escaping
+                && !m.escaped
+                && sts_engine::creature::get_power(
+                    g,
+                    sts_engine::creature::Creature::Monster(m.r),
+                    PowerId::Invincible,
+                )
+                .is_some_and(|p| g.powers[p].amount == 0)
+        });
+        spent
+            && intents::incoming_now_max(g, self.cfg.dome_intents_shown)
+                .is_some_and(|d| g.player.c.block >= d)
+    }
+
+    /// `scalars.cards_played_this_turn`'s number (`PublicView::cards_played_this_turn`: the
+    /// action manager's `cardsPlayedThisTurn` list, J:actions/GameActionManager.java, every
+    /// card used this turn, a copy played by Double Tap, Burst or Echo Form included).
+    fn cards_played_this_turn(&self) -> u32 {
+        self.g.am.cards_played_this_turn.len() as u32
     }
 
     fn stats(&self) -> GameStats {

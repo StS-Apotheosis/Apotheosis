@@ -79,7 +79,7 @@ fight:
 - **after each network update** the open fights' potentials are re-based (`rebase`: ``W(x0 (+) D)`` and the price tables
   passed again with the new network, one pass per update), so the next charge prices the change with one network and W's
   drift between updates never lands on an action; ``charged`` (what the fight paid) is kept, so the identity below holds
-  across updates.
+  across updates. Under ``ppo.py --w-judge start`` (`w_judge`) there is none: ``w_fn`` is the frozen judge, which never moves.
 
 Over a fight: the charges telescope to ``charged`` at the end, and the end pays the exit term (or 0) minus that, so **the
 charges plus the end's payment equal today's exit term (or 0)** up to float addition: that is the identity the tests check,

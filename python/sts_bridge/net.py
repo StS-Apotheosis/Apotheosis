@@ -96,6 +96,19 @@ opens, read in ``E_power``). Every other new summand (PLAYER's character and sta
 counters) is a direct column, and the wider typed-effect columns (``featurizer.effect_keys``, the buffers
 ``featurizer.eff_src``, ``eff_const``, ``eff_flag``) are read as before: nothing here names them.
 
+**Draft 17** (the INTENT tokens; schema 2.1's ``intents`` table; `sts_train.encoding.featurizer`'s module docs "Draft 17",
+`sts_train.encoding.model`'s "The INTENT tokens"; ported 2026-12-17). The export says whether the network reads them, by
+``featurizer.intents``: every export since 2026-12-21 does. An older export without the block is of a network that was trained
+without the tokens (pi3c10's, the W networks'; every ``beta_intent`` it holds, if any, -30): it builds no INTENT token, reads
+none of PLAYER's four incoming numbers and adds no term. With the block (`Net.intents`): one INTENT token per ``intents`` row whose
+``move_id`` is not 0, right after the MONSTER tokens, its slots the export's INTENT group (direct columns, and the derived
+``p``, the probability as the rounded percent, and ``total``, damage times hits), its creature its monster, its source id the
+reserved ``featurizer.intents.src``, which no action carries; PLAYER's group holds the four incoming numbers as direct
+columns; and every block, the W tower's included, adds its own ``beta_intent`` to the score where the key is an INTENT token
+and the query is not (`Net._relations`' fourth entry).
+`Net.intent_cases` names what an observation exercises (`check_parity`'s ``intents``). **Drafts 18 and 19** (RELIC's three
+Orange Pellets flags, POWER's held-card cost and free flag) are direct columns of their groups: nothing here names them.
+
 **Per-group policy matrices** (``ppo.py --policy-heads kind3``; `sts_train.encoding.model`'s
 ``POLICY_GROUPS``; ported 2026-11-16): ``w_pi.weight`` is ``[3, d, d]``, one ``W_pi`` per group of
 decisions, and the observation's group picks the matrix its logits read (`Net._policy_matrix`, the
@@ -152,9 +165,9 @@ from pathlib import Path
 
 import numpy as np
 
-# Encoding draft 17's gate (`sts_train.encoding.spec_data.INTENT_GATE_OPEN_ABOVE`: this module imports nothing of the
-# trainer): a network with a beta_intent above it reads the INTENT tokens, which this port does not build (`Net.__init__`).
-INTENT_GATE_OPEN_ABOVE = -25.0
+# A ``beta_intent`` above this admits INTENT tokens (encoding draft 17): an export without ``featurizer.intents`` that holds
+# one was cut by hand, and is refused (module docs "Draft 17").
+INTENT_UNREAD = -25.0
 
 NEG = np.float32(-1e9)  # the trainer's logit off the mask (`sts_train.models.NEG`)
 TIE = 1e-4  # `greedy_action`'s tie band (module docs; `sts_train.export_numpy.TIE`)
@@ -168,6 +181,7 @@ _DERIVED = {
     "VALUE": set(),
     "PLAYER": {"incoming", "incoming_net", "next_hand", "orb_slots"},  # draft 12: next_hand; draft 16: orb_slots
     "MONSTER": {"hp_block", "intent_total"},
+    "INTENT": {"p", "total"},  # draft 17
     "CARD": {"pos", "price", "id_upgraded", "id_base", "ctype", "ctarget", "cost_kind", "effects", "effect_flags",
              "dmg_live", "blk_live", "draw_odds"},  # draft 12: draw_odds
     "POWER": {"side", "amount_neg", "amount2_neg"},
@@ -265,6 +279,62 @@ def heart_run_refusal(model: str | Path) -> str | None:
                 "act3-only run, or export a draft-10 checkpoint (a heart-run training's, or this run's grown with "
                 "`sts_train.export_numpy --grow-final`: notes/operations.md \"The golden test\")")
     return None
+
+
+# A reserved slot of the observation schema (crates/sts-env/src/schema.rs: an unused column is named ``_reserved{k}``, its
+# kind "reserved"): a later schema may give it a name and a meaning (schema 2.1 took scalars 66-69), and no export reads one.
+RESERVED_PREFIX = "_reserved"
+
+
+def schema_mismatch(recorded: dict, live, tables) -> str | None:
+    """Where the engine's observation schema ``live`` (`sts_env.VecEnv(1).schema()`) no longer holds the columns an export
+    recorded (``recorded``: its ``agent.json``'s ``schema.tables``, each with ``columns``, name -> offset), over the tables it
+    reads (``tables``): None when every recorded column sits under the same name at the same offset, a reserved slot
+    (`RESERVED_PREFIX`) excepted, which a later schema may have taken; else the refusal, naming the tables and columns. An
+    export reads every column by the offset it was exported with (module docs: only a table's width is checked as it is
+    read), so a column moved, renamed or removed would be read, silently, as another; the env's schema tests hold new
+    columns to the end of a table or to its reserved slots, and this check holds an export to the schema it was exported
+    under. A recorded table without its columns (a test's stand-in export) is not checked."""
+    problems = []
+    for name in tables:
+        cols = (recorded.get(name) or {}).get("columns")
+        if not cols:
+            continue
+        try:
+            have = {c.name: c.offset for c in live[name].columns}
+        except KeyError:
+            problems.append(f"{name}: no such table in this engine")
+            continue
+        at = {o: n for n, o in have.items()}
+        bad = []
+        for col, off in cols.items():
+            if col.startswith(RESERVED_PREFIX) or have.get(col) == off:
+                continue
+            now = f"now at {have[col]}" if col in have else "not in this engine"
+            there = f", {at[off]!r} at {off} now" if off in at else ""
+            bad.append(f"{col!r} at {off} ({now}{there})")
+        if bad:
+            more = f" and {len(bad) - 4} more" if len(bad) > 4 else ""
+            problems.append(f"{name}: " + ", ".join(bad[:4]) + more)
+    if not problems:
+        return None
+    return ("this numpy export reads the observation by the column offsets it was exported with, and this engine's "
+            f"schema ({getattr(live, 'schema_hash', '?')}) moved or removed columns of the tables it reads: "
+            + "; ".join(problems) + ". Re-export it from its checkpoint migrated to this schema (python -m "
+            "sts_train.export_numpy), then check it (python -m sts_bridge.net DIR)")
+
+
+def schema_refusal(model: str | Path, live=None) -> str | None:
+    """`schema_mismatch` for the export at ``model`` (its ``agent.json`` alone: the weights are not read) against ``live``
+    (default this process's engine), or why its ``agent.json`` cannot be read; None for a healthy export (and for an export
+    of before the switch, which `Net` refuses naming its migration). `Net.load` raises it (ValueError) after `Net`'s own
+    refusals; launch asks it before the game starts."""
+    path = model_files(model)[0]
+    try:
+        spec = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError) as e:
+        return f"cannot read {path}: {e}"
+    return Net.schema_problem(spec, live)
 
 
 def greedy_action(masked_logits: np.ndarray, tie: float = TIE) -> int:
@@ -382,6 +452,23 @@ class Net:
             self.draw_card_cols = np.asarray(fd["card_cols"], dtype=np.int64)
             self.draw_player_cols = np.asarray(fd["player_cols"], dtype=np.int64)
             self.draw_unit = int(fd["unit_per_percent"])
+        # Draft 17 (module docs): whether the network reads the INTENT tokens, as the export says.
+        self.intents = bool(f.get("intents"))
+        read = [k for k in arrays if str(k).endswith(".beta_intent") and float(np.max(arrays[k])) > INTENT_UNREAD]
+        if read and not self.intents:
+            raise ValueError(f"an export whose blocks attend to the INTENT tokens (encoding draft 17: {read[0]} above {INTENT_UNREAD:g}) "
+                             "whose agent.json lacks featurizer.intents: export the checkpoint again (python -m sts_train.export_numpy)")
+        if self.intents:
+            # (Every attention block holds one, `sts_train.encoding.model.Block`: a missing one is an export cut by hand.)
+            bare = sorted(k[: -len(".beta_same")] for k in map(str, arrays) if k.endswith(".beta_same")
+                          and k[: -len(".beta_same")] + ".beta_intent" not in arrays)
+            if bare:
+                raise ValueError(f"an export with featurizer.intents without the beta_intent of its blocks {bare[:4]}: "
+                                 "export the checkpoint again")
+            if "INTENT" not in f["groups"] or "intents" not in m["tables"]:
+                raise ValueError("an export with featurizer.intents without the INTENT group of slots or the intents table among "
+                                 "its model's tables: export the checkpoint again")
+            self.intent_src, self.intent_unit = int(f["intents"]["src"]), int(f["intents"]["unit_per_percent"])
         self.d, self.heads, self.eps = int(m["d_model"]), int(m["heads"]), float(m["ln_eps"])
         self.actions, self.value_heads, self.n_heads = int(m["actions"]), m["value_heads"], int(m["value_head_count"])
         self.tables = list(m["tables"])
@@ -443,6 +530,7 @@ class Net:
                 "qkv": lin(p + ".qkv"), "proj": lin(p + ".proj"), "fc1": lin(p + ".mlp.0"), "fc2": lin(p + ".mlp.2"),
                 "same": f32(p + ".beta_same"), "src": f32(p + ".beta_src"),
                 "sib": f32(p + ".beta_sib") if enc["siblings"] else None,
+                "intent": f32(p + ".beta_intent") if self.intents else None,
             }
 
         self.blocks = [block(f"trunk.blocks.{i}") for i in range(int(m["layers"]))]
@@ -515,14 +603,6 @@ class Net:
         if self.stacks == "two":
             raise ValueError("a --stacks two export (a second trunk and policy matrix for the decisions out of combat): the "
                              "numpy network has one trunk (sts_train.export_numpy refuses such checkpoints)")
-        # Encoding draft 17 (the INTENT tokens): this port builds no INTENT token and reads none of PLAYER's four incoming
-        # numbers, which is exactly a network whose gate is closed (every attention head's beta_intent at or below -25:
-        # `sts_train.encoding.spec_data.INTENT_GATE_OPEN_ABOVE`; such a network builds none either). An open one is refused.
-        gates = [k for k in a if k.endswith(".beta_intent")]
-        if any(float(np.max(a[k])) > INTENT_GATE_OPEN_ABOVE for k in gates):
-            raise ValueError("an export whose INTENT gate is open (encoding draft 17: a beta_intent above "
-                             f"{INTENT_GATE_OPEN_ABOVE:g}; the network reads the INTENT tokens of the intents table): the numpy "
-                             "network builds no such token (sts_train.export_numpy refuses such checkpoints)")
         if self.stacks not in ("one", "shared") or has_w != (self.stacks == "shared"):
             raise ValueError(f"model.stacks {self.stacks!r} with{'' if has_w else 'out'} the macro critic's weights (w.*)")
         self.w1 = self.w2 = None
@@ -556,16 +636,37 @@ class Net:
 
     # ---- loading -----------------------------------------------------------------------------
     @classmethod
-    def load(cls, path: str | Path) -> "Net":
+    def load(cls, path: str | Path, schema=None) -> "Net":
         """From a directory holding ``agent.npz`` and ``agent.json``, or a prefix ``DIR/NAME``
         (``NAME.npz`` and ``NAME.json``; a path ending in either suffix names the pair too):
         `model_files`. A relative path is the caller's cwd's (the bridge's agent runs in the game's
-        directory: `sts_bridge.launch` hands it an absolute path, `resolve_model`)."""
+        directory: `sts_bridge.launch` hands it an absolute path, `resolve_model`). Refused (ValueError) when the
+        engine's observation schema (``schema``; default this process's engine) moved or removed a column the export
+        reads (`schema_mismatch`)."""
         spec, npz = model_files(path)
         cfg = json.loads(spec.read_text())
         with np.load(npz) as z:
             arrays = {k: z[k] for k in z.files}
-        return cls(cfg, arrays)
+        net = cls(cfg, arrays)  # (its own refusals first: an export of before the switch is told its migration)
+        why = cls.schema_problem(cfg, schema)
+        if why:
+            raise ValueError(f"{spec.parent}: {why}")
+        return net
+
+    @staticmethod
+    def schema_problem(cfg: dict, live=None) -> str | None:
+        """`schema_mismatch` of the export described by ``cfg`` (an ``agent.json``) against the engine's schema ``live``
+        (default this process's engine, `sts_env.VecEnv(1, num_threads=1).schema()`), over the tables it reads (its model's
+        ``tables`` and ``mask``)."""
+        f = cfg.get("featurizer") or {}
+        if "token_types" in f and "ORB" not in f["token_types"]:
+            return None  # (an export of before the switch: `Net` refuses it, naming its migration)
+        if live is None:
+            import sts_env
+
+            live = sts_env.VecEnv(1, num_threads=1).schema()
+        tables = [*((cfg.get("model") or {}).get("tables") or []), "mask"]
+        return schema_mismatch((cfg.get("schema") or {}).get("tables") or {}, live, tables)
 
     # ---- the input ---------------------------------------------------------------------------
     def _table(self, obs: dict, name: str) -> np.ndarray:
@@ -820,6 +921,15 @@ class Net:
         add("MONSTER", self._bag("MONSTER", x, d, r.size), cr=r + k["MONSTER_CREATURE_BASE"])
         frac["MONSTER"] = fraction(x[:, mc["hp"]], x[:, mc["max_hp"]])
 
+        if self.intents:  # draft 17: the monsters' possible moves, after the monsters (`spec_data.TOKEN_ORDER`)
+            ic = self.col["intents"]
+            x = t["intents"][t["intents"][:, ic["move_id"]] != 0]
+            d = {"p": (x[:, ic["p"]] + self.intent_unit // 2) // self.intent_unit}  # (`featurizer.intent_percent`)
+            if self.enc["hints"]:
+                d["total"] = x[:, ic["dmg"]] * x[:, ic["hits"]]
+            add("INTENT", self._bag("INTENT", x, d, x.shape[0]), cr=x[:, ic["monster"]] + k["MONSTER_CREATURE_BASE"],
+                sr=np.full(x.shape[0], self.intent_src))
+
         r = np.flatnonzero(t["cards"][:, cc["card_id"]] != 0)
         x = np.concatenate([t["cards"][r], t["cards_b"][r]], 1)
         cl, ccol = enum["loc"], self.card_col
@@ -940,26 +1050,34 @@ class Net:
             out[sel] = x
         return out
 
-    def _relations(self, tok: Tokens) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    def _relations(self, tok: Tokens) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray | None]:
         """Spec §2.5's ``[L, L]`` indicators (`model.relations`): two different tokens of one
-        creature; an action and its source row; two different actions of one source row."""
+        creature; an action and its source row; two different actions of one source row; and, for a
+        network that reads the INTENT tokens, draft 17's: the key (column) an INTENT token and the query not
+        one (`model.intent_relation`); None for an export of before."""
         c, s, act = tok.creature, tok.src, tok.action >= 0
         eye = np.eye(c.shape[0], dtype=bool)
         same = (c[:, None] == c[None, :]) & (c[:, None] > 0) & ~eye
         shared = (s[:, None] == s[None, :]) & (s[:, None] > 0)
         src = shared & (act[:, None] != act[None, :])
         sib = shared & act[:, None] & act[None, :] & ~eye
-        return same.astype(np.float32), src.astype(np.float32), sib.astype(np.float32)
+        intent = None
+        if self.intents:
+            it = s == self.intent_src
+            intent = (it[None, :] & ~it[:, None]).astype(np.float32)
+        return same.astype(np.float32), src.astype(np.float32), sib.astype(np.float32), intent
 
     def _block(self, blk: dict, x: np.ndarray, rel: tuple) -> np.ndarray:
         """A pre-norm block whose attention adds the relation bias (`model.Block.forward`)."""
         L, d, H = x.shape[0], self.d, self.heads
         qkv = blk["qkv"](layer_norm(x, *blk["ln1"], self.eps)).reshape(L, 3, H, d // H).transpose(1, 2, 0, 3)
         q, k, v = qkv[0], qkv[1], qkv[2]  # [H, L, d/H]
-        same, src, sib = rel
+        same, src, sib, intent = rel
         bias = same[None] * blk["same"][:, None, None] + src[None] * blk["src"][:, None, None]
         if blk["sib"] is not None:
             bias = bias + sib[None] * blk["sib"][:, None, None]
+        if intent is not None:
+            bias = bias + intent[None] * blk["intent"][:, None, None]
         s = (q @ k.transpose(0, 2, 1)) * np.float32(1.0 / math.sqrt(d // H)) + bias
         s = np.exp(s - s.max(-1, keepdims=True))
         p = s / s.sum(-1, keepdims=True)
@@ -1179,6 +1297,27 @@ class Net:
             out.append("reshuffle")
         return out
 
+    def intent_cases(self, obs: dict) -> list[str]:
+        """Draft 17's cases one observation exercises (`check_parity`'s ``intents``): a drawn intent (``now``: a NOW row at
+        100 percent), an attack's numbers (``attack``: damage above 0), NEXT rows (``next``), a next move that is not certain
+        (``next_split``: a NEXT row under 100 percent), a belief about this turn's move (``now_split``: a NOW row under 100
+        percent, Runic Dome's), more than one monster with rows (``monsters``), a fight's decision without a row
+        (``none_in_combat``) and the decisions out of combat, which have none (``out_of_combat``; ``rows_out_of_combat``
+        where one has, which the env never writes). Empty for a closed network."""
+        if not self.intents:
+            return []
+        t, ic = self._table(obs, "intents"), self.col["intents"]
+        x = t[t[:, ic["move_id"]] != 0]
+        if int(self._table(obs, "scalars")[self.col["scalars"]["turn"]]) <= 0:
+            return ["out_of_combat"] if not x.shape[0] else ["rows_out_of_combat"]
+        if not x.shape[0]:
+            return ["none_in_combat"]
+        when, sure = x[:, ic["when"]], x[:, ic["p"]] == 100 * self.intent_unit
+        names = {"now": (when == 1) & sure, "now_split": (when == 1) & ~sure, "next": when == 2, "next_split": (when == 2) & ~sure,
+                 "attack": x[:, ic["dmg"]] > 0}
+        out = [name for name, on in names.items() if on.any()]
+        return out + (["monsters"] if np.unique(x[:, ic["monster"]]).size > 1 else [])
+
 
 # ---- parity with torch -------------------------------------------------------------------------
 def check_parity(net: Net, path: str | Path) -> dict:
@@ -1227,6 +1366,7 @@ def check_parity(net: Net, path: str | Path) -> dict:
     wdiff, wabs, at_map, in_combat = np.zeros(n), np.zeros(n), np.zeros(n, dtype=bool), np.zeros(n, dtype=bool)
     cases: dict[str, list[int]] = {}  # draft 11's cases (`Net.paths_cases`) -> the observations
     dcases: dict[str, list[int]] = {}  # draft 12's (`Net.draw_cases`)
+    icases: dict[str, list[int]] = {}  # draft 17's (`Net.intent_cases`)
     mine = np.zeros(n, dtype=np.int64)
     off_mask_ok = True
     greedy_mm, argmax_mm = [], []
@@ -1254,6 +1394,8 @@ def check_parity(net: Net, path: str | Path) -> dict:
             cases.setdefault(case, []).append(i)
         for case in net.draw_cases(obs):
             dcases.setdefault(case, []).append(i)
+        for case in net.intent_cases(obs):
+            icases.setdefault(case, []).append(i)
         mine[i] = greedy_action(lg, tie)
         kind = kind_name.get(int(vec["kind"][i]))
         if mine[i] != greedy_action(ref, tie):
@@ -1319,6 +1461,9 @@ def check_parity(net: Net, path: str | Path) -> dict:
         # Draft 12: the same per case of `Net.draw_cases`.
         "draw": {c: {"n": len(ix), "worst_rel": float(rel[ix].max()), "worst_abs": float(absd[ix].max()),
                      "value_worst_rel": float(vdiff[ix].max())} for c, ix in sorted(dcases.items())} if net.draw else None,
+        # Draft 17: the same per case of `Net.intent_cases` (None: an export that reads no INTENT token).
+        "intents": {c: {"n": len(ix), "worst_rel": float(rel[ix].max()), "worst_abs": float(absd[ix].max()),
+                        "value_worst_rel": float(vdiff[ix].max())} for c, ix in sorted(icases.items())} if net.intents else None,
     }
 
 

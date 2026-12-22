@@ -68,8 +68,10 @@ pub struct EnvConfig {
     /// through 0 HP, so no monster-HP baseline holds there; the user's decision of 2026-10-07; 0 =
     /// off, the default): their combat ends at the first decision of turn
     /// `min(revive_turn_cap, turn_cap) + 1` as a loss, terminated with outcome `TURN_CAP` and the
-    /// HP columns of a death, whatever `caps_lose` says (so a turn cap below it, a run's 30 since
-    /// 2026-10-12, ends a revive fight as a loss too, never as a truncation).
+    /// HP columns of a death, whatever `caps_lose` says (so a turn cap below it, the Ironclad's
+    /// run cap 30 since 2026-10-12, ends a revive fight as a loss too, never as a truncation; a
+    /// run turn cap above it, the Silent's since 2026-12-15, `sts::run_turn_cap`, leaves these
+    /// fights to this cap).
     pub revive_turn_cap: u32,
     /// The within-turn no-progress guard (the user's decision of 2026-10-07; 0 = off, the
     /// default): once this many consecutive plays (PLAY and USE_POTION at COMBAT_TURN decisions;
@@ -79,6 +81,28 @@ pub struct EnvConfig {
     /// loops that never end a turn (Hex + Medical Kit + Dark Embrace playing Dazed at 0 energy;
     /// Blue Candle + Necronomicurse + Tungsten Rod), which the turn-counting rule cannot see.
     pub turn_stall_plays: u32,
+    /// The play cap after a spent Invincible (the user's rule of 2026-12-17; 0 = off, the
+    /// default): from the first COMBAT_TURN decision of a player turn at which a living
+    /// monster's Invincible is spent (its amount 0: no more damage can land on it this turn)
+    /// and the player's block covers the most the monsters' moves can display against the
+    /// player ([`crate::EnvGame::invincible_spent_covered`]), at most this many more card plays
+    /// (PLAY at COMBAT_TURN decisions) are legal in that turn; after them END_TURN is the only
+    /// legal action at the turn's COMBAT_TURN decisions. A legality mask, not an end: no
+    /// outcome, no loss (`crate::slot`'s module docs "The play cap after a spent Invincible").
+    pub invincible_turn_plays: u32,
+    /// The hard cap on a turn's cards (the user's rule of 2026-12-17; 0 = off, the default):
+    /// once the game's count of the cards played this turn
+    /// ([`crate::EnvGame::cards_played_this_turn`]: the observation's
+    /// `scalars.cards_played_this_turn`, the game's own list, a played copy included) is at
+    /// least this number, END_TURN is the only legal action at the turn's COMBAT_TURN
+    /// decisions, whatever the fight. A legality mask, as [`Self::invincible_turn_plays`]:
+    /// no outcome, no loss (`crate::slot`'s module docs "The hard cap on a turn's cards").
+    pub turn_card_plays: u32,
+    /// The two play caps above are computed and counted as they are, but mask nothing (off by
+    /// default): where one would leave END_TURN alone, [`crate::slot::EnvSlot::play_capped`] says so and
+    /// the mask stays the game's. For the bridge alone (the real game): a human who plays with the
+    /// advisor is never cut short, and at the network's own decisions the bridge plays the END_TURN.
+    pub play_caps_hold: bool,
     /// Caps cost a death (the user's decision of 2026-10-07; off by default): a turn-cap or
     /// decision-cap end is **terminated** (its outcome `TURN_CAP` or `DECISION_CAP` kept) and
     /// scored as a death in the HP columns (the remaining HP added to `events.hp_lost`,
@@ -159,6 +183,9 @@ impl Default for EnvConfig {
             stall_best: false,
             revive_turn_cap: 0,
             turn_stall_plays: 0,
+            invincible_turn_plays: 0,
+            turn_card_plays: 0,
+            play_caps_hold: false,
             caps_lose: false,
             auto: [AutoPolicy::Agent; DECISION_KIND_COUNT],
             single_legal_auto: true,

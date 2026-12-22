@@ -34,8 +34,13 @@ effects for every card id (`CARD_EFFECTS` over the whole vocabulary, twelve more
 (schema 2.1's `intents` table; no switch either: part of `TOKEN_TYPES` and `FEATURES`, with a migration by name,
 `sts_train.migrate_intents`; docs/research/2026-12-11-runic-dome/intents-table-spec.md section 2): the token type INTENT,
 one per possible move of a monster this turn (NOW) and next (NEXT) with its probability and typed effects, four numbers
-of the incoming damage on PLAYER, and the gate `beta_intent` (`INTENT_GATE_CLOSED`): a network whose gate is closed on
-every head builds none of it and is draft 16's network.
+of the incoming damage on PLAYER, and the relation scalar `beta_intent` (every network builds and reads them, from birth:
+"The INTENT tokens' relation scalar" below). And draft 18 (schema 2.2's three `relics` columns; no switch:
+part of `FEATURES`, with a migration by name, `sts_train.migrate_pellets`; docs/research/2026-12-15-pellets-switch):
+Orange Pellets' state, three flags on the RELIC token, whose rows start at zero (`DRAFT18_RELIC_FLAGS`). And draft 19
+(schema 2.3's two `powers` columns; under the `acts` switch, no switch of its own; a migration by name,
+`sts_train.migrate_held_cost`): the held card's cost and free flag on the POWER token (`HELD_FEATURES`), whose rows start
+at zero.
 """
 
 from __future__ import annotations
@@ -128,14 +133,12 @@ TOKEN_TYPES = ["GLOBAL", "VALUE", "PLAYER", "MONSTER", "CARD", "POWER", "RELIC",
 # tokens. Draft 16 puts ORB after POTION, with the tokens of the combat state (the switch design's default, its question
 # Q2). Every hand-written copy of this order follows it: the featurizer's `exists` and `add(...)` sequence, its host
 # twin (`envsizes.HostSizes`), the env's counts (`derive.rs`), the numpy port's `encode`.
-# Draft 17 puts INTENT right after MONSTER: a monster's possible moves beside the monsters (an open gate alone makes one:
-# `INTENT_GATE_CLOSED`; a closed network's samples are draft 16's).
+# Draft 17 puts INTENT right after MONSTER: a monster's possible moves beside the monsters.
 TOKEN_ORDER = ["GLOBAL", "VALUE", "PLAYER", "MONSTER", "INTENT", "CARD", "POWER", "RELIC", "POTION", "ORB", "OPTION", "ROOM", "MAPNODE",
                "ACTION", "S"]
 # The types whose tokens are rows of one observation table: the table, the column that is nonzero on a row with a token,
 # and the env's `counts` column that holds the sample's number of them (ROOM, MAPNODE, ACTION and S have rules of their
-# own: `featurizer.Featurizer.exists`). INTENT (draft 17; schema 2.1's `counts.intent`) is a type a network whose gate is
-# open alone makes (`INTENT_GATE_CLOSED`).
+# own: `featurizer.Featurizer.exists`).
 TOKEN_ROWS = {
     "MONSTER": ("monsters", "monster_id", "monster"),
     "INTENT": ("intents", "move_id", "intent"),
@@ -328,9 +331,9 @@ feat("ORB", "evoke", "orbs.evoke", "NUM", "Q", "the evoke amount as displayed (D
 # docs/research/2026-12-11-runic-dome-intent-tokens-handoff.md) ----
 # No switch of its own, as draft 16: features of the one encoder, appended after draft 16's (each token's own features
 # above keep their names and order), so their tables and keys come after the combat ones and before every draft layer's.
-# The gate decides whether a network reads any of it (`INTENT_GATE_CLOSED` below): a closed network builds no INTENT
-# token and reads none of PLAYER's four numbers, so it is draft 16's network to the bit; a checkpoint of before is
-# migrated once, by name (`sts_train.migrate_intents`), closed.
+# Every network builds the tokens and reads PLAYER's four numbers, from birth: there is no setting (the user, 2026-12-21;
+# until then a gate did, closed in a network built from scratch: notes/design.md). A checkpoint of before is migrated
+# once, by name (`sts_train.migrate_intents`).
 # The `intents` table (the spec's 1.1): `[6 monsters x 2 x INTENT_CAP, 23]` int16 (its row count is read from the schema),
 # written at combat decisions (all zero elsewhere): for each monster whose intent the game draws (or would but for Runic
 # Dome), its NOW rows then its NEXT rows, at most `INTENT_CAP` of each, the most likely first, with their true
@@ -349,34 +352,18 @@ INTENT_EFFECT_NUMBERS = (("block", "Q"), ("block_allies", "Q"), ("str", "S"), ("
 INTENT_EFFECT_FLAGS = ("split", "dies", "noop", "to_draw")
 # PLAYER's four numbers: the scalars of the spec's 1.2, in their order.
 INCOMING_SCALARS = ("incoming_exp", "incoming_max", "incoming_next_exp", "incoming_next_max")
-# **The gate** (the spec's 2.3). Every attention block has a learned scalar per head, ``beta_intent``, added to the score
-# of a pair whose key is an INTENT token and whose query is not (an INTENT token attends as any token does). Closed is
-# this value on every head of every block: an INTENT key's weight is then e^-30 of any other's, below float32's
-# resolution, so no other token reads one. A network is closed when every ``beta_intent`` is at or below
-# `INTENT_GATE_OPEN_ABOVE`, and then it builds no INTENT token, reads none of PLAYER's four numbers and runs draft 16's
-# passes (`model.TransformerAgent.refresh_intent_gate`); training opens it (`set_intent_gate`: one value written into
-# every ``beta_intent``).
-INTENT_GATE_CLOSED = -30.0
-# The gate reads open when a ``beta_intent`` is above this: the closed value plus a margin of 5, so that a closed network
-# stays closed under noise on every parameter that is no training of the gate (a test's perturbation of every tensor, an
-# optimizer's nudge, a rounding); at -25 a key's weight is still e^-25, 1.4e-11 of another's. A gate that training
-# opened sits far above it (a value of a few units around zero).
-INTENT_GATE_OPEN_ABOVE = INTENT_GATE_CLOSED + 5.0
-# The trainers' ``--intent-gate X`` (ppo.py, distill_train, pi.fit: `models.apply_intent_gate`), in their help.
-INTENT_GATE_HELP = ("the INTENT gate (encoding draft 17: encoding.model's module docs \"The INTENT gate\"): write X into every "
-                    "attention head's beta_intent after the start weights are loaded. A value above -25 opens the gate: the network "
-                    "then builds the INTENT tokens of the intents table and PLAYER's four incoming numbers and trains the gate; -30 "
-                    "closes it. Default: the gate as the start weights have it (closed for a model built from scratch and for a "
-                    "migrated checkpoint). A start network whose gate is already open is refused (its gates are trained values: "
-                    "drop the flag to keep them, or add --intent-gate-reset 1)")
-# ``--intent-gate-reset 1`` beside it (the same three trainers): the one way to overwrite the gates of a start that is open.
-INTENT_GATE_RESET_HELP = ("with --intent-gate X on a start network whose INTENT gate is already open: 1 overwrites its gates with X "
-                          "(the range it replaces is printed); 0, the default: such a start is refused by name, so a chain that "
-                          "passes the same flags every round never resets trained gates without a word")
+# **The INTENT tokens' relation scalar** (the spec's 2.3). Every attention block has a learned scalar per head,
+# ``beta_intent``, added to the score of a pair whose key is an INTENT token and whose query is not (an INTENT token
+# attends as any token does). It is born at 0, as every other relation scalar (an INTENT key is attended like any other
+# token), and trained like them. **A network migrated from before the tokens holds -30 on every head**
+# (`sts_train.migrate_intents.UNREAD`): an INTENT key's weight is then e^-30 of any other's, below float32's resolution, so
+# its tokens are built and no other token reads one, which keeps the function it was trained to. Training moves such a head
+# by no useful amount (a key of no weight passes no gradient). The trunks of rd9 and of the Silent hold trained values (a
+# few units around 0); pi3c10 and its critics, the judge `fw_rd9` and rd9's W tower, which no fit trained since, hold -30.
 # How the attention kernels know an INTENT token: its source id (the relation ids of spec §2.5 are what every attention
 # path already carries per token). The id follows every source row's (`SOURCE_BASE`: the map's rows end at 239) and no
 # action carries it, so it relates the token to nothing (``beta_src`` and ``beta_sib`` need an action on at least one
-# side): it only marks the type for the gate's term.
+# side): it only marks the type for ``beta_intent``'s term.
 INTENT_SRC = 240
 feat("PLAYER", "incoming_exp", "scalars.incoming_exp", "NUM", "Q", "the expected damage this turn: over the monsters with intent rows and their NOW outcomes, the sum of p x dmg x hits (the uncapped distributions); without Runic Dome it is `incoming`")
 feat("PLAYER", "incoming_max", "scalars.incoming_max", "NUM", "Q", "the most damage this turn: over those monsters, the sum of the largest dmg x hits among the NOW outcomes with p > 0")
@@ -414,6 +401,23 @@ del _k, _c
 DRAFT17_COPY_TABLES = {"E_imove": "E_move1"}
 DRAFT17_ZERO_TABLES = ("E_when",)
 DRAFT17_TYPE_FROM = {"INTENT": "MONSTER"}
+
+# ---- Draft 18 (Orange Pellets' state: schema 2.2's three `relics` columns; docs/research/2026-12-15-pellets-switch) ----
+# No switch of its own, as draft 16: three flags of the one encoder on the RELIC token, appended after draft
+# 17's features (RELIC's own features above keep their names and order), so their rows follow the combat features' flags
+# and come before the effect flags. Each starts at zero, in a model built from scratch (no draw of its own: every other
+# weight draws as before it) and in a migrated one (`sts_train.migrate_pellets`): a zero row added to the token's sum, so
+# a network of before computes the function of before on every observation, Orange Pellets held or not, and the rows
+# learn from the first update.
+# The relic's three statics (J:relics/OrangePellets.java:11-13: an Attack, a Skill, a Power used since the turn's start
+# or the last trigger) reached no table before schema 2.2, and the policy has no memory of the turn. The columns are
+# `1 - flag` on an Orange Pellets row at a combat decision, 0 on every other row and at every other decision: "this leg
+# is still owed" (the user's design, 2026-12-08), in the game's card-type order.
+DRAFT18_RELIC_FLAGS = ("need_attack", "need_skill", "need_power")
+for _k, _t in zip(DRAFT18_RELIC_FLAGS, ("an Attack", "a Skill", "a Power")):
+    feat("RELIC", _k, f"relics.{_k}", "FLAG", None,
+         f"Orange Pellets: {_t} is still owed toward its trigger; 0 on every other relic and outside a fight")
+del _k, _t
 
 FEATURES = F
 
@@ -945,6 +949,36 @@ ROUTE_FEATURES = RF
 # The 26 columns, in the table's order (the featurizer's direct reads, `Featurizer._path`).
 ROUTE_COLUMNS = tuple(name for token, name, *_ in RF if token == "PATH")
 
+# --------------------------------------------------------------------------------------------
+# Draft 19: the held card's cost (schema 2.3's two `powers` columns; the user, 2026-12-16: "at bare minimum we should
+# include the (possibly changed) energy cost of the card being cloned"; notes/design.md "Schema 2.3 / encoder draft 19").
+# Under the `acts` switch, whose POWER token reads the held card's identity and upgrades (draft 9), and no switch of its
+# own: with `acts` on these two follow draft 9's own features in the acts layer (`inventory._layers`: the key after
+# `power.card_upgrades`, the flag the layer's first), so every later layer's rows move by them and each later draft still
+# adds its rows after every lower one's; with `acts` off the inventory is draft 18's to the row. Both are direct column reads (the bridge's numpy
+# port computes them from the exported slots, as draft 9's), read the way a CARD token reads its card's (CONTENT's
+# `cost`, class C with a negative cost below the range, and `free_once`), with parameters of their own that start at
+# zero, in a model built from scratch (no draw: every other weight draws as before) and in a migrated one
+# (`sts_train.migrate_held_cost`), so a network of before computes the function of before on every observation. CARD's
+# third cost slot, the kind (X or unplayable, CONTENT's `cost_kind`), has no counterpart here: the held card's kind is
+# its id's (no cost changer touches an X-cost or an unplayable card: Snecko Eye, Madness, Enlightenment, Setup and
+# `modifyCostForCombat` all skip a negative cost), which POWER's `card` already reads.
+# --------------------------------------------------------------------------------------------
+HF = []
+
+
+def feat_held(token, name, source, kind, arg, note=""):
+    HF.append((token, name, source, kind, arg, note))
+
+
+feat_held("POWER", "card_cost", "powers.card_cost", "NUM", "C", "the held card's cost as the card object holds it (Nightmare's copy keeps a changed cost); max(value, 0): X-cost and unplayable read as 0, their kind is the card's")
+feat_held("POWER", "card_free_once", "powers.card_free_to_play_once", "FLAG", None, "the held card is free once (Setup, Forethought before Nightmare: free copies)")
+
+HELD_FEATURES = HF
+# The names `inventory.draft19_keys` / `draft19_flags` and the migration read.
+DRAFT19_POWER_KEYS = ("card_cost",)
+DRAFT19_POWER_FLAGS = ("card_free_once",)
+
 # How an OPTION's content columns are read per `options.kind` (the table the features above
 # spell out), kind -> {column: feature name}: the featurizer and the document both read it.
 OPTION_CONTENT = {
@@ -989,6 +1023,8 @@ META_NOT_ENCODED = {
     "scalars.act": "constant in Act-1 training; draft 9: GLOBAL under the acts switch",
     "powers.card_id": "schema 1.13; draft 9: POWER under the acts switch",
     "powers.card_upgrades": "schema 1.13; draft 9: POWER under the acts switch",
+    "powers.card_cost": "schema 2.3; draft 19: POWER under the acts switch",
+    "powers.card_free_to_play_once": "schema 2.3; draft 19: POWER under the acts switch",
     "scalars.final_act": "schema 1.16; draft 10: GLOBAL under the final switch",
     "scalars.ruby_key": "schema 1.16; draft 10: GLOBAL under the final switch",
     "scalars.emerald_key": "schema 1.16; draft 10: GLOBAL under the final switch",
@@ -1061,7 +1097,7 @@ SOURCE_OF = {
     "ACTION: PLAY, SELECT_CARD": "the card row's",
     "ACTION: USE_POTION, DISCARD_POTION": "the potion slot's",
     "ACTION: CHOOSE_OPTION (draft 7)": f"the option row's; a MAP option's its node's, {_B['map']} + ref_row (map_src = node; draft 11 has no MAPNODE token: the option row's)",
-    "INTENT (draft 17)": f"the reserved id {INTENT_SRC}, which no action carries: no relation, the gate's mark alone",
+    "INTENT (draft 17)": f"the reserved id {INTENT_SRC}, which no action carries: no relation, ``beta_intent``'s mark alone",
     "every other token": "none",
 }
 del _B
@@ -1086,6 +1122,8 @@ NOT_ENCODED = {
     "cards.misc": "Ritual Dagger's grown damage, which its base_damage already shows (the kill sets the master card's baseDamage from misc, and the combat copy starts from it)",
     "powers.card_id": "schema 1.13 (the card a power holds); draft 9: POWER under the acts switch",
     "powers.card_upgrades": "schema 1.13; draft 9: POWER under the acts switch",
+    "powers.card_cost": "schema 2.3; draft 19: POWER under the acts switch",
+    "powers.card_free_to_play_once": "schema 2.3; draft 19: POWER under the acts switch",
     "scalars.final_act": "schema 1.16 (the final act's key slots); draft 10: GLOBAL under the final switch",
     "scalars.ruby_key": "schema 1.16; draft 10: GLOBAL under the final switch",
     "scalars.emerald_key": "schema 1.16; draft 10: GLOBAL under the final switch",

@@ -57,18 +57,21 @@ import numpy as np
 from sts_env import splitmix64
 
 from .search import MACRO_KINDS
+from .shadow import lines_config
 
 _MASK64 = (1 << 64) - 1
 
 # ``launch --search full``'s defaults, relative to the checkout's root: the directory of the final triplet's migrated torch
-# checkpoints (r2 ``runs/intents-ref/migrated/{pi3c10,Wp3c10,vp_c10}.pt``: encoder draft 17, their INTENT gate closed, the
-# function of the switch's files in ``runs/switch-ref/migrated/``, which the trainer's loaders refuse since that draft:
-# `sts_train.migrate_intents`; a checkout that holds those pulls these in their place) with the recipe beside them (the 97.12% arm's
+# checkpoints (r2 ``runs/heldcost-ref/migrated/{pi3c10,Wp3c10,vp_c10}.pt``: encoder draft 19, schema 2.3, POWER's held-card
+# cost key and free flag zero, RELIC's three Orange Pellets rows zero and beta_intent -30, no INTENT token read: the function of draft
+# 18's files in ``runs/pellets-ref/migrated/``, draft 17's in ``runs/intents-ref/migrated/`` and the switch's in
+# ``runs/switch-ref/migrated/``, which the trainer's loaders refuse since each later draft: `sts_train.migrate_held_cost`,
+# `sts_train.migrate_pellets`, `sts_train.migrate_intents`; a checkout that holds those pulls these in their place) with the recipe beside them (the 97.12% arm's
 # ``kw_final_pw_staged.json``; its network paths are replaced by the directory's files, `full_job`), and the interpreter
 # that has torch (its own environment, never the checkout's main ``.venv``: ``UV_PROJECT_ENVIRONMENT=.venv-torch uv sync
 # --group bridge-torch``).
 TORCH_DIR = "models/torch"
-TORCH_DIR_R2 = "r2:xxxxxx/runs/intents-ref/migrated"
+TORCH_DIR_R2 = "r2:xxxxxx/runs/heldcost-ref/migrated"
 RECIPE = "recipe_full.json"
 FILES = {"ckpt": "pi3c10.pt", "macro_w_net": "Wp3c10.pt", "combat_w_net": "Wp3c10.pt", "combat_v_net": "vp_c10.pt"}
 PYTHON = ".venv-torch/bin/python"
@@ -101,7 +104,8 @@ def full_job(root, torch_dir=None, recipe=None, device: str = "auto") -> dict:
 def stale_refusal(why: str, ckpt) -> str | None:
     """What the player says when the trainer's loaders refuse one of the search's checkpoints (the policy's, or the W's or
     V's the search loads as it is built) as a file of before a migration (``why``, their message, names
-    `sts_train.migrate_switch` or `sts_train.migrate_intents`): the search's files are pulled already migrated, never
+    `sts_train.migrate_switch`, `sts_train.migrate_intents`, `sts_train.migrate_pellets` or `sts_train.migrate_held_cost`): the
+    search's files are pulled already migrated, never
     migrated in place. ``ckpt``: the policy's path (the three sit in one directory). None for any other refusal."""
     if "sts_train.migrate_" not in why:
         return None
@@ -203,7 +207,7 @@ class SearchFailed(RuntimeError):
 
 class TorchPlayer:
     """The bridge's player under the trainer's search (module docs): ``player(sh) -> action``, with `search.Player`'s
-    surface for the agent (``records``, ``failures``, ``last``, ``hud()``, ``summary()``, ``close()``). ``ckpt``: the
+    surface for the agent (``records``, ``failures``, ``last``, ``summary()``, ``close()``). ``ckpt``: the
     policy's torch checkpoint; ``recipe``: the search settings laid over the checkpoint's own (`load_recipe`); ``cfg``:
     the shadow's env config; ``seed``: ``--search-seed``."""
 
@@ -246,7 +250,7 @@ class TorchPlayer:
         if why:
             raise ValueError(f"the search settings are refused: {why}")
         self.kw = kw
-        self.env = VecEnv(1, int(threads), 0, cfg)
+        self.env = VecEnv(1, int(threads), 0, lines_config(cfg))
         self.schema = self.env.schema()
         self.ring = self.env.alloc_ring(2)
         self.env.reset(0)
@@ -316,7 +320,7 @@ class TorchPlayer:
         try:
             r = self.root(sh.env, obs, decision)
         except BaseException as e:  # noqa: BLE001 - the run stops on it (module docs "A failure stops the run")
-            from .estimate import recoverable
+            from .mirror import recoverable
 
             if not recoverable(e):  # (KeyboardInterrupt and the like; a Rust panic, a BaseException, is turned into the stop)
                 raise
@@ -371,12 +375,6 @@ class TorchPlayer:
             pass
 
     # -- `search.Player`'s surface for the agent ------------------------------------------------------------
-    def hud(self) -> dict:
-        recent = [r["seconds"] for r in self.records[-200:] if r.get("searched")][-20:]
-        last = self.records[-1] if self.records else {}
-        return {"kinds": self.kinds_spec, "mean_s": float(np.mean(recent)) if recent else None, "last_s": last.get("seconds"),
-                "last_searched": bool(last.get("searched")), "failures": len(self.failures)}
-
     def close(self) -> None:
         self._clear()
         if self.trace is not None:

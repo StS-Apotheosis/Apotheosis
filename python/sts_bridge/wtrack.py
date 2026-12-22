@@ -5,10 +5,8 @@ sparkline with the latest value as text, ``xx.x%`` (version 10, ``java/bridge-mo
 
 **What W is.** A W fit's network (`sts_train.export_numpy --w-fit`: a copy of the policy's architecture fine-tuned so
 that its W output, the W tower's VALUE readout through the MAP kind's head, is the logit of P(the run kills the Heart)
-under one network's greedy play; `sts_train.wnet`'s module docs. The default display's, `launch.DEFAULT_W_MODEL`: since
-2026-11-20 ``wfit_p3c10_1795153427``, fit to the play of today's default network pi3c10 (no note on the launch line);
-from 2026-11-18 ``wfit_p3c6_1794969734``, pi3c6's, which beside pi3c7w read within a point on pi3c7w's games and said
-so (`launch.DEFAULT_W_NOTE`); before it ``wfit_p3f_1794815889``, pi3's).
+under one network's greedy play; `sts_train.wnet`'s module docs. Which W goes with which network: the table
+`sts_bridge.networks`, ``networks.json``; a W fit to another network's play is said on the launch line, its ``w_note``).
 It reads the same
 public observation the policy reads (the shadow's env), nothing hidden. It is fit at **map selection screens** only (a MAP
 decision with a legal CHOOSE_OPTION: `Net.map_screen`, `sts_train.search`'s module docs "The one room close"), so it is
@@ -48,10 +46,10 @@ truncated run, a run that is not a heart run) adds none.
 env's cached tables; `Net.forward` copies what it reads) and runs a second numpy network; it steps nothing, copies no env and
 draws no random number, so every action, input, comparison and step hash is the same with the display on or off
 (``tests/test_wtrack.py``: the same fake-game runs with and without, step for step). Its failure (a Rust panic included)
-turns the display off for the run, never the run (`estimate.recoverable`).
+turns the display off for the run, never the run (`mirror.recoverable`).
 
-**The channel.** The HUD's: one UDP port on 127.0.0.1 that ``launch`` passes to the game's JVM (``-Dselfsts.hud.port``) and to
-the job (``w_port``; the HUD's own packets, ``launch --hud``, go to the same port as ``hud_port``). The W track sends its own
+**The channel.** The overlay's (`sts_bridge.overlay`): one UDP port on 127.0.0.1 that ``launch`` passes to
+the game's JVM (``-Dselfsts.hud.port``) and to the job (``w_port``). The W track sends its own
 datagram, ``{"v": 1, "seq", "w": {...}}`` (`payload`; no ``lines``), at every new point and every `KEEPALIVE` seconds from its
 thread, so the overlay keeps the latest value on screen between map screens (it greys a panel after 4 s without a datagram
 and hides it after 30 s). The mod keeps the latest ``lines`` and the latest ``w`` apart; a mod older than version 10 drops a
@@ -211,7 +209,7 @@ class WTrack:
     ``w.ndjson``), ``log`` the agent's log function."""
 
     def __init__(self, net, port: int | None, out: Path | None = None, log=None, vnet=None):
-        from .hud import Sender
+        from .overlay import Sender
 
         self.net = net
         self.vnet = vnet
@@ -270,7 +268,7 @@ class WTrack:
                      **({"turn": self.prev_turn, "fight": self.fight} if kind == "turn" else {}),
                      "logit": round(float(z), 6), "p": round(sigmoid(float(z)), 6), "ms": round(ms, 2)}
         except BaseException as e:  # noqa: BLE001 - the display must never stop the bridge (a panic neither)
-            from .estimate import recoverable
+            from .mirror import recoverable
 
             if not recoverable(e):
                 raise
@@ -307,7 +305,7 @@ class WTrack:
             self.prev_turn, self.prev_floor = turn, floor
             return starts
         except BaseException as e:  # noqa: BLE001
-            from .estimate import recoverable
+            from .mirror import recoverable
 
             if not recoverable(e):
                 raise

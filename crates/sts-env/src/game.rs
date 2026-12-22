@@ -293,6 +293,25 @@ pub trait EnvGame: Send + Sized + 'static {
         false
     }
 
+    /// The condition of the play cap after a spent Invincible
+    /// ([`crate::config::EnvConfig::invincible_turn_plays`]), read at a COMBAT_TURN decision: a
+    /// living monster's Invincible stands at 0 (no more damage can land on it before its next
+    /// turn) and the player's block is at least the most damage the monsters' current moves can
+    /// display against the player, as the player knows them. Public values only: the env's mask
+    /// follows it, and the mask is observed. False for a game with no such notion (the default)
+    /// and whenever a part of it is not known; the cap then never starts.
+    fn invincible_spent_covered(&self) -> bool {
+        false
+    }
+
+    /// The cards played so far in the current player turn, as the game counts them and the
+    /// observation shows them, for the env's hard cap on a turn's cards
+    /// ([`crate::config::EnvConfig::turn_card_plays`]); read at COMBAT_TURN decisions. Public.
+    /// 0 for a game with no such notion (the default): the cap then never binds.
+    fn cards_played_this_turn(&self) -> u32 {
+        0
+    }
+
     fn stats(&self) -> GameStats;
 
     /// Copies `src`'s episode into this game (the search pool's clone, DESIGN §14): afterwards

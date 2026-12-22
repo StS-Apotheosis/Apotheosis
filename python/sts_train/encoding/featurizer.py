@@ -158,19 +158,34 @@ counters add no row, and ``E_char`` and ``E_lasttype`` are the two tables a row 
 
 **Draft 17** (the INTENT tokens; schema 2.1's ``intents`` table and four scalars; the spec
 docs/research/2026-12-11-runic-dome/intents-table-spec.md section 2; the features at the end of `spec_data.FEATURES`).
-**No switch in the encoding config: the network's gate decides** (`Featurizer.intents`, set by the model from its
-parameters when it is loaded or its gate is set, `model.TransformerAgent.refresh_intent_gate`; never per batch). Off (a
-closed gate, the state of every model built from scratch or migrated): the featurizer is draft 16's to the row: no INTENT
-token, PLAYER's bag as it was, the ``intents`` table unread (a schema without it is read as before). On: one INTENT token
+No switch: every configuration builds the tokens, and a schema before 2.1 is refused by name (`DRAFT17_COLUMNS`). One INTENT token
 per ``intents`` row whose ``move_id`` is not 0, right after the MONSTER tokens (`spec_data.TOKEN_ORDER`): the move's
 identity in ``E_imove``, NOW or NEXT in ``E_when``, its probability as the integer percent (``intents.p`` / 100 rounded
 half up, class O), its icon in ``E_intent`` and its damage per hit, hits and their product on the MONSTER token's own keys
 (``monster.intent_dmg``, ``monster.intent_hits``, ``monster.intent_total``: shared tables), the move's twelve typed effect
 numbers and four flags; its creature is its monster (``2 + intents.monster``) and its source id the reserved
-`spec_data.INTENT_SRC`, which no action carries (it relates the token to nothing and marks it for the attention's gate
-term, ``beta_intent``). PLAYER gains the four scalars of the incoming damage (expected and largest, this turn and next;
-class Q) after draft 16's slots. An open network on a schema without the table or the scalars is refused by name
-(`set_intents`).
+`spec_data.INTENT_SRC`, which no action carries (it relates the token to nothing and marks it for the attention's term
+``beta_intent``). PLAYER gains the four scalars of the incoming damage (expected and largest, this turn and next;
+class Q) after draft 16's slots.
+
+**Draft 18** (Orange Pellets' state; schema 2.2's three ``relics`` columns; docs/research/2026-12-15-pellets-switch; the
+features at the end of `spec_data.FEATURES`). **No switch**: every configuration reads them, and a schema
+before 2.2 is refused by name (`DRAFT18_COLUMNS`). RELIC gains three flags after its six slots, direct reads of
+``relics.need_attack``, ``need_skill`` and ``need_power`` (1 on an Orange Pellets row in a fight while that leg is still
+owed toward its trigger; 0 on every other row and at every other decision, where they add no row). Their rows start at
+zero in every model, built from scratch or migrated (`sts_train.migrate_pellets`), so a RELIC token's sum is the sum of
+before plus zero rows until training moves them. An observation whose ``relics`` table is narrower than the schema's
+(rows stored before schema 2.2) is refused by name where the gathers would index out of range (`check_relics`).
+
+**Draft 19** (the held card's cost; schema 2.3's two ``powers`` columns; notes/design.md "Schema 2.3 / encoder draft 19";
+`spec_data.HELD_FEATURES`). Under the ``acts`` switch (whose POWER token reads the held card's identity and upgrades, draft
+9) and no switch of its own: POWER gains two slots after ``card_upgrades``, direct reads of ``powers.card_cost`` (number key
+``power.card_cost``, class C as CONTENT's ``cost``: a negative cost, X or unplayable, is below the range and adds no row) and
+``powers.card_free_to_play_once`` (flag ``power.card_free_once``, as CONTENT's ``free_once``): the held copy's cost read as a
+hand card's. Both are 0 on every row that holds no card, where they add no row. Their rows start at zero in every model,
+built from scratch or migrated (`sts_train.migrate_held_cost`), so a POWER token's sum is the sum of before plus zero rows
+until training moves them. A schema before 2.3 is refused by name in every configuration (`DRAFT19_COLUMNS`), and so is an
+observation whose ``powers`` table is narrower than the schema's (`check_powers`).
 
 The static per-card table (type, target per upgrade, where each typed effect's value comes from)
 is built once from `spec_data.CARD_EFFECTS`, the env's `card_meta` and the generated card
@@ -251,12 +266,19 @@ ROUTE_COLUMNS = S.ROUTE_COLUMNS
 # refused by name (`Featurizer.__init__`).
 DRAFT16_COLUMNS = {"scalars": ("character", "stance", "last_card_type", "mantra_gained", "frost_channeled", "lightning_channeled"),
                    "orbs": ("orb_id", "passive", "evoke")}
-# Draft 17's reads (schema 2.1; an open gate alone: `Featurizer.intents`): PLAYER's four scalars and the `intents` table's
-# columns. A schema without them serves a closed network (which reads none) and refuses an open one by name.
+# Draft 17's reads (schema 2.1; no switch): PLAYER's four scalars and the `intents` table's columns. A schema without them
+# is refused by name (`Featurizer.__init__`).
 DRAFT17_COLUMNS = {"scalars": S.INCOMING_SCALARS,
                    "intents": ("move_id", "monster", "when", "p", "icon", "dmg", "hits", *(k for k, _c in S.INTENT_EFFECT_NUMBERS),
                                *S.INTENT_EFFECT_FLAGS)}
-INTENT_SRC = S.INTENT_SRC  # an INTENT token's source id: after every source row's, carried by no action (the gate's mark)
+# Draft 18's reads (schema 2.2; no switch): RELIC's three flags, the `relics` table's last columns. A schema
+# without them is refused by name (`Featurizer.__init__`), an observation without them too (`Featurizer.check_relics`).
+DRAFT18_COLUMNS = {"relics": S.DRAFT18_RELIC_FLAGS}
+# Draft 19's reads (schema 2.3; under the acts switch, no switch of its own): POWER's held card's cost and free flag, the
+# `powers` table's last columns. A schema without them is refused by name in every configuration (`Featurizer.__init__`),
+# an observation without them too (`Featurizer.check_powers`).
+DRAFT19_COLUMNS = {"powers": ("card_cost", "card_free_to_play_once")}
+INTENT_SRC = S.INTENT_SRC  # an INTENT token's source id: after every source row's, carried by no action (``beta_intent``'s mark)
 # Draft 14's `preview` array (the S tokens' contract, docs/research/2026-10-31-s-build-brief.md section A):
 # its columns by name, its bounds, the kinds' and subjects' codes.
 PREVIEW_COLS = S.PREVIEW_COLS
@@ -454,13 +476,27 @@ class Featurizer(nn.Module):
         if missing:
             raise ValueError(f"encoding draft 16 reads schema 2.0's {', '.join(missing)}; this schema is {tuple(schema.version)} "
                              "(a schema of before the switch: its checkpoints are migrated, not read)")
+        # Draft 17 (no switch): every configuration reads schema 2.1's `intents` table and PLAYER's four incoming numbers.
+        missing = [f"{t}.{c}" for t, cols in DRAFT17_COLUMNS.items() for c in cols if c not in self.col.get(t, {})]
+        if missing:
+            raise ValueError(f"encoding draft 17 reads schema 2.1's {', '.join(missing)}; this schema is {tuple(schema.version)} "
+                             "(a schema of before the INTENT tokens: its checkpoints are migrated, `python -m "
+                             "sts_train.migrate_intents`, not read)")
+        # Draft 18 (no switch): every configuration reads schema 2.2's three `relics` columns.
+        missing = [f"{t}.{c}" for t, cols in DRAFT18_COLUMNS.items() for c in cols if c not in self.col.get(t, {})]
+        if missing:
+            raise ValueError(f"encoding draft 18 reads schema 2.2's {', '.join(missing)}; this schema is {tuple(schema.version)} "
+                             "(a schema of before Orange Pellets' columns: its checkpoints are migrated, `python -m "
+                             "sts_train.migrate_pellets`, not read)")
+        self.relics_width = int(schema["relics"].shape[-1])  # (`check_relics`: the table's columns under this schema)
+        # Draft 19 (under acts; a schema without the columns is refused in every configuration, as draft 18's).
+        missing = [f"{t}.{c}" for t, cols in DRAFT19_COLUMNS.items() for c in cols if c not in self.col.get(t, {})]
+        if missing:
+            raise ValueError(f"encoding draft 19 reads schema 2.3's {', '.join(missing)}; this schema is {tuple(schema.version)} "
+                             "(a schema of before the held card's cost: its checkpoints are migrated, `python -m "
+                             "sts_train.migrate_held_cost`, not read)")
+        self.powers_width = int(schema["powers"].shape[-1])  # (`check_powers`)
         self.cfg = self._resolve(cfg or EncodingConfig(), schema)
-        # Draft 17 (module docs): whether this featurizer builds the INTENT tokens and PLAYER's four incoming numbers. The
-        # model sets it from its gate (`set_intents`: `model.TransformerAgent.refresh_intent_gate`); False, the featurizer
-        # is draft 16's to the row. ``intents_missing``: what of draft 17's columns this schema lacks (none: it can be on).
-        self.intents = False
-        self.intents_missing = [f"{t}.{c}" for t, cols in DRAFT17_COLUMNS.items() for c in cols if c not in self.col.get(t, {})]
-        self._schema_version = tuple(schema.version)
         self.gauntlet_slots = 0  # the deck evaluator's deck slots (`enable_gauntlet`; ``--gauntlet``); 0: off
         self.gauntlet_options = True  # whether the options are priced (False in a search line's pass: `gauntlet.unit_exists`)
         self.xattn_cfg = None  # the per-option cross-attention's settings (`enable_xattn`; ``--xattn``); None: off
@@ -581,12 +617,6 @@ class Featurizer(nn.Module):
         self.card_col = {**self.col["cards"], **{k: n_cards + v for k, v in self.col["cards_b"].items()}}
         self.type_row = {name: self.rows.cat_base["E_type"] + TYPE[name] for name in self.cfg.token_types()}
         self.groups = nn.ModuleDict({name: g.finish() for name, g in self._declare().items()})
-        # Draft 17: the groups an open gate reads in their place (`_group`): PLAYER with its four incoming numbers, and
-        # INTENT. The closed network's groups above are draft 16's, slot for slot (what `export_numpy` writes).
-        self.groups_open = nn.ModuleDict()
-        if not self.intents_missing:
-            both = self._declare(intents=True)
-            self.groups_open = nn.ModuleDict({name: both[name].finish() for name in ("PLAYER", "INTENT")})
         # Draft 15: P(root)'s rows, the slots of P(r) read on their own (no token type: the root's bag of rows, which the
         # encoder sums through its map ``room_root``; `forward`).
         self.root_path = None
@@ -596,9 +626,8 @@ class Featurizer(nn.Module):
             self.root_path = g.finish()
 
     # ---- the slots of every token type (spec §3) ---------------------------------------------
-    def _declare(self, intents: bool = False) -> dict[str, _Group]:
-        """Each token type's slots. ``intents`` (draft 17, an open gate's: `groups_open`): PLAYER with the four incoming
-        numbers, and the INTENT group; False: draft 16's groups."""
+    def _declare(self) -> dict[str, _Group]:
+        """Each token type's slots."""
         cfg = self.cfg
         new = lambda columns: _Group(self.rows, columns)  # noqa: E731
 
@@ -672,9 +701,8 @@ class Featurizer(nn.Module):
         g.cat("E_char", "character")
         g.cat("E_stance", "stance")
         g.num("player.orb_slots", derived="orb_slots")
-        if intents:  # draft 17 (an open gate alone): the incoming damage, expected and largest, this turn and next
-            for c in S.INCOMING_SCALARS:
-                g.num("player." + c, c)
+        for c in S.INCOMING_SCALARS:  # draft 17 (no switch): the incoming damage, expected and largest, this turn and next
+            g.num("player." + c, c)
         if cfg.final:  # draft 10: the facing while Surrounded, PLAYER's last direct slot
             g.flag("player.facing_left", "facing_left")
         if cfg.draw:  # draft 12: the next turn's numbers (`next_hand`), PLAYER's last slots
@@ -707,21 +735,21 @@ class Featurizer(nn.Module):
                 g.num("monster." + c, c)
         groups["MONSTER"] = g
 
-        if intents:  # draft 17: one token per possible move of a monster, this turn's (NOW) and the next's (NEXT)
-            g = new(self.col["intents"])
-            g.cat("E_imove", "move_id")
-            g.cat("E_when", "when")
-            g.num("intent.p", derived="p")  # the probability in percent: intents.p / 100, rounded
-            g.cat("E_intent", "icon")  # the MONSTER token's table
-            g.num("monster.intent_dmg", "dmg")  # the MONSTER token's keys: one vector for "14 damage" on both tokens
-            g.num("monster.intent_hits", "hits")
-            if cfg.hints:
-                g.num("monster.intent_total", derived="total")
-            for k, _c in S.INTENT_EFFECT_NUMBERS:
-                g.num("intent.i_" + k, k)
-            for k in S.INTENT_EFFECT_FLAGS:
-                g.flag("intent.i_" + k, k)
-            groups["INTENT"] = g
+        # draft 17 (no switch): one token per possible move of a monster, this turn's (NOW) and the next's (NEXT)
+        g = new(self.col["intents"])
+        g.cat("E_imove", "move_id")
+        g.cat("E_when", "when")
+        g.num("intent.p", derived="p")  # the probability in percent: intents.p / 100, rounded
+        g.cat("E_intent", "icon")  # the MONSTER token's table
+        g.num("monster.intent_dmg", "dmg")  # the MONSTER token's keys: one vector for "14 damage" on both tokens
+        g.num("monster.intent_hits", "hits")
+        if cfg.hints:
+            g.num("monster.intent_total", derived="total")
+        for k, _c in S.INTENT_EFFECT_NUMBERS:
+            g.num("intent.i_" + k, k)
+        for k in S.INTENT_EFFECT_FLAGS:
+            g.flag("intent.i_" + k, k)
+        groups["INTENT"] = g
 
         g = new(self.card_col)
         g.cat("E_loc", "loc")
@@ -752,6 +780,9 @@ class Featurizer(nn.Module):
         if cfg.acts:  # draft 9: the card the power holds, in the CARD tokens' identity table
             g.cat("E_card", "card_id")
             g.num("power.card_upgrades", "card_upgrades")
+            # draft 19: its cost and free flag, as CONTENT reads a card's (POWER's last slots; zero rows at birth)
+            g.num("power.card_cost", "card_cost")
+            g.flag("power.card_free_once", "card_free_to_play_once")
         groups["POWER"] = g
 
         g = new(self.col["relics"])
@@ -761,6 +792,8 @@ class Featurizer(nn.Module):
         g.flag("relic.grayscale", "grayscale")
         g.num("relic.aux0", "aux0")
         g.num("relic.aux1", "aux1")
+        for c in S.DRAFT18_RELIC_FLAGS:  # draft 18: Orange Pellets' legs still owed, RELIC's last slots (zero rows at birth)
+            g.flag("relic." + c, c)
         groups["RELIC"] = g
 
         g = new(self.col["potions"])
@@ -854,20 +887,6 @@ class Featurizer(nn.Module):
             g.flag("s.pick_skip", derived="pick_skip")
             groups["S"] = g
         return groups
-
-    def set_intents(self, on: bool) -> None:
-        """Draft 17's switch (module docs): whether the INTENT tokens and PLAYER's four incoming numbers are built. The
-        model's call (`model.TransformerAgent.refresh_intent_gate`: on when its gate is open), never a batch's. On needs the
-        schema's ``intents`` table and four scalars: ValueError naming what is missing."""
-        if on and self.intents_missing:
-            raise ValueError(f"the INTENT tokens (encoding draft 17: an open gate) read schema 2.1's {', '.join(self.intents_missing)}; "
-                             f"this schema is {self._schema_version}: a network whose gate is open plays on a schema with the "
-                             "intents table (a closed one reads none of it)")
-        self.intents = bool(on)
-
-    def _group(self, name: str) -> _Group:
-        """A token type's slots as the network reads them: an open gate's (`groups_open`: PLAYER, INTENT), else draft 16's."""
-        return self.groups_open[name] if self.intents and name in self.groups_open else self.groups[name]
 
     def enable_gauntlet(self, slots: int = gauntlet.DECK_SLOTS) -> None:
         """The deck evaluator's units (``--gauntlet``; `gauntlet` module docs): `exists` and `counts` gain the
@@ -1259,6 +1278,31 @@ class Featurizer(nn.Module):
                              f"{self.paths_width} (rows of an older schema: they need the route columns and the root first, "
                              "docs/research/2026-11-11-map-route-spec.md section 4)")
 
+    def check_relics(self, obs: dict[str, torch.Tensor]) -> None:
+        """Draft 18 reads ``relics`` to its last column: an observation whose table is narrower than this schema's (rows
+        stored before schema 2.2, given to a model built on the live schema) is refused by name, where the RELIC bag's
+        gather would index out of range (on CUDA a device-side assertion). A shape check, as `check_paths`: no host sync,
+        nothing data-dependent; called by `forward` and at the head of `model.TransformerAgent.forward` and
+        ``forward_with_w``, before any layout."""
+        if obs["relics"].shape[-1] < self.relics_width:
+            cols = [self.col["relics"][c] for c in S.DRAFT18_RELIC_FLAGS]
+            raise ValueError(f"encoding draft 18 reads the relics table's columns {min(cols)}-{max(cols)} (schema 2.2: Orange "
+                             f"Pellets' need_attack, need_skill, need_power): this observation's relics table has "
+                             f"{obs['relics'].shape[-1]} columns, the schema's {self.relics_width} (rows of an older schema are "
+                             "not read with the columns filled in: build them again by replay at this schema, "
+                             "docs/research/2026-12-15-pellets-switch section 4)")
+
+    def check_powers(self, obs: dict[str, torch.Tensor]) -> None:
+        """Draft 19 reads ``powers`` to its last column (under the acts switch): an observation whose table is narrower than
+        this schema's (rows stored before schema 2.3) is refused by name in every configuration, as `check_relics` refuses
+        a ``relics`` table of before. A shape check: no host sync; called where `check_relics` is."""
+        if obs["powers"].shape[-1] < self.powers_width:
+            cols = [self.col["powers"][c] for c in DRAFT19_COLUMNS["powers"]]
+            raise ValueError(f"encoding draft 19 reads the powers table's columns {min(cols)}-{max(cols)} (schema 2.3: the held "
+                             f"card's card_cost, card_free_to_play_once): this observation's powers table has "
+                             f"{obs['powers'].shape[-1]} columns, the schema's {self.powers_width} (rows of an older schema are not "
+                             "read with the columns filled in: build them again by replay at this schema, `pi.rows --roots-schema`)")
+
     def is_root(self, x: torch.Tensor) -> torch.Tensor:
         """Which ``paths`` row-0 rows ``x [M, columns]`` hold the root (``[M]`` bool; schema 1.26, the route spec's section
         2.3): ``exists`` with ``row`` 0, the virtual node below the act's first row, written before the act's first map
@@ -1328,17 +1372,15 @@ class Featurizer(nn.Module):
 
     def exists(self, obs: dict[str, torch.Tensor], options: bool | None = None, aux: bool = True) -> dict[str, torch.Tensor]:
         """Which table rows make a token, ``[B, R]`` bool per variable token type, in token order
-        (`spec_data.TOKEN_ORDER`: MONSTER, INTENT (draft 17, an open gate alone: an ``intents`` row with a move), CARD, POWER,
+        (`spec_data.TOKEN_ORDER`: MONSTER, INTENT (draft 17: an ``intents`` row with a move), CARD, POWER,
         RELIC, POTION, ORB (draft 16: an ``orbs`` row with a slot), with
         ``meta`` OPTION and MAPNODE (with ``paths`` ROOM
         instead, ``[B, 1]``: the sample's map has a node), then ACTION: a legal action index); with the deck
         evaluator (`enable_gauntlet`) then its units `gauntlet.AUX` (`gauntlet.unit_exists`)."""
         sc, mc, cc, pw, rc, po = (self.col[t] for t in ("scalars", "monsters", "cards", "powers", "relics", "potions"))
-        out = {"MONSTER": obs["monsters"][:, :, mc["monster_id"]] != 0}
-        if self.intents:  # draft 17: a monster's possible moves (none for a closed gate: the table is not read)
-            out["INTENT"] = obs["intents"][:, :, self.col["intents"]["move_id"]] != 0
         out = {
-            **out,
+            "MONSTER": obs["monsters"][:, :, mc["monster_id"]] != 0,
+            "INTENT": obs["intents"][:, :, self.col["intents"]["move_id"]] != 0,  # draft 17: a monster's possible moves
             "CARD": obs["cards"][:, :, cc["card_id"]] != 0,
             "POWER": obs["powers"][:, :, pw["power_id"]] != 0,
             "RELIC": obs["relics"][:, :, rc["relic_id"]] != 0,
@@ -1383,13 +1425,15 @@ class Featurizer(nn.Module):
         data, and nothing syncs with the host."""
         static = caps is not None
         self.check_paths(obs)  # (draft 15: a paths table narrower than the schema's is refused by name)
+        self.check_relics(obs)  # (draft 18: likewise a relics table of before schema 2.2)
+        self.check_powers(obs)  # (draft 19: likewise a powers table of before schema 2.3)
         scal = obs["scalars"].long()
         mon = obs["monsters"].long()
         B, dev = scal.shape[0], scal.device
         every = torch.arange(B, device=dev)
         zero = torch.zeros(B, dtype=torch.long, device=dev)
         sc, mc, cc, pw, rc, po = (self.col[t] for t in ("scalars", "monsters", "cards", "powers", "relics", "potions"))
-        bag = lambda name, x, d: self._group(name)(x, d, self.type_row[name])  # noqa: E731
+        bag = lambda name, x, d: self.groups[name](x, d, self.type_row[name])  # noqa: E731
         # A static pass builds no unit (`gauntlet_units` does, before it): its exists leave the units out.
         ex = self.exists(obs, aux=not static)
         valid: dict[str, torch.Tensor] = {}
@@ -1453,17 +1497,17 @@ class Featurizer(nn.Module):
         add("MONSTER", bag("MONSTER", x, d), b, rank, n, creature=r + MONSTER_CREATURE_BASE)
         frac["MONSTER"] = _fraction(x[:, mc["hp"]], x[:, mc["max_hp"]])
 
-        if self.intents:  # draft 17: the monsters' possible moves, after the monsters (`spec_data.TOKEN_ORDER`). Its monster's
-            # own (the creature relation ties it to the MONSTER token, its powers and the actions aimed at it); the reserved
-            # source id, which no action carries, marks it for the attention's gate term.
-            ic = self.col["intents"]
-            b, r, rank, n = present("INTENT")
-            x = obs["intents"][b, r].long()
-            d = {"p": intent_percent(x[:, ic["p"]])}
-            if self.cfg.hints:
-                d["total"] = x[:, ic["dmg"]] * x[:, ic["hits"]]
-            add("INTENT", bag("INTENT", x, d), b, rank, n, creature=x[:, ic["monster"]] + MONSTER_CREATURE_BASE,
-                src=torch.zeros_like(b) + INTENT_SRC)
+        # Draft 17: the monsters' possible moves, after the monsters (`spec_data.TOKEN_ORDER`). Its monster's own (the creature
+        # relation ties it to the MONSTER token, its powers and the actions aimed at it); the reserved source id, which no
+        # action carries, marks it for the attention's ``beta_intent``.
+        ic = self.col["intents"]
+        b, r, rank, n = present("INTENT")
+        x = obs["intents"][b, r].long()
+        d = {"p": intent_percent(x[:, ic["p"]])}
+        if self.cfg.hints:
+            d["total"] = x[:, ic["dmg"]] * x[:, ic["hits"]]
+        add("INTENT", bag("INTENT", x, d), b, rank, n, creature=x[:, ic["monster"]] + MONSTER_CREATURE_BASE,
+            src=torch.zeros_like(b) + INTENT_SRC)
 
         b, r, rank, n = present("CARD")
         x = self._card_rows(obs, b, r)

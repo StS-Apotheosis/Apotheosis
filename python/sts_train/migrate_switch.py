@@ -1028,14 +1028,21 @@ DERIVED_TABLES = ("counts", "hashes")
 # and the two derived tables.
 REPLAY_EXCLUDED = ("scalars.last_card_type", "counts", "hashes")
 # Columns a later schema added to a table the check compares, which the widening (a 2.0 layout's values) leaves at 0 and
-# the replay writes: schema 2.1's four incoming-damage scalars (encoding draft 17's PLAYER numbers; a network whose INTENT
-# gate is closed, which every migrated one is, reads none of them, so no output can move by them). Left out of the
+# the replay writes: schema 2.1's four incoming-damage scalars (encoding draft 17's PLAYER numbers; zero rows in a
+# migrated network, so no output can move by them). Left out of the
 # old-columns equality wherever the schema has them.
 LATER_SCALARS = ("incoming_exp", "incoming_max", "incoming_next_exp", "incoming_next_max")
-# The observation tables a later schema added (schema 2.1's `intents`, the INTENT tokens' rows: read by a network whose gate
-# is open alone): the widening writes them all zero (the derived tables are then computed over every table the env has),
-# and the replay check leaves them out as it leaves the columns above out.
+# The observation tables a later schema added (schema 2.1's `intents`, the INTENT tokens' rows: a migrated network builds the
+# tokens and attends to none): the widening writes them all zero (the derived tables are then computed over every table the
+# env has), and the replay check leaves them out as it leaves the columns above out.
 LATER_TABLES = ("intents",)
+# Columns a later schema appended to a table of the recorded rows (schema 2.2's three `relics` columns, Orange Pellets'
+# state: encoding draft 18's RELIC flags, whose rows a migrated network holds at zero, so no output can move by them):
+# the widening appends them as zero (a 2.0 layout's rows hold none: the bits absent), and the replay check leaves them
+# out as it leaves `LATER_SCALARS` out (the replay writes them where an episode holds the relic in a fight).
+# Schema 2.3's two `powers` columns (the held card's cost and free flag: encoding draft 19's POWER key and flag, zero in a
+# migrated network) likewise.
+LATER_COLUMNS = {"relics": ("need_attack", "need_skill", "need_power"), "powers": ("card_cost", "card_free_to_play_once")}
 # A fourth exclusion, on some rows only (the training session's call on question W1-Q1, 2026-11-23, relayed in the Mac
 # session's note 033; W1's 59895218): Toolbox's choice of a colorless card at a fight's start (J:relics/Toolbox.java:20-23,
 # the one creator of ChooseOneColorless) shows the relic as its select's opener from schema 2.0 on, where 1.26 showed
@@ -1216,13 +1223,22 @@ def migrate_state(old: dict, fresh: dict, cfg, vocab: dict[str, list[str]], new_
     import torch
 
     from . import migrate_intents as MI
+    from . import migrate_pellets as MP
     from .encoding import spec_data as S
 
-    # The switch's rules carry draft 15 to draft 16. The running encoder is draft 17 (the INTENT tokens), so the new build is
-    # first read as draft 16 had it (`migrate_intents.strip_state`), and that draft's own rule adds its part at the end
-    # (`migrate_intents.migrate_state`: the gate closed, the function the switch's).
+    # The switch's rules carry draft 15 to draft 16. The running encoder is draft 18 (draft 17: the INTENT tokens; draft 18:
+    # Orange Pellets' three RELIC flags), so the new build is first read as draft 16 had it (`migrate_pellets.strip_state`,
+    # then `migrate_intents.strip_state`), and each later draft's own rule adds its part at the end, in order
+    # (`migrate_intents.migrate_state`: ``beta_intent`` -30; `migrate_pellets.migrate_state`: three zero rows; the function the
+    # switch's).
+    # Since draft 19 (the held card's cost on POWER) likewise: the build read as draft 18 had it first
+    # (`migrate_held_cost.strip_state`), and draft 19's rule adds its two zero tensors last.
+    from . import migrate_held_cost as MH
+
     full = fresh
-    fresh = MI.strip_state(full)
+    full18 = MH.strip_state(full)
+    full17 = MP.strip_state(full18)
+    fresh = MI.strip_state(full17)
     rules = new_tensor_rules()
     out: dict = {}
     rows: list[tuple[str, str, str, str, str]] = []
@@ -1313,9 +1329,19 @@ def migrate_state(old: dict, fresh: dict, cfg, vocab: dict[str, list[str]], new_
         rows.extend((k, "REFUSED", _shape(old[k]), "-", "the new build has no such tensor") for k in extra)
     if not refusals:  # encoding draft 17's part, by its own rule, over the state as draft 16 has it
         state16 = out
-        out, rows17, bad17 = MI.migrate_state(state16, full)
+        out, rows17, bad17 = MI.migrate_state(state16, full17)
         rows.extend((name, "draft 17: " + rule, _shape(state16.get(name)), _shape(full[name]), detail) for name, rule, detail in rows17)
         refusals.extend("draft 17: " + r for r in bad17)
+    if not refusals:  # encoding draft 18's part, likewise, over the state as draft 17 has it
+        state17 = out
+        out, rows18, bad18 = MP.migrate_state(state17, full18)
+        rows.extend((name, "draft 18: " + rule, _shape(state17.get(name)), _shape(full[name]), detail) for name, rule, detail in rows18)
+        refusals.extend("draft 18: " + r for r in bad18)
+    if not refusals:  # encoding draft 19's part, likewise, over the state as draft 18 has it
+        state18 = out
+        out, rows19, bad19 = MH.migrate_state(state18, full)
+        rows.extend((name, "draft 19: " + rule, _shape(state18.get(name)), _shape(full[name]), detail) for name, rule, detail in rows19)
+        refusals.extend("draft 19: " + r for r in bad19)
     return out, rows, refusals, redrawn
 
 
@@ -1500,14 +1526,26 @@ def pre_switch(ck, args: dict | None = None) -> str | None:
 def pre_switch_refusal(ck, path: str = "the checkpoint", args: dict | None = None) -> str | None:
     """The guards' message for a pre-switch checkpoint (`pre_switch`), naming this script; for a checkpoint of after the
     switch and before encoding draft 17 (the INTENT tokens: its attention blocks have no ``beta_intent``) the message of
-    that draft's own recogniser, naming its migration (`migrate_intents.pre_intents_refusal`: every loader's guard is this
-    one call); None for any other file."""
+    that draft's own recogniser, naming its migration (`migrate_intents.pre_intents_refusal`); for one of draft 17 (before
+    Orange Pellets' three RELIC flags) draft 18's, naming its (`migrate_pellets.pre_pellets_refusal`). Every loader's
+    guard is this one call: the oldest draft a file is of names the script that carries it to the running encoder in one
+    run. None for any other file."""
     why = pre_switch(ck, args)
     if why is not None:
         return f"{path} is {REFUSAL} ({why})"
     from .migrate_intents import pre_intents_refusal
 
-    return pre_intents_refusal(ck, path)
+    said = pre_intents_refusal(ck, path)
+    if said is not None:
+        return said
+    from .migrate_pellets import pre_pellets_refusal
+
+    said = pre_pellets_refusal(ck, path)
+    if said is not None:
+        return said
+    from .migrate_held_cost import pre_held_refusal
+
+    return pre_held_refusal(ck, path)
 
 
 def pre_switch_data(meta: dict) -> str:
@@ -1723,7 +1761,8 @@ def widen(obs: dict[str, np.ndarray], schema=None, derived: bool = False) -> dic
     """Recorded Ironclad rows in the 1.26 layout (``{table: [N, ...]}``) as rows of the 2.0 layout (README 3.2's
     table): ``scalars`` [64] to [80], columns 0 to 63 copied and the rest zero, then ``schema_version`` the new schema's
     and, by name, ``character`` = IRONCLAD and ``stance``, ``last_card_type``, ``mantra_gained``, ``frost_channeled``,
-    ``lightning_channeled`` = 0; ``orbs`` all zero; every other table (``mask`` among them) copied; ``counts`` and
+    ``lightning_channeled`` = 0; ``orbs`` all zero; every other table (``mask`` among them) copied, with the columns a
+    later schema appended to it as zeros (`LATER_COLUMNS`: schema 2.2's three of ``relics``); ``counts`` and
     ``hashes`` never copied: left out, or with ``derived`` recomputed from the widened row by the env's own function
     (`sts_env._native.derive_row`). ValueError for rows that are not 1.26's (another width, another
     ``schema_version``, a nonzero value in the columns 1.26 did not use) or a table whose shape is not the new
@@ -1754,6 +1793,10 @@ def widen(obs: dict[str, np.ndarray], schema=None, derived: bool = False) -> dic
         if t in out or t in DERIVED_TABLES or t not in obs:
             continue
         a = np.asarray(obs[t])
+        later = [c for c in LATER_COLUMNS.get(t, ()) if c in {x.name for x in schema[t].columns}]
+        if later and a.ndim >= 2 and a.dtype == schema[t].dtype and a.shape[-1] + len(later) == schema[t].shape[-1]:
+            # (a later schema's appended columns, `LATER_COLUMNS`: zero, the last of the table)
+            a = np.concatenate([a, np.zeros((*a.shape[:-1], len(later)), dtype=a.dtype)], axis=-1)
         if tuple(a.shape[1:]) != tuple(schema[t].shape) or a.dtype != schema[t].dtype:
             raise ValueError(f"migrate_switch widen: the table {t} is {list(a.shape[1:])} {a.dtype} in the rows and "
                              f"{list(schema[t].shape)} {np.dtype(schema[t].dtype)} in the new schema: the switch does not change it")
@@ -2039,6 +2082,9 @@ def replay_differences(wide: dict[str, np.ndarray], replayed: dict[str, np.ndarr
             ne[np.ix_(toolbox, opener)] = False
             later = [c.offset for c in schema["scalars"].columns if c.name in LATER_SCALARS]
             ne[:, later] = False  # (schema 2.1's columns: `LATER_SCALARS`)
+        if t in LATER_COLUMNS:  # (schema 2.2's appended columns: `LATER_COLUMNS`; `ne` is [rows, table rows x columns])
+            off = [c.offset for c in schema[t].columns if c.name in LATER_COLUMNS[t]]
+            ne.reshape(len(at), -1, schema[t].shape[-1])[:, :, off] = False
         if t in corrected and corrected[t].size:
             ne &= ~corrected[t].reshape(len(at), -1)
         if t in ("cards", *CARD_ROW_TABLES) and corrected["pile_part"].size:
@@ -2200,7 +2246,7 @@ def compare(ref: str, migrated: str, rows: str, bound: dict | float | None = Non
         f"against {ref} (recorded at commit {(want_meta.get('source') or {}).get('commit')})")
     names = list(dict.fromkeys(tables + ["mask"]))
     schema = sts_env.VecEnv(1, num_threads=1).schema()
-    src, rows_meta = load_rows(Path(rows), [t for t in names if t != "orbs"])
+    src, rows_meta = load_rows(Path(rows), [t for t in names if t != "orbs" and t not in LATER_TABLES])  # (`widen` writes those)
     wide = widen({k[4:]: v for k, v in src.items() if k.startswith("obs.")}, schema)
     n = len(wide["mask"])
     # The id-range assert, before any comparison: no row reads an appended id's row (they are redrawn).
@@ -2327,7 +2373,9 @@ def compare(ref: str, migrated: str, rows: str, bound: dict | float | None = Non
         res["dedup_on"] = {"ok": inside, "report": "within" if inside else "beyond", "heads": stats_on, "bound": db}
     # 4. The network on the replayed rows: its outputs on the widened rows, bit for bit (one process).
     if replayed is not None and len(at):
-        got_re = _outputs(agent, names, net, {t: replayed[t] for t in names}, batch)
+        # (The tables of a later schema empty, as the widening writes them: the migrated network attends to none of their
+        # tokens, but a longer sequence rounds its sums elsewhere, and this pass is held to the bit.)
+        got_re = _outputs(agent, names, net, {t: np.zeros_like(replayed[t]) if t in LATER_TABLES else replayed[t] for t in names}, batch)
         sub = {k: (v[at] if isinstance(v, np.ndarray) and v.shape[:1] == (n,) else v) for k, v in got.items()}
         keep = lambda d, m: {k: (v[m] if isinstance(v, np.ndarray) and v.shape[:1] == (len(at),) else v)  # noqa: E731
                              for k, v in d.items()}

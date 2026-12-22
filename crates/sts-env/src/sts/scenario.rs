@@ -1121,6 +1121,20 @@ impl ScenarioTable {
         self.kinds
     }
 
+    /// The first row that plays another class than `class` (its index and the class it plays),
+    /// or `None` when every row plays `class`: O(1) when the rows' classes
+    /// ([`RowKinds::classes`]) are `class` alone, a scan of the rows otherwise. What a file
+    /// config's `character` asserts (`StsConfig::validate`).
+    pub fn first_row_not_of(&self, class: PlayerClass) -> Option<(usize, PlayerClass)> {
+        if self.kinds.classes == 1 << class as u8 {
+            return None;
+        }
+        self.rows.iter().enumerate().find_map(|(row, r)| {
+            let c = self.params[r.params as usize].character;
+            (c != class as u8).then(|| (row, PlayerClass::ALL[c as usize]))
+        })
+    }
+
     /// Bytes the table holds on the heap.
     pub fn heap_bytes(&self) -> usize {
         self.rows.capacity() * size_of::<Row>()

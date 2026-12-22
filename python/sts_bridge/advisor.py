@@ -11,12 +11,11 @@ too, by an unmasked step (`EnvEpisode.step(a, True)`, `shadow.Shadow.step`). The
 human's input (the gold claim, a forced step) are still sent by the bridge: the env has no state without them.
 
 This module is the agent's half of what the human sees: at each decision of the human's it sends the mod an
-``adv`` payload on the overlay's UDP port (`hud.Sender`; the mod's HudOverlay): the network's choice and the
+``adv`` payload on the overlay's UDP port (`overlay.Sender`; the mod's HudOverlay): the network's choice and the
 alternatives the policy gives at least ``min_p``, each as the CommunicationMod command autoplay would send (the mod
 draws a mark where that command would click) with its probability, and the panel's lines. A thread repeats the last
 payload every `KEEPALIVE` seconds (the mod hides a silent advisor after 4 s, and reads the key only while one is
-live). **The recommendation is the network's greedy action, with the bridge's free-kill take when the job has it:
-what autoplay without the search would play.** It reads the shadow's observation and copies of its env; it steps
+live). **The recommendation is the network's greedy action: what autoplay without the search would play.** It reads the shadow's observation and copies of its env; it steps
 nothing.
 
 **The style file** (``job["advisor_style"]``, by default ``runs/bridge/advisor_style.json`` in the checkout; optional):
@@ -75,8 +74,10 @@ from pathlib import Path
 
 import numpy as np
 
-from .hud import Sender, describe
+from .labels import describe
+from .overlay import Sender
 from .recover import decision_index
+from .shadow import network_mask
 
 # The bridge mod's version with the advisor (``selfsts.autoplay``, the hotkey, the marks).
 ADVISOR_MOD_VERSION = 13
@@ -152,7 +153,7 @@ WIN_MOD_VERSION = 17
 # The bridge mod's version that draws a mark's win label and knows the colour ``win`` (an older one ignores a mark's
 # ``win`` and draws the panel's ``win`` segments in the text's colour).
 WINIF_MOD_VERSION = 19
-# The largest payload sent (bytes): macOS refuses a UDP datagram past 9,216 (net.inet.udp.maxdgram), and `hud.Sender`
+# The largest payload sent (bytes): macOS refuses a UDP datagram past 9,216 (net.inet.udp.maxdgram), and `overlay.Sender`
 # swallows the refusal, so a payload past it would silently never arrive.
 MAX_DATAGRAM = 8000
 
@@ -379,7 +380,7 @@ def two_steps(sh, explains, first=None) -> list[tuple[int, str, bool, bool]] | N
                 continue
             r1 = sh.replica.copy()
             r1.act(x1)
-            second = _moves(c1, c1.observation()["mask"][0], r1.legal, lambda: json.loads(r1.state_json()))
+            second = _moves(c1, network_mask(c1, c1.observation()["mask"][0]), r1.legal, lambda: json.loads(r1.state_json()))
         except Exception:  # noqa: BLE001 - a move a copy refuses starts no pair
             continue
         for a2, x2, m2, o2 in second:
@@ -410,15 +411,15 @@ def pct(p: float) -> str:
 
 class Advisor:
     """The agent's side of the advisor's display (module docs). ``net``: the policy's numpy network (None: no
-    recommendation, the mode line alone); ``take``: the bridge's free-kill take on the recommendation; ``win``: what
-    `winif`'s workers load (``model``, ``w_model``, ``v_model``, ``take``; for tests ``policy`` and ``values``
+    recommendation, the mode line alone); ``win``: what
+    `winif`'s workers load (``model``, ``w_model``, ``v_model``; for tests ``policy`` and ``values``
     ``"simple"``, ``procs``), or None: no win rates."""
 
-    def __init__(self, port: int | None, net=None, take: bool = False, out: Path | None = None, log=None,
+    def __init__(self, port: int | None, net=None, out: Path | None = None, log=None,
                  style_path: str | Path | None = None, win: dict | None = None, delay: float = 0.0):
         self.sender = Sender(port) if port else None
         self.delay = float(delay)  # the autoplay's delay the mod adopts from the first payload (module docs)
-        self.net, self.take = net, take
+        self.net = net
         self.log = log or (lambda m: None)
         self.seq = 0
         self.last: dict | None = None  # the payload on show (the keepalive's)
@@ -577,7 +578,7 @@ class Advisor:
             return
         try:
             from . import winif
-            from .estimate import goal_of, snapshot
+            from .mirror import goal_of, snapshot
 
             if self.win_client is None:
                 init = {k: v for k, v in self.win.items() if k != "procs"}
@@ -595,7 +596,7 @@ class Advisor:
                 rec["win_job"] = self.win_client.submit(snap, [o["action"] for o in rec["options"]],
                                                         winif.world_seeds(0, rec["decision"], worlds))
         except BaseException as e:  # noqa: BLE001 - the display must never stop the run (a Rust panic neither)
-            from .estimate import recoverable
+            from .mirror import recoverable
 
             if not recoverable(e):
                 raise
@@ -653,12 +654,10 @@ class Advisor:
         for o, (rank, text) in zip(rec["options"], rec["shown"]):
             if rank >= 3:
                 continue
-            line = [["" if rank == 0 else "or ", "dim"], [o["label"], "adv" if rank == 0 else "text"], [f"  {text}", "dim"]]
+            line = [["" if rank == 0 else "or ", "dim"], [o["label"], "adv" if rank == 0 else "text"], *([[f"  {text}", "dim"]] if text else [])]
             if o.get("win") is not None:
                 line.append([f"   win {win_pct(o['win'])}", "win"])
             lines.append(line)
-        if rec.get("free_kill") and lines:
-            lines[0].append(["  (free kill)", "dim"])
         return lines
 
     def _recommend(self, sh, gs: dict, kind: str, cands, command, eng) -> dict | None:
@@ -670,28 +669,23 @@ class Advisor:
         from .net import greedy_action
 
         top = int(greedy_action(logits))
-        net_top = top
-        if self.take:
-            from .take import kill_for
-
-            kill = kill_for(sh.env, obs, mask, top, self.net.logits)
-            top = top if kill is None else int(kill)
         inputs = dict(cands)
         order = [top] + [int(a) for a in np.argsort(-p, kind="stable") if int(a) != top and int(a) in inputs
                          and p[a] >= float(self.style["min_p"])]
         order = order[: max(1, int(self.style["max_marks"]))]
         hand = (gs.get("combat_state") or {}).get("hand") or []
+        cap = sh.cap_name()  # (at a play cap END TURN is the rule's, not the policy's: named, and without a percent)
         marks, mark_actions, options, shown = [], [], [], []
         for rank, a in enumerate(order):
             x = inputs.get(a)
             if x is None:
                 continue
-            label = describe(x, kind, gs, eng)
+            label = describe(x, kind, gs, eng) + (f" ({cap})" if cap else "")
             options.append({"action": a, "input": x, "p": round(float(p[a]), 4), "label": label})
-            shown.append((rank, pct(p[a])))
+            shown.append((rank, "" if cap else pct(p[a])))
             cmd = command(x)
             if cmd:
-                mark = {"cmd": cmd, **({"p": round(float(p[a]), 3)} if self.style["prob_labels"] else {})}
+                mark = {"cmd": cmd, **({"p": round(float(p[a]), 3)} if self.style["prob_labels"] and not cap else {})}
                 tok = x.split()
                 if tok[0] == "play" and int(tok[1]) < len(hand) and hand[int(tok[1])].get("uuid"):
                     mark["uuid"] = hand[int(tok[1])]["uuid"]
@@ -700,7 +694,7 @@ class Advisor:
         # (``mark_actions``: each mark's option, and ``shown``: each option's rank among the policy's choices and its
         # percent as text, for the lines made again when the win rates arrive: `_wins`, `_lines`.)
         rec = {"decision": decision_index(sh), "kind": kind, "floor": gs.get("floor"), "top": top, "options": options,
-               "marks": marks, "mark_actions": mark_actions, "shown": shown, "free_kill": top != net_top}
+               "marks": marks, "mark_actions": mark_actions, "shown": shown}
         rec["lines"] = self._lines(rec)
         return rec
 
@@ -767,14 +761,13 @@ def win_of(job: dict, net) -> dict | None:
 
     if refusal(job["w_model"], "map_screen") is not None or refusal(job["v_model"], "turn_start") is not None:
         return None
-    return {"model": str(job["model"]), "w_model": str(job["w_model"]), "v_model": str(job["v_model"]),
-            "take": bool(job.get("take_free_kills"))}
+    return {"model": str(job["model"]), "w_model": str(job["w_model"]), "v_model": str(job["v_model"])}
 
 
 def from_job(job: dict, net, link) -> Advisor | None:
     """The job's advisor (``job["advisor"]``: launch's default with ``--policy net``), or None."""
     if not job.get("advisor"):
         return None
-    return Advisor(job.get("advisor_port"), net=net, take=bool(job.get("take_free_kills")), out=Path(job["out"]),
+    return Advisor(job.get("advisor_port"), net=net, out=Path(job["out"]),
                    log=link.log, style_path=job.get("advisor_style"), win=win_of(job, net),
                    delay=float(job.get("delay") or 0.0))

@@ -35,7 +35,7 @@
 //! - **Output blocks** have the layout of one ring slot, `[K, ...]` per table, so Python's
 //!   featurizer and reward code read a wave as they read a rollout step.
 
-use crate::buffers::StepBlock;
+use crate::buffers::{StepBlock, StepRow};
 use crate::game::EnvGame;
 use crate::schema::{EP_STATS, EVENTS};
 use crate::slot::EnvSlot;
@@ -168,6 +168,42 @@ impl<G: EnvGame> SearchPool<G> {
     /// released is an error.
     fn slots_mut(&mut self, ids: &[u32]) -> Result<Vec<&mut EnvSlot<G>>, CoreError> {
         let k = ids.len();
+        // A combat wave keeps its children in order as lines close. In that case we
+        // can borrow the slots straight into the result, with one lookup per wave
+        // instead of one per slot and no sort or inverse permutation. Keep the general
+        // path for duplicates, out-of-bounds ids and batches in any other order.
+        if let Some(&last) = ids.last()
+            && (last as usize) < self.len()
+            && ids.windows(2).all(|p| p[0] < p[1])
+        {
+            let mut named = Vec::with_capacity(k);
+            let mut rest = ids;
+            let (first, _) = self.locate(ids[0])?;
+            for (wave, bounds) in self.waves[first..]
+                .iter_mut()
+                .zip(self.offsets[first..].windows(2))
+            {
+                let mut tail = wave.as_mut_slice();
+                let mut at = bounds[0];
+                while let Some((&id, remaining)) = rest.split_first() {
+                    if id >= bounds[1] {
+                        break;
+                    }
+                    let (slot, after) = tail[(id - at) as usize..]
+                        .split_first_mut()
+                        .expect("a slot of the wave");
+                    named.push(slot.as_deref_mut().ok_or_else(|| released(id))?);
+                    tail = after;
+                    at = id + 1;
+                    rest = remaining;
+                }
+                if rest.is_empty() {
+                    break;
+                }
+            }
+            debug_assert_eq!(named.len(), k);
+            return Ok(named);
+        }
         // Each named slot's wave, index and batch position, in pool order.
         let mut order: Vec<(usize, usize, usize)> = Vec::with_capacity(k);
         for (n, &id) in ids.iter().enumerate() {
@@ -379,6 +415,20 @@ impl<'a> DoubleEndedIterator for BlockRows<'a> {
     }
 }
 
+// The allocation, Python binding checks and row partitioning stay the same.
+// Only an explicitly reduced leaf observation may leave these buffers unwritten.
+// The encoder sees the missing draw tables and the final derivation sees no hashes.
+fn leaf_row<'a>(block: &'a mut StepBlock<'_>, auxiliary: bool) -> StepRow<'a> {
+    let mut row = block.row(0);
+    if !auxiliary {
+        row.obs.cards_draw = &mut [];
+        row.obs.next_hand = &mut [];
+        row.obs.counts = &mut [];
+        row.obs.hashes = &mut [];
+    }
+    row
+}
+
 impl<G: EnvGame + Sync> VecEnvCore<G> {
     /// Copies the episodes of the live envs `envs` into a new wave of pool slots, one per entry
     /// (an env may appear several times), determinizing each with its seed when `det_seeds` is
@@ -542,7 +592,10 @@ impl<G: EnvGame + Sync> VecEnvCore<G> {
                 "the output block has {rows} rows for {k} slots"
             )));
         }
-        for (i, &id) in slots.iter().enumerate() {
+        // Even a successful check touches every slot's state and action mask.
+        // On large waves distribute these cold reads over the same workers that
+        // step the rows. Report the first error in batch order, before any step.
+        let check = |(i, &id): (usize, &u32)| -> Result<(), CoreError> {
             let s = self.search.slot(id)?;
             if let Some(why) = &s.broken {
                 return Err(CoreError::Pool(format!("slot {id} is broken: {why}")));
@@ -556,8 +609,19 @@ impl<G: EnvGame + Sync> VecEnvCore<G> {
                     action: actions[i],
                 });
             }
+            Ok(())
+        };
+        if k < 1024 {
+            return slots.iter().enumerate().try_for_each(check);
         }
-        Ok(())
+        self.threads.install(|| {
+            slots
+                .par_iter()
+                .with_min_len(128)
+                .enumerate()
+                .find_map_first(|row| check(row).err())
+                .map_or(Ok(()), Err)
+        })
     }
 
     /// A new wave of `parents.len()` children: child `k` is parent `k`'s episode copied, then
@@ -572,6 +636,18 @@ impl<G: EnvGame + Sync> VecEnvCore<G> {
         parents: &[u32],
         actions: &[i32],
         out: StepBlock<'_>,
+    ) -> Result<Range<u32>, CoreError> {
+        self.pool_expand_with_aux(parents, actions, out, true)
+    }
+
+    /// As [`Self::pool_expand`]. With `auxiliary` off, leave `cards_draw`,
+    /// `next_hand`, `counts` and `hashes` untouched. No other table changes.
+    pub fn pool_expand_with_aux(
+        &mut self,
+        parents: &[u32],
+        actions: &[i32],
+        out: StepBlock<'_>,
+        auxiliary: bool,
     ) -> Result<Range<u32>, CoreError> {
         self.check_batch(parents, actions, &out)?;
         let k = parents.len();
@@ -589,7 +665,7 @@ impl<G: EnvGame + Sync> VecEnvCore<G> {
                 .for_each(|(i, (child, mut row))| {
                     let parent = search.slot(parents[i]).expect("checked");
                     child.copy_episode_from(parent);
-                    child.step_leaf(actions[i], &mut row.row(0), cfg);
+                    child.step_leaf(actions[i], &mut leaf_row(&mut row, auxiliary), cfg);
                 });
         });
         self.search.push_wave(wave);
@@ -605,6 +681,18 @@ impl<G: EnvGame + Sync> VecEnvCore<G> {
         actions: &[i32],
         out: StepBlock<'_>,
     ) -> Result<(), CoreError> {
+        self.pool_step_with_aux(slots, actions, out, true)
+    }
+
+    /// As [`Self::pool_step`]. With `auxiliary` off, leave `cards_draw`,
+    /// `next_hand`, `counts` and `hashes` untouched. No other table changes.
+    pub fn pool_step_with_aux(
+        &mut self,
+        slots: &[u32],
+        actions: &[i32],
+        out: StepBlock<'_>,
+        auxiliary: bool,
+    ) -> Result<(), CoreError> {
         self.check_batch(slots, actions, &out)?;
         let k = slots.len();
         if k == 0 {
@@ -618,7 +706,7 @@ impl<G: EnvGame + Sync> VecEnvCore<G> {
                 .zip(BlockRows { block: out, len: k })
                 .enumerate()
                 .for_each(|(n, (slot, mut row))| {
-                    slot.step_leaf(actions[n], &mut row.row(0), cfg);
+                    slot.step_leaf(actions[n], &mut leaf_row(&mut row, auxiliary), cfg);
                 });
         });
         Ok(())
