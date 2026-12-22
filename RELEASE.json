@@ -41,7 +41,7 @@
   },
   "files": {
     ".cargo/config.toml": "a843e750c78ed957fe2f84209efa4fd478a2e1167af02c4cb1e1d80ca82b2dd4",
-    ".github/workflows/wheels.yml": "908109b87921a021502510eac7a92be4f4d6434375c5cd63be2c11dfe65d9366",
+    ".github/workflows/wheels.yml": "d37c048a054cb33dc16813c8f1beb20c3087211cb19b6034d1b48478c07103e4",
     ".gitignore": "5052b0948cfa226c34d03f7bee5fdbe52edb3659ff98ef736dba26a63adffd48",
     ".python-version": "02e735b3dfe1c32833eb550b7ff8ffa17f5f2bc3fa1e7bae61a8f5a3883ce398",
     "Cargo.lock": "5a11ad03199536390c176c824ceb26b36f84d510daaef83961154232b960235f",
