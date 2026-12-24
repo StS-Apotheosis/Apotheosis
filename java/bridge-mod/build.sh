@@ -62,6 +62,12 @@
 #   same version number. Prefixes on ChoiceScreenUtils' three public cancel methods; AnchorCheck checks they exist.
 # - RngStatePatch's version 25 (2026-12-22): at a rest site `selfsts.campfire`, the options' names in the game's language
 #   (python/sts_bridge/labels.py `campfire`). Text only.
+# - Advisor's version 26 (2026-12-24): the key T hides and shows the network's hints while the human plays (the marks and
+#   the panel's recommendation; the win probability stays), -Dselfsts.hints=off starts without them (launch --no-hints),
+#   `selfsts.hints` says which.
+# - TipPatch (version 26): CommunicationMod's `click Left X Y` at a first-time tip (Calling Bell's) presses the tip's
+#   button, wherever it is (launch --fullscreen) and whatever the cursor does (on macOS the click never pressed it).
+#   AnchorCheck checks the patched method and the field it reads.
 # - The launcher (2026-12-02): `selfsts.launch.Launch` (src/selfsts/launch), in a jar of its own, SelfStsLaunch.jar
 #   (installed as ext-tools/lib/SelfStsLaunch.jar): it points ModTheSpire at the game's jar and the mods' folder where
 #   they are and calls its Loader, so the bridge links nothing (python/sts_bridge/launch.py jvm_command). Not a mod and

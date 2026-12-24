@@ -60,6 +60,15 @@ agent's ``delay``; the mod (version 22) adopts it from the first payload it acce
 window step it along `DELAYS` (slower, faster), its title line shows it, and it reports it on every message as
 ``selfsts.delay``, which `Pace` takes over the launch's. An older mod has no keys: the launch's delay holds.
 
+**The hints** (``launch --no-hints``; the user, 2026-12-24: the win probability alone, "without spoiling the moves", as a
+chess engine's bar): the mod (version 26) draws the recommendation, its marks and the panel's lines (a payload's
+``hint`` says they are one), only while its hints are on: ``T`` flips them while the human plays, ``--no-hints`` starts
+without them, and every message says which (``selfsts.hints``: `hints`). While they are hidden the agent still makes
+each recommendation (one pass of the network: ``T`` shows it at once), but no win rates of the options, which cost
+seconds of several cores (`watch` starts them when the hints come back at the same decision), and the log panel's rows
+go without their notes of what the network would have chosen, those made before the key too (`without_notes`; back with
+the hints). The win-probability panel is as ever.
+
 ``advisor.ndjson`` records each recommendation (each option's ``win`` when it arrived in time) and what the human then
 played.
 """
@@ -160,6 +169,9 @@ MAX_DATAGRAM = 8000
 
 # The bridge mod's version with the autoplay's delay (``selfsts.delay``, the ``[`` and ``]`` keys: module docs).
 DELAY_MOD_VERSION = 22
+# The bridge mod's version whose hints a key hides (``selfsts.hints``; an older one always draws them) and that presses a
+# first-time tip's button in a window of any shape (its ``TipPatch``: `agent.TIP_GOT_IT`).
+HINTS_MOD_VERSION = 26
 # The delays ``[`` and ``]`` step through, in seconds (the mod's own ladder, ``Advisor.DELAYS``: kept equal by
 # tests/test_advisor.py). The largest a launch takes (`launch`'s ``--delay``) and the mod reports.
 DELAYS = (0.0, 0.25, 0.5, 1.0, 2.0)
@@ -227,6 +239,30 @@ def autoplay(msg: dict | None) -> bool:
     advisor: the agent plays)."""
     mod = ((msg or {}).get("game_state") or {}).get("selfsts") or {}
     return bool(mod.get("autoplay", True))
+
+
+def hints(msg: dict | None) -> bool:
+    """Whether the game draws the network's recommendation while the human plays (the bridge mod's ``selfsts.hints``,
+    version 26; an older mod always does)."""
+    mod = ((msg or {}).get("game_state") or {}).get("selfsts") or {}
+    return bool(mod.get("hints", True))
+
+
+# The first segment of a log row's note (`agent._play`): what the network would have chosen where the human chose otherwise.
+NOTE = ["Network: ", "dim"]
+
+
+def without_notes(rows: list[dict]) -> list[dict]:
+    """The log panel's rows (`recent.Recent.rows`) without what the network would have chosen: the lines holding a `NOTE`,
+    and a row that held nothing else (a map choice's)."""
+    out = []
+    for row in rows:
+        lines = [line for line in row["lines"] if NOTE not in line]
+        if len(lines) == len(row["lines"]):
+            out.append(row)
+        elif lines:
+            out.append({**row, "lines": lines})
+    return out
 
 
 def idle(msg: dict | None) -> bool:
@@ -435,6 +471,8 @@ class Advisor:
             pass
         self.records = open(Path(out) / "advisor.ndjson", "a", buffering=1) if out else None
         self.rec: dict | None = None  # the recommendation at the current decision
+        self.hints = True  # whether the mod draws it (`hints`, as the last message said)
+        self.win_due = False  # the hints came back on (`keyed`) and `watch` has not looked at the win rates yet
         self.log_rows: list[dict] = []  # the log panel's rows (`rooms`)
         self.followed = [0, 0]  # the human's choices that were the network's, and all of them
         # The win rates (`winif`): the workers' init, their client (started at the first recommendation), and whether
@@ -495,11 +533,12 @@ class Advisor:
                            "rare": self.style["deck_rare"], "uncommon": self.style["deck_uncommon"],
                            "intents": self.style["deck_intents"]}
         adv.pop("log", None)
-        if self.style["log"] and self.log_rows:
+        log_rows = self.log_rows if self.hints else without_notes(self.log_rows)
+        if self.style["log"] and log_rows:
             # The newest rows the panel can draw: about twice its lines (the mod wraps and drops the oldest itself),
             # and a datagram the loopback takes (macOS's limit is 9,216 bytes: `MAX_DATAGRAM`).
             lines, rows = 0, []
-            for row in reversed(self.log_rows):
+            for row in reversed(log_rows):
                 lines += len(row["lines"])
                 if rows and lines > 2 * int(self.style["log_lines"]):
                     break
@@ -552,7 +591,7 @@ class Advisor:
         ones); ``command(x)``: the CommunicationMod command of engine input ``x`` (None when it has none); ``eng``: the
         replica's state or a function giving it (the shop's labels)."""
         self._style()
-        self.auto = False
+        self.auto, self.hints, self.win_due = False, hints(msg), False
         gs = msg.get("game_state") or {}
         try:
             rec = self._recommend(sh, gs, kind, cands, command, eng)
@@ -561,14 +600,36 @@ class Advisor:
             rec = None
         self.rec = rec
         hand = [c.get("uuid") for c in (gs.get("combat_state") or {}).get("hand") or []]
-        body = {"auto": False, "screen": gs.get("screen_type") or "", "floor": gs.get("floor", -1),
+        body = {"auto": False, "hint": True, "screen": gs.get("screen_type") or "", "floor": gs.get("floor", -1),
                 **({"hand": hand} if gs.get("combat_state") else {}),
                 "marks": rec["marks"] if rec else [], **({"lines": rec["lines"]} if rec and rec["lines"] else {})}
         self._send(body)
         if rec is not None:
             rec["seq"] = self.seq
-            self._win_start(sh, rec)
+            if self.hints:
+                self._win_start(sh, rec)
         return rec
+
+    def keyed(self, msg: dict) -> None:
+        """A message of the game while the human plays, whether the agent follows it or has lost track: once the hints' key
+        flipped them, the payload on show goes again, its log panel's rows with or without their notes (`without_notes`)."""
+        now = hints(msg)
+        if now == self.hints:
+            return
+        with self.lock:
+            self.hints = self.win_due = now
+            if self.last is not None:
+                self._dress()
+                if self.sender is not None:
+                    self.sender.send(self.last)
+
+    def watch(self, sh, msg: dict) -> None:
+        """A poll at the decision the recommendation is for: `keyed`, and the hints back on start the win rates
+        `recommend` left out while they were hidden."""
+        self.keyed(msg)
+        due, self.win_due = self.win_due, False
+        if due and self.rec is not None and "win_job" not in self.rec:
+            self._win_start(sh, self.rec)
 
     # ---- the win rate if an option is taken (`sts_bridge.winif`) --------------------------------
     def _win_start(self, sh, rec: dict) -> None:

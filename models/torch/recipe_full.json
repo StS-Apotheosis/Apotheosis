@@ -1,9 +1,9 @@
 {
  "kinds": "all,-MATCH_GAME",
- "combat_k": 12,
- "horizon_turns": 2,
- "max_plies": 64,
- "combat_hard": "k=52,turns=3,plies=64",
+ "combat_k": 64,
+ "horizon_turns": 50,
+ "max_plies": 400,
+ "combat_hard": "k=256,turns=50,plies=400",
  "macro_k": 32,
  "macro_k_max": 0,
  "macro_beta": 320.0,
@@ -25,7 +25,11 @@
  "beta": 320.0,
  "combat_exit": "w",
  "combat_charges": "none",
- "combat_v_net": "vp_c10.pt",
  "combat_w_net": "Wp3c10.pt",
- "combat_rerolls": 0
+ "combat_rerolls": 0,
+ "combat_sure": {
+  "above": 0.99,
+  "k": 16
+ },
+ "play_one_check": true
 }

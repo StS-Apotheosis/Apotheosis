@@ -106,9 +106,11 @@ public class RngStatePatch {
    * where the screen shows the button, taken by clicking it; CommunicationMod 1.2.1 as released never offers it there,
    * its later builds do; public issue #13, Apotheosis PR #15; 2026-12-14). 25 {@code campfire} in {@code selfsts}
    * ({@link #campfire}: at a rest site, the options' names in the game's language, for the panels' labels; public
-   * issue #17; 2026-12-22).
+   * issue #17; 2026-12-22). 26 the network's hints hidden and shown by a key ({@link Advisor#hintsShown}: {@code
+   * hints} in {@code selfsts}, T, {@code -Dselfsts.hints=off}), and CommunicationMod's {@code click} at a first-time tip
+   * presses its button ({@link TipPatch}: in a window of any shape, so also in full screen; 2026-12-24).
    */
-  public static final int VERSION = 25;
+  public static final int VERSION = 26;
 
   public static java.util.HashMap<String, Object> Postfix(java.util.HashMap<String, Object> __result) {
     // The recovery's side value shop_seen: the shop screen is looked for at every message built, as at every
@@ -160,6 +162,7 @@ public class RngStatePatch {
     }
     mod.put("souls", SoulsReport.pending());
     mod.put("autoplay", Advisor.autoplay);
+    mod.put("hints", Advisor.hintsShown);
     float delay = Advisor.delay;
     if (delay >= 0.0F) {
       mod.put("delay", (double) delay);  // the autoplay's delay (version 22: Advisor's [ and ] keys)

@@ -314,7 +314,7 @@ def search_kw_with(run_args: dict, kinds: str | None = None, override: dict | No
     win-probability mode of the combat search: its two networks' paths and its rerolls, in the dict only when given; and
     `EXIT_W_KW`, the separate W in the combat exit term: its network's path and its multiplier, likewise; and `COMBAT_SURE_KW`,
     the sure roots of the combat search, its default written out;
-    with ``combat_v_net`` given ``combat_rerolls`` is always written, eval's default `eval.COMBAT_REROLLS` when absent, so
+    with the mode on ``combat_rerolls`` is always written, eval's default `eval.COMBAT_REROLLS` when absent, so
     the manifest and a journal's identity name the N played). A null is the key left out (the run's value: eval.py's absent
     flag); any other value must be of its key's type (`_typed`: a boolean a JSON boolean or 0/1, never a string). Raises
     ValueError on an unknown key or a value of another type."""
@@ -357,7 +357,7 @@ def search_kw_with(run_args: dict, kinds: str | None = None, override: dict | No
     for key in ("combat_v_net", "combat_w_net", "combat_exit_w_net"):  # ("none" or empty named: left out, as eval.py's flags leave it)
         if key in kw and evaluation._w_net_spec(kw[key]) is None:
             del kw[key]
-    if "combat_v_net" in kw and kw.get("combat_rerolls") is None:  # (the mode on without an N: the default, named in the record)
+    if ("combat_v_net" in kw or "combat_w_net" in kw) and kw.get("combat_rerolls") is None:  # (the mode on without an N: the default, named in the record)
         kw["combat_rerolls"] = evaluation.COMBAT_REROLLS
     return kw
 

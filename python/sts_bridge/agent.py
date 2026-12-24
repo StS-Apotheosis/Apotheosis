@@ -36,9 +36,10 @@ WAIT_FRAMES = 20
 # command for the tip (`screen_name` FTUE, only key/click/wait/state), so a run's bridge clicks the
 # button: GotItButton sits at the tip's centre (the screen's) plus (120, -160) scaled, which is
 # (1080, 700) in the 1920x1080 coordinates of CommunicationMod's `click` (y from the top). That
-# holds for a 16:9 window, where `Settings.scale` is both WIDTH/1920 and HEIGHT/1080: the pinned
-# profile's 1280x720 (`gamedir`, data/profile/profile.json's display config). Another aspect ratio
-# letterboxes the screen and moves the button.
+# holds for a 16:9 window, where `Settings.scale` is both WIDTH/1920 and HEIGHT/1080. From version 26
+# the bridge mod answers the click by pressing the button itself (its ``TipPatch``), in a window of any
+# shape (`launch --fullscreen`): before, the click pressed nothing on macOS, where the cursor it moves
+# is back a frame later (seen in the real game, 2026-12-24), and the run ended as `calling_bell_tip`.
 TIP_GOT_IT = "click Left 1080 700"
 TIP_CLICKS = 3
 
@@ -364,9 +365,15 @@ def at_tip(msg: dict | None) -> bool:
 def dismiss_tip(link: Link, msg: dict, proceed_again: bool) -> dict | None:
     """The rest of the engine's composite input at Calling Bell's tip (`TIP_GOT_IT`): "Got it"
     (clicked again while the tip stays up, at most TIP_CLICKS times), then, when the input was the
-    Proceed the tip interrupted, Proceed again. Returns the game's next message (None: the game
-    closed stdin)."""
-    for _ in range(TIP_CLICKS):
+    Proceed the tip interrupted, Proceed again. Before another click the game is asked for its state
+    now: the reply to a click may show the moment before the tip closed, and a click after it would
+    land on the reward screen. Returns the game's next message (None: the game closed stdin)."""
+    for n in range(TIP_CLICKS):
+        if n:
+            link.send("state")
+            msg = link.recv()
+            if msg is None or not at_tip(msg):
+                break
         link.send(TIP_GOT_IT)
         msg = link.recv()
         if msg is None or not at_tip(msg):
@@ -825,7 +832,7 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
     ``job["recover_adopt_every"]`` adopts it. Both act at every decision kind the mod answers at
     (`recover.may_report`: with version 21 the shops, reward screens, rest sites, chests, boss relics, grids, hand
     selects, card choices and events too; a state the reader refuses is recorded ``unsupported`` and play goes on)."""
-    from .advisor import (ADVISOR_MOD_VERSION, DECK_MOD_VERSION, HAND_WAITS, LOG_MOD_VERSION, LOST_POLLS, POLL_FRAMES, THOUGHT,
+    from .advisor import (ADVISOR_MOD_VERSION, DECK_MOD_VERSION, HAND_WAITS, LOG_MOD_VERSION, LOST_POLLS, NOTE, POLL_FRAMES, THOUGHT,
                           WIN_MOD_VERSION, WINIF_MOD_VERSION, Pace, autoplay,
                           extra_diffs, hinted, hinted_pair, idle, moves, pct, same_state, two_steps)
     import numpy as np
@@ -1290,6 +1297,7 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
             if "error" in nxt or not nxt.get("in_game", True) or "game_state" not in nxt \
                     or nxt["game_state"].get("screen_type") == "GAME_OVER":
                 return rep
+            adv.keyed(nxt)
             recover_poll(nxt, why)  # (the recovery: raises `_Adopted` once the shadow took the game's state)
 
     def fail(why: str, **extra) -> dict:
@@ -1762,6 +1770,7 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
                 # `wait` refused or the run left (the main menu): nothing more to follow.
                 return report("the game left the run while you played" + (f" (the agent had lost track: {lost})" if lost else ""),
                               **{"class": "manual"})
+            adv.keyed(nxt)
             if not unexplained(sh.replica, nxt):  # the game stands at this decision
                 strange = 0
                 msg = nxt
@@ -1774,6 +1783,7 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
                             rq.back_in_step()
                     lost, gs = None, nxt["game_state"]
                     adv.recommend(sh, msg, kind, cands, command, eng)
+                adv.watch(sh, nxt)
                 gs = nxt["game_state"]
                 if autoplay(nxt):
                     # A reply still on its way (a poll's, after a state the game reported by itself) would be read as
@@ -1840,12 +1850,13 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
                 steps_ = found if found[0][3] is None else found[:1]
                 from .labels import describe
 
-                # Out of a fight, a choice of the human's that is not the network's is said in the log panel's row; on
-                # the map, which has no row of its own, with the node the human took.
+                # Out of a fight, a choice of the human's that is not the network's is said in the log panel's row (not
+                # drawn while the hints are hidden: `advisor.without_notes`); on the map, which has no row of its own, with the
+                # node the human took.
                 rec, note = adv.rec, None
                 label = describe(steps_[0][2], kind, gs, eng) if gs is not None else None
                 if rec and rec["options"] and rec["top"] != steps_[0][0] and eng["room"]["phase"] != "COMBAT":
-                    note = [["Network: ", "dim"], [rec["options"][0]["label"], "adv"], [f" {pct(rec['options'][0]['p'])}", "dim"]]
+                    note = [list(NOTE), [rec["options"][0]["label"], "adv"], [f" {pct(rec['options'][0]['p'])}", "dim"]]
                     if kind == "MAP" and label:
                         note = [[label, "gold"], [". ", "text"]] + note
                 for n, (a, masked, x, _, override) in enumerate(steps_):
@@ -2332,6 +2343,8 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
             sh.step(a)
             pending = sh.take_inputs()
             unsent_own = bool(pending)  # (an action with no engine input has nothing to reach the game)
+            if player is not None and hasattr(player, "prepare"):
+                player.prepare(sh)  # (the full search thinks on while the game plays the action out: `search_torch` "Thinking ahead")
         except _Adopted as e:
             # The shadow adopted the game's state (`adopt_reply`): the loop starts again at the adopted decision, as
             # after a step: the env's auto chain there (`take_inputs`) is sent and checked as any, by the human's rules

@@ -8,7 +8,7 @@ The model was trained with deep RL, using a transformer-backed architecture; mor
 | | Heart kills from Neow at Ascension 20 |
 |---|---|
 | Greedy play (single forward pass per decision) (`./play`) | **93.6%** |
-| Play with search (`./play --search full`) | **97.1%** |
+| Play with search (`./play --search full`) | **98.0%** |
 
 # Getting Started
 ## Prerequisites
@@ -34,6 +34,7 @@ uv run python setup_game.py  # finds your game and the three mods, and writes wh
 ## Keyboard Shortcuts
 - `L`: toggle the log panel
 - `C`: toggle the deck panel
+- `T`: hide/show the network's hints while you play (the win probability stays)
 - `P`: **pause the network's autoplay**, and take over. (This is most fun!) The network's choices are highlighted. Push `P` again to go back to network autoplay.
 - `[`/`]`: slow down/speed up the autoplay speed
 
@@ -42,15 +43,17 @@ uv run python setup_game.py  # finds your game and the three mods, and writes wh
 ./play                       # a random seed
 ./play --seed 1A2B3C         # a seed of your choice (the game's seed string)
 ./play --advise              # you play; the network advises (P hands the run to it and back)
+./play --advise --no-hints   # you play with the win probability alone: no spoilers (T shows the hints)
 ./play --resume              # choose a save to resume from
 ./play --window 1600x900     # the window's size (16:9; remembered for the next runs)
+./play --fullscreen          # full screen, for this run
 ./play --ascension 0         # another ascension (the network was trained at 20)
 ./play --rng-fix             # with the RNG Fix mod (subscribe to it in the Workshop, then run setup_game.py again)
 ./play --help                # every option
 ```
 
 ## Search
-Playing with search (substantially more expensive; expect around 60-90 minutes for a full run!)
+Playing with search (substantially more expensive; expect one to two and a half hours for a full run on an M1 Max)
 ```sh
 UV_PROJECT_ENVIRONMENT=.venv-torch uv sync --group bridge-torch    # torch (about 1 GB), once
 ./play --search full                                              # a whole run with the search
@@ -61,7 +64,6 @@ You need to download the PyTorch checkpoints first; see the **Releases** page. T
 ```
     856acbf725da21a6bb7c0b56ab59be86f79243c37766f4e13a1a42d772d21ae0  pi3c10.pt
     c3474c0499c19f84f02456b9d989d68c758ba6abc8cc59f0e45e059b976b1af9  Wp3c10.pt
-    c87aebc31b07d0e5491d5a78a63d03179da0d513234d1d831083ca3a3569db25  vp_c10.pt
 ```
 Place them in `models/torch`.
 
@@ -89,7 +91,8 @@ Please file issues if you encounter bugs or setup problems. I will try to help, 
 - **The advisor** (`P`): press P in the game window and the run is yours. The network keeps thinking: its choice is
   marked on the game's own UI (a glow behind the card, a reticle on the target, the map node, the reward) with its
   probability, and alternatives it rates at 10% or more are marked fainter. Press P again to hand the run back.
-  `./play --advise` starts with you playing.
+  `./play --advise` starts with you playing. **Without spoilers:** `T` hides everything the network would do and leaves
+  the win probability, like the bar of a chess engine; `./play --advise --no-hints` starts that way.
 
 ## What you need
 
@@ -111,7 +114,7 @@ Please file issues if you encounter bugs or setup problems. I will try to help, 
   Linux (x86_64, glibc 2.17 or later), and `uv sync` picks yours. Any other platform, Intel Macs included, builds it from
   source ("Building from source" below: install Rust and a C compiler first, then `uv sync` does the rest).
 - About 200 MB of disk (350 MB as a git clone): the networks (150 MB, with this repository), the engine and numpy (30 MB). For `--search full` only:
-  its three PyTorch checkpoints (170 MB, from the Releases page) and PyTorch itself (about 1 GB; on Windows its CUDA
+  its two PyTorch checkpoints (120 MB, from the Releases page) and PyTorch itself (about 1 GB; on Windows its CUDA
   build, about 2 GB to download).
 - **On macOS and Linux, a folder path without spaces** for the release folder: CommunicationMod starts the agent with a
   command it splits at spaces. (On Windows the bridge uses the path's short name, so spaces are fine there.)
@@ -178,7 +181,9 @@ uv sync --reinstall-package self-sts-engine      # again after each change to cr
 ./play                       # a random seed
 ./play --seed 1A2B3C         # a seed of your choice (the game's seed string)
 ./play --advise              # you play; the network advises (P hands the run to it and back)
+./play --advise --no-hints   # you play with the win probability alone: no spoilers (T shows the hints)
 ./play --window 1600x900     # the window's size (16:9; remembered for the next runs)
+./play --fullscreen          # full screen, for this run
 ./play --ascension 0         # another ascension (the network was trained at 20)
 ./play --rng-fix             # with the RNG Fix mod (subscribe to it in the Workshop, then run setup_game.py again)
 ./play --help                # every option
@@ -192,13 +197,17 @@ agent), `agent.log` and `game.log`.
 **Don't click in the game window while the network plays.** The agent drives the game through CommunicationMod, and a
 click of yours can end the run. To take over, press P.
 
-## Playing with the search (97%)
+## Playing with the search (98.0%)
 
-`./play --search full` plays the full-strength search, the recipe that measured 97.1%: at every decision of a fight
-it plays each option out over 12 sampled draws of the hidden cards (52 in the hardest fights) for two to three turns,
-and between fights over 32 sampled futures to the end of the next fight; `w_p3c10` and `v_c10` judge where the lines
-end, and the network picks with those values. It is our trainer's own search code, run with PyTorch, so it needs a
-second environment with torch in it (the plain `.venv` stays numpy-only):
+`./play --search full` plays the full-strength search, the recipe that measured 98.0% (4,013 of 4,096 runs): at every
+decision of a fight it plays each option out to the end of the fight over 64 sampled draws of the hidden cards (256 in
+the hardest fights), and between fights over at least 32 sampled futures to the end of the next fight. A second network, `w_p3c10`,
+judges each of those futures by the chance that the run goes on to kill the Heart, and the network picks with these
+values. In a fight, where the network's own move already comes out above 99% over 16 samples, it plays that move without
+searching further, and outside boss fights the rest of that turn too (a shortcut we added after measuring the 98.0%; by our
+estimate, made with another network, it costs about 0.05 points). It starts thinking about the next move while the game still animates the last one.
+It is our trainer's own search code, run with PyTorch, so it needs a second environment with torch in it (the
+plain `.venv` stays numpy-only):
 
 ```sh
 UV_PROJECT_ENVIRONMENT=.venv-torch uv sync --group bridge-torch    # torch (about 1 GB), once
@@ -207,23 +216,22 @@ UV_PROJECT_ENVIRONMENT=.venv-torch uv sync --group bridge-torch    # torch (abou
 ```
 
 **The device** (`--search-device`, default `auto`): Apple's GPU (MPS) on Apple silicon, an NVIDIA GPU (CUDA) on
-Linux, else the CPU. On MPS a few input features are computed in float32 instead of float64 (MPS has no float64),
+Windows and Linux, else the CPU. On MPS a few input features are computed in float32 instead of float64 (MPS has no float64),
 which can change a near-tie decision; the CPU is exact. Where it runs:
 - **Apple silicon Macs**: MPS. Tested (an M1 Max).
 - **Intel Macs**: not supported (PyTorch publishes no current build for them).
-- **Linux**: PyTorch's build bundles CUDA 13, which needs an NVIDIA driver 580 or newer; with an older driver, or no
-  NVIDIA GPU, `auto` runs on the CPU, which is several times slower. Untested.
+- **Windows and Linux**: PyTorch's build bundles CUDA 13, which needs an NVIDIA driver 580 or newer; with an older
+  driver, or no NVIDIA GPU, `auto` runs on the CPU, which is several times slower. Untested with the game itself.
 
-**Speed:** measured on an M1 Max's GPU (MPS) in the simulator, one A20 run to the Heart (won): 1,140 decisions, 74 minutes of search. A decision takes 1.3 s at the median and 11 s at the 90th percentile; the hardest fights (the bosses and Act 4) about 6 s a decision; a handful of shop and event decisions 30 s to 2 minutes. With the game's own pace (about 25 minutes a run without the search) expect about an hour and a half a run. The CPU is several times slower. `./play --search full` waits up to 24 hours for a run.
+**Speed:** on an M1 Max's GPU (MPS) our first two whole runs with this search (and another network of the same size) took 52 and 149 minutes, 30 and 123 of them spent waiting for the search: the closer the fights, the more it searches. In the longer run half of the searched decisions took under 3 seconds, one in ten more than 17, and the slowest 87. A fast NVIDIA card is several times quicker (an RTX 5090: about a second of waiting a decision on average), the CPU several times slower. `./play --search full` waits up to 24 hours for a run.
 
-**The search's networks** are PyTorch checkpoints of the same three networks, 58 MB each, too large for the
-repository: download `pi3c10.pt`, `Wp3c10.pt` and `vp_c10.pt` from this repository's **Releases** page into
+**The search's networks** are PyTorch checkpoints of `pi3c10` and `w_p3c10`, 60 MB each, too large for the
+repository: download `pi3c10.pt` and `Wp3c10.pt` from this repository's **Releases** page into
 `models/torch/` (beside the recipe, `recipe_full.json`), then check them with `shasum -a 256 models/torch/*.pt`
 (`sha256sum` on Linux):
 
     856acbf725da21a6bb7c0b56ab59be86f79243c37766f4e13a1a42d772d21ae0  pi3c10.pt
     c3474c0499c19f84f02456b9d989d68c758ba6abc8cc59f0e45e059b976b1af9  Wp3c10.pt
-    c87aebc31b07d0e5491d5a78a63d03179da0d513234d1d831083ca3a3569db25  vp_c10.pt
 
 `./play --search full` says which file is missing if one is. To rehearse without the game, the simulator plays the same
 job:
@@ -242,8 +250,8 @@ job:
 - **The networks** (`models/`; `python/sts_bridge/networks.json` says which one plays which character): each is a
   transformer, 8 layers of width 256, over the game's entities (cards, monsters, relics, potions, the map). Those
   named `w_...` and `v_...` are the win-probability panel's estimates at map screens and inside fights. The search
-  (`--search full`) uses `pi3c10`, `w_p3c10` and `v_c10` as PyTorch checkpoints (`models/torch/`, from the Releases
-  page), the last two to judge the lines it plays out.
+  (`--search full`) uses `pi3c10` and `w_p3c10` as PyTorch checkpoints (`models/torch/`, from the Releases page), the second
+  to judge the lines it plays out.
 
 ## What the mod changes in the game
 
@@ -279,7 +287,7 @@ the player toward the target in the Shield and Spear fight, as the game's own cl
 |---|---|
 | `play`, `play.cmd`, `setup_game.py` | start a run (macOS and Linux; Windows); find your game and the mods |
 | `models/` | the networks (numpy weights and their metadata) |
-| `models/torch/` | the search's recipe; its three PyTorch checkpoints go here, from the Releases page (`--search full`) |
+| `models/torch/` | the search's recipe; its two PyTorch checkpoints go here, from the Releases page (`--search full`) |
 | `mod/SelfStsBridge.jar`, `mod/SelfStsLaunch.jar`, `java/bridge-mod/` | the mod and its launcher, prebuilt, and their source |
 | `python/sts_bridge/` | the agent: the game connection, the shadow, the network in numpy, the panels |
 | `crates/`, `engine/` | the engine: the game's rules in Rust (`crates/`) and its Python package (`engine/`: `sts_env`; prebuilt for Windows, Linux and Apple silicon) |

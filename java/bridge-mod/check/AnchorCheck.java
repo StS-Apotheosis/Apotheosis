@@ -81,6 +81,24 @@ public class AnchorCheck {
         System.out.println("souls report: no field " + f[0] + "." + f[1] + ": " + e);
       }
     }
+    // TipPatch (version 26): the tip's button by reflection, and its prefix on CommunicationMod's click, compiled there as
+    // the patcher would (the arguments by name: the method's one String[]).
+    boolean tip = true;
+    try {
+      String type = pool.get("com.megacrit.cardcrawl.ui.FtueTip").getDeclaredField("button").getType().getName();
+      com.evacipated.cardcrawl.modthespire.lib.SpirePatch sp =
+          selfsts.bridge.TipPatch.Click.class.getAnnotation(com.evacipated.cardcrawl.modthespire.lib.SpirePatch.class);
+      CtMethod click = pool.get(sp.cls()).getDeclaredMethod(sp.method(), new CtClass[] {pool.get("java.lang.String[]")});
+      tip = type.equals("com.megacrit.cardcrawl.ui.buttons.GotItButton") && sp.paramtypez().length == 1
+          && sp.paramtypez()[0] == String[].class && click.getSignature().equals("([Ljava/lang/String;)V")
+          && javassist.Modifier.isStatic(click.getModifiers());
+      click.insertBefore("{ com.evacipated.cardcrawl.modthespire.lib.SpireReturn r = selfsts.bridge.TipPatch.Click.Prefix($1);"
+          + " if (r.isPresent()) { return; } }");
+    } catch (Exception e) {
+      tip = false;
+      System.out.println("tip: " + e);
+    }
+    System.out.println("tip: " + (tip ? "FtueTip.button and CommunicationMod's click found and patched" : "FAILED"));
     System.out.println("souls report: " + (souls ? "SoulGroup.souls and the three effects' card fields found" : "FAILED"));
     // The deck panel's reflection (HudOverlay.redrawIntents): AbstractMonster's four private methods that draw an
     // intent, each taking the batch alone.
@@ -112,7 +130,7 @@ public class AnchorCheck {
     System.out.println("deck panel: " + (intents ? "AbstractMonster's four intent-drawing methods and intentAngle found" : "FAILED"));
     boolean canon = canon(pool, a[0]);
     boolean cancel = rewardCancel(pool);
-    System.exit(ok && portal && souls && intents && canon && cancel ? 0 : 1);
+    System.exit(ok && portal && souls && tip && intents && canon && cancel ? 0 : 1);
   }
 
   /**

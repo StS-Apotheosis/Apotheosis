@@ -2679,7 +2679,7 @@ def search_kw_of_flags(run_args: dict, args) -> dict:
     never keys of `search_kw_of`'s dict, so every search without them keeps its recorded settings and ids) and the separate W
     in the combat exit term (``combat_exit_w_net``, ``combat_exit_w_scale``: ``--search-combat-exit-w-net``,
     ``--search-combat-exit-w-scale``; likewise). With the mode on
-    (``--search-combat-v-net`` given) ``combat_rerolls`` is always written, the default `COMBAT_REROLLS` when its flag is
+    (``--search-combat-w-net`` given) ``combat_rerolls`` is always written, the default `COMBAT_REROLLS` when its flag is
     absent: the evaluation's identity and the manifest name the N played, so a later default never resumes an old run.
     `critic_rows --search-kw` gives the same dict from the same values (its test)."""
     kw = search_kw_of(
@@ -2713,7 +2713,7 @@ def search_kw_of_flags(run_args: dict, args) -> dict:
             kw[key] = _w_net_spec(spec)
     if getattr(args, "search_combat_rerolls", None) is not None:
         kw["combat_rerolls"] = int(args.search_combat_rerolls)
-    elif "combat_v_net" in kw:  # (the mode on without the flag: the default N, named in the record)
+    elif "combat_v_net" in kw or "combat_w_net" in kw:  # (the mode on without the flag: the default N, named in the record)
         kw["combat_rerolls"] = COMBAT_REROLLS
     # The separate W in the combat exit term (`search`'s module docs of that name): play-time settings, in the dict only when
     # given (absent: the search of before, bit for bit, under its recorded settings).
@@ -2899,8 +2899,9 @@ def search_kw_refusal(kw: dict) -> str | None:
             return f"{what} needs --search-combat-exit-w-scale, the multiplier of its win probabilities (the user's 4): no default"
         if isinstance(scale, bool) or not isinstance(scale, (int, float)) or not math.isfinite(float(scale)) or float(scale) <= 0:
             return f"--search-combat-exit-w-scale {scale!r}: the multiplier of the separate W's win probabilities, a finite number > 0"
-        if kw.get("combat_v_net"):
-            return (f"{what} is refused beside --search-combat-v-net: the win-probability mode values a line that leaves its fight "
+        if kw.get("combat_v_net") or kw.get("combat_w_net"):
+            return (f"{what} is refused beside --search-combat-v-net and --search-combat-w-net: the win-probability mode values a "
+                    "line that leaves its fight "
                     "by --search-combat-w-net over its rerolls and has no exit term to price")
         if (kw.get("combat_exit") or "w") != "const_diff":
             return (f"{what} prices the W differences of the combat exit term C + W(y') - W(y°) and of the combat charges: the "
@@ -2918,20 +2919,33 @@ def search_kw_refusal(kw: dict) -> str | None:
         # The win-probability mode of the combat search (`search`'s module docs of that name; `Lookahead` has the rest:
         # the env's episodes and afterstate nodes, the schema, the networks' tables).
         v, w, n = kw.get("combat_v_net"), kw.get("combat_w_net"), kw.get("combat_rerolls")
-        mode = "--search-combat-v-net (the win-probability mode of the combat search)"
-        if not v:
-            return ("--search-combat-w-net and --search-combat-rerolls are the win-probability mode's of the combat search: they "
-                    "need --search-combat-v-net")
+        mode = f"{'--search-combat-v-net' if v else '--search-combat-w-net'} (the win-probability mode of the combat search)"
+        if not v and not w:
+            return "--search-combat-rerolls is the win-probability mode's of the combat search: it needs --search-combat-w-net"
         if not w:
             return (f"{mode} values a line that wins its fight by the W network at the next map selection screen: it needs "
                     "--search-combat-w-net")
         for flag, path in (("--search-combat-v-net", v), ("--search-combat-w-net", w)):
-            if not os.path.isfile(path):
+            if path and not os.path.isfile(path):
                 return f"{flag} {path}: no such file (a fit's checkpoint in wfit2's format: final.pt)"
         if n is not None and (isinstance(n, bool) or not isinstance(n, int) or n < 0):
             return f"--search-combat-rerolls {n!r}: the rerolls of a line that wins its fight, an integer >= 0 (0: no redraw)"
         if horizon != "turn":
             return f"{mode} reads V at a turn boundary, but the checkpoint's search horizon is {horizon}"
+        if not v:  # (W alone: `search.COMBAT_NO_V_TURNS`, `search.COMBAT_NO_V_PLIES`)
+            from .search import COMBAT_NO_V_PLIES, COMBAT_NO_V_TURNS, parse_combat_hard
+
+            try:
+                hard = parse_combat_hard(kw.get("combat_hard"))
+            except ValueError as e:
+                return f"--search-combat-hard: {e}"
+            turns = min([int(kw.get("horizon_turns") or 1)] + ([hard["turns"]] if hard else []))
+            plies = min([int(kw.get("max_plies") or 1)] + ([hard["plies"]] if hard else []))
+            if turns < COMBAT_NO_V_TURNS or plies < COMBAT_NO_V_PLIES:
+                return (f"{mode} without --search-combat-v-net has no value for a line that stops at a turn boundary: its lines must "
+                        f"run to their fight's end, --search-horizon-turns (and --search-combat-hard's turns) at least "
+                        f"{COMBAT_NO_V_TURNS}, not {turns}, and --search-max-plies (and --search-combat-hard's plies) at least "
+                        f"{COMBAT_NO_V_PLIES}, not {plies}")
         if depth == 2:
             return f"{mode} has no second ply: it needs --search-depth 1"
         if (kw.get("combat_exit") or "w") != "w":
@@ -3009,9 +3023,9 @@ def search_kw_refusal(kw: dict) -> str | None:
             hard = parse_combat_hard(kw.get("combat_hard"))
         except ValueError as e:
             return f"--search-kw: {e}"
-        if not kw.get("combat_v_net"):
+        if not kw.get("combat_w_net"):
             return ("--search-kw: combat_sure compares a combat root's win probability with its threshold: it needs the "
-                    "win-probability mode (combat_v_net)")
+                    "win-probability mode (combat_w_net)")
         least = min([int(kw.get("combat_k") or 1)] + ([hard["k"]] if hard else []))
         if sure["k"] > least:
             return f"--search-kw: combat_sure's k {sure['k']} (the probe's worlds) must be at most each class's K, not above {least}"
@@ -4285,6 +4299,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "where the line ends the run (the Heart killed or not); for a line that wins its fight inside the horizon, the mean "
         "of --search-combat-w-net at the next map selection screen over --search-combat-rerolls redraws of its fight's end; "
         "a line still open at the ply bound plays on until it can end its turn; --search-beta multiplies a probability. "
+        "Left out beside --search-combat-w-net: every fight must then run to its end (--search-horizon-turns 50 or more, "
+        "--search-max-plies 400 or more, --search-combat-hard's alike), and the rare line that stops at a turn boundary has no value. "
         "Needs --search-combat-w-net, the turn horizon, run episodes, --search-close-on-win 1, --combat-exit w, "
         "--combat-charges none, --search-combat-k-max 0 and, with an out-of-combat kind searched, --search-macro-beta; "
         "'none' off; sts_train.search's module docs \"The win-probability mode of the combat search\"; a play-time setting, "

@@ -345,7 +345,8 @@ def search_job(model: str, args) -> dict:
 
         root = gamedir.repo_root()
         out = {**full_job(root, args.search_torch_dir, args.search_recipe, args.search_device), "search_seed": args.search_seed,
-               "search_python": str(Path(args.search_python).absolute() if args.search_python else root / torch_python())}
+               "search_python": str(Path(args.search_python).absolute() if args.search_python else root / torch_python()),
+               "search_ahead": not getattr(args, "no_search_ahead", False)}
         # The search plays its own torch checkpoints (`networks.Networks.search_full`'s): the shadow reads --model's export,
         # so another --model would pair a network with the observations of another.
         if getattr(args, "model", None):
@@ -419,7 +420,7 @@ def window_spec(value: str):
         raise argparse.ArgumentTypeError(f"{value!r}: a size as WIDTHxHEIGHT (1600x900), or default") from None
     if not gamedir.window_ok(w, h):
         raise argparse.ArgumentTypeError(
-            f"{value}: the bridge needs a 16:9 window of at least 800x450 (it clicks Calling Bell's tip by position): "
+            f"{value}: the bridge takes a 16:9 window of at least 800x450 (a screen of another shape: --fullscreen): "
             "1280x720, 1600x900, 1920x1080, 2560x1440, or any WIDTH x WIDTH*9/16")
     return w, h
 
@@ -551,14 +552,15 @@ LAUNCH_CLASS = "selfsts.launch.Launch"
 
 
 def jvm_command(files: gamedir.GameFiles, game: Path, overlay_port: int | None, open_portal: bool = False,
-                autoplay: bool = True, rng_fix: bool = False, continue_save: bool = False) -> list[str]:
+                autoplay: bool = True, rng_fix: bool = False, continue_save: bool = False, hints: bool = True) -> list[str]:
     """The game's JVM command: the game's own Java by its path, ModTheSpire's jar and the launcher's on the class path,
     and the launcher (`LAUNCH_CLASS`) told where the game's jar and the game folder's ``mods/`` are: it sets
     ModTheSpire's ``Loader.STS_JAR`` and ``Loader.MOD_DIR`` and calls ``Loader.main`` with the arguments after
     ``--`` (ModTheSpire with BaseMod, CommunicationMod and our bridge mod), so nothing is linked into the game's
     folder (`gamedir`). The profile's home redirected (`gamedir`), the overlay's port when a panel needs it, Secret Portal's
     gate open (``open_portal``: the bridge mod's `PortalGatePatch`, version 8), and the run starting with the
-    human playing (``autoplay`` off: the bridge mod's `Advisor`, version 13; ``--advise``), and the main menu's
+    human playing (``autoplay`` off: the bridge mod's `Advisor`, version 13; ``--advise``), the network's hints hidden
+    (``hints`` off: `Advisor`, version 26; ``--no-hints``), and the main menu's
     Continue pressed once (``continue_save``: `CONTINUE_PROPERTY`, the bridge mod's `ContinuePress`, version 23; a
     resumed run, whose save launch put in the game folder's ``saves/``). Every path by `jvm_path`
     (ValueError where Windows' Java cannot read one; the paths exist by then: `gamedir.prepare` ran). On Windows also
@@ -575,6 +577,7 @@ def jvm_command(files: gamedir.GameFiles, game: Path, overlay_port: int | None, 
         *([f"-Dselfsts.hud.port={overlay_port}"] if overlay_port else []),
         *(["-Dselfsts.portal=open"] if open_portal else []),
         *([] if autoplay else ["-Dselfsts.autoplay=off"]),
+        *([] if hints else ["-Dselfsts.hints=off"]),
         *([CONTINUE_PROPERTY] if continue_save else []),
         "-cp",
         f"{jvm_path(files.modthespire)}{os.pathsep}{jvm_path(files.launcher)}",
@@ -923,6 +926,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                     help="the game window's size, 16:9 (e.g. 1600x900); it is remembered: later launches keep it, as they "
                          "keep a 16:9 size chosen in the game's own settings; 'default' goes back to the pinned "
                          "profile's 1280x720")
+    ap.add_argument("--fullscreen", action="store_true",
+                    help="the game in full screen, at the screen's own size, for this launch (the window's size is kept for "
+                         "the next one); quit the game or let the run end to leave it")
     ap.add_argument("--fps", type=int, default=None,
                     help="the game's frame cap (vsync off); 10 matches the engine's tick (default: the profile's 60)")
     ap.add_argument("--summary", action=argparse.BooleanOptionalAction, default=True,
@@ -968,14 +974,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--search-seed", type=int, default=0, help="the search's determinization seed (default 0)")
     ap.add_argument("--search-recipe", default=None,
                     help="--search full: the recipe's search settings as JSON (critic_rows --search-kw's keys; default "
-                         "models/torch/recipe_full.json; its network paths are replaced by --search-torch-dir's files)")
+                         "models/torch/recipe_full.json; its networks are --search-torch-dir's files, a V the file it names)")
     ap.add_argument("--search-torch-dir", default=None,
-                    help="--search full: the directory of the torch checkpoints pi3c10.pt, Wp3c10.pt and vp_c10.pt (default "
+                    help="--search full: the directory of the torch checkpoints pi3c10.pt and Wp3c10.pt (default "
                          "models/torch)")
     ap.add_argument("--search-python", default=None,
                     help="--search full: the interpreter the agent runs with, one that has torch (default .venv-torch/bin/python "
                          "in the checkout, .venv-torch\\Scripts\\python.exe on Windows: its own environment, never the "
                          "main .venv)")
+    ap.add_argument("--no-search-ahead", action="store_true",
+                    help="--search full: start each decision's search only once the game has reached it (default: while the game "
+                         "still plays out the move before it; the moves are the same)")
     ap.add_argument("--search-device", default="auto", help="--search full: auto (cuda, else mps, else cpu), or a torch device")
     ap.add_argument("--predict", action=argparse.BooleanOptionalAction, default=None,
                     help="the simulator's prediction of the run before the game starts, compared with the real run at "
@@ -1005,6 +1014,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--advise", action="store_true",
                     help="start the run with you playing (the advisor's key, P, gives it to the network); raises the "
                          f"default --timeout to {ADVISE_TIMEOUT:.0f} s")
+    ap.add_argument("--hints", action=argparse.BooleanOptionalAction, default=True,
+                    help="while you play, show what the network would do (its marks and the panel's lines); --no-hints starts "
+                         "without them, so only the win probability is left (no spoilers: try --advise --no-hints). The T key "
+                         "in the game window hides and shows them")
     ap.add_argument("--recover", action=argparse.BooleanOptionalAction, default=None,
                     help="the recovery after losing track (sts_bridge.recover; the bridge mod's version 20): the agent asks "
                          "the game for its state and follows on from it. Default: on while you play (with the advisor), "
@@ -1045,6 +1058,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args.final_act = not args.act3_only
     if args.advise and not args.advisor:
         ap.error("--advise needs the advisor (not --no-advisor)")
+    if args.fullscreen and args.window is not None:
+        ap.error("--fullscreen takes the screen's own size: not with --window")
     if args.recover_check < 0 or args.recover_adopt_every < 0:
         ap.error("--recover-check and --recover-adopt-every take a count of decisions (0: off)")
     if args.recover_check_polls is not None and args.recover_check_polls < 1:
@@ -1291,6 +1306,17 @@ def main(argv: list[str] | None = None) -> int:
                   f"needs version {RESUME_MOD_VERSION} (it presses the main menu's Continue): rebuild it with "
                   "java/bridge-mod/build.sh", flush=True)
             return 2
+    if args.fullscreen or (advisor and not args.hints):
+        # (An older jar would show the hints it was asked to hide, and cannot press a first-time tip's button on a screen
+        # that is not 16:9: `advisor.HINTS_MOD_VERSION`.)
+        from .advisor import HINTS_MOD_VERSION
+
+        got = gamedir.mod_version(mod_jar or files.bridge_mod)
+        if got is None or got < HINTS_MOD_VERSION:
+            print(f"[launch] {'--fullscreen' if args.fullscreen else '--no-hints'} needs version {HINTS_MOD_VERSION} of the bridge "
+                  f"mod, and {mod_jar or files.bridge_mod} is {'an older one' if got is None else f'version {got}'}: rebuild it "
+                  "with java/bridge-mod/build.sh", flush=True)
+            return 2
     agent_python = job.get("search_python")  # (--search full: the interpreter that has torch; None: this one)
     spaced = spaced_path(agent_python or sys.executable, out / "job.json")
     if spaced:
@@ -1300,7 +1326,7 @@ def main(argv: list[str] | None = None) -> int:
     if job.get("search") == "full":
         # The full search built before the game starts, as the agent will build it (`search_torch.check`, in the search's
         # own interpreter): a setup that cannot run it stops here, never a run that plays on without it.
-        print("[launch] --search full: checking the search (torch, the device, the three networks) ...", flush=True)
+        print("[launch] --search full: checking the search (torch, the device, its networks) ...", flush=True)
         ok, line = search_check(out / "job.json", agent_python, env=agent_env(game, root, args.rng_fix))
         if not ok:
             print(f"[launch] --search full cannot run, so the game does not start:\n{line}", flush=True)
@@ -1311,7 +1337,7 @@ def main(argv: list[str] | None = None) -> int:
     sized = gamedir.prepare(game, files, agent, check_jar=args.check_jar, fps=args.fps, final_act=final_act,
                             mod_jar=mod_jar, window=pinned if args.window == "default" else args.window,
                             verbose=args.verbose_game_log, rng_fix=args.rng_fix,
-                            screen_shake=args.turn_on_screen_shake)
+                            screen_shake=args.turn_on_screen_shake, **({"fullscreen": True} if args.fullscreen else {}))
     if resume is not None:
         from . import saves
 
@@ -1323,7 +1349,7 @@ def main(argv: list[str] | None = None) -> int:
     env = agent_env(game, root, args.rng_fix)
     try:
         cmd = jvm_command(files, game, port, args.open_portal, autoplay=not args.advise, rng_fix=args.rng_fix,
-                          **({"continue_save": True} if resume is not None else {}))
+                          **({"continue_save": True} if resume is not None else {}), **({} if args.hints else {"hints": False}))
         if canon:
             cmd = with_canon_fields(cmd, out / CANON_FIELDS)
     except ValueError as e:
@@ -1346,14 +1372,16 @@ def main(argv: list[str] | None = None) -> int:
           f"{f' and from {Path(v_model).name} at each turn of a fight' if v_model else ''}"
           f"{f' ({v_note})' if v_note else ''}"
           f"{search_line(search) if search else ''}"
-          f"{', the advisor on (keys in the game window: P you play / the network plays, L the last rooms, C the deck)' if advisor else ''}"
+          f"{', the advisor on (keys in the game window: P you play / the network plays, T its hints while you play, L the last rooms, C the deck)' if advisor else ''}"
           f"{', starting with you playing' if args.advise else ''}"
+          f"{', the hints hidden' if advisor and not args.hints else ''}"
+          f"{', full screen' if args.fullscreen else ''}"
           f"{', the recovery after losing track on' + (' under autoplay too' if recovery == 'always' else '') if recovery else ''}"
           f"{f', the mod state checked every {args.recover_check} decisions' if args.recover_check else ''}"
           f"{f', the mod state adopted every {args.recover_adopt_every} decisions' if args.recover_adopt_every else ''}"
           + (f", window {sized[0][0]}x{sized[0][1]}" + {"kept": " (kept from the last launch; --window WxH changes it)",
                                                         "asked": " (remembered for the next launches)"}.get(sized[1], "")
-             if sized and (sized[1] != "pinned" or args.window) else ""),
+             if sized and (sized[1] != "pinned" or args.window) and not args.fullscreen else ""),
           flush=True)
     # A copy of the game's save each time it writes one (room entries, after fights, after Neow) in the run's saves/,
     # with their index (`saves.Checkpoints`): what --resume RUN_DIR --floor N plays on from.

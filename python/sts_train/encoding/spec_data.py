@@ -358,8 +358,8 @@ INCOMING_SCALARS = ("incoming_exp", "incoming_max", "incoming_next_exp", "incomi
 # token), and trained like them. **A network migrated from before the tokens holds -30 on every head**
 # (`sts_train.migrate_intents.UNREAD`): an INTENT key's weight is then e^-30 of any other's, below float32's resolution, so
 # its tokens are built and no other token reads one, which keeps the function it was trained to. Training moves such a head
-# by no useful amount (a key of no weight passes no gradient). The trunks of rd9 and of the Silent hold trained values (a
-# few units around 0); pi3c10 and its critics, the judge `fw_rd9` and rd9's W tower, which no fit trained since, hold -30.
+# by no useful amount (a key of no weight passes no gradient). The trunks of xxxxxx and of the Silent hold trained values (a
+# few units around 0); pi3c10 and its critics, the judge `fw_xxxxxx` and xxxxxx's W tower, which no fit trained since, hold -30.
 # How the attention kernels know an INTENT token: its source id (the relation ids of spec §2.5 are what every attention
 # path already carries per token). The id follows every source row's (`SOURCE_BASE`: the map's rows end at 239) and no
 # action carries it, so it relates the token to nothing (``beta_src`` and ``beta_sib`` need an action on at least one

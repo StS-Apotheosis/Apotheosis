@@ -631,7 +631,7 @@ class FakeGame:
                  autoplay: bool = True, start_as: str | None = None, canon_delay: int = 0, canon_width: int = 1280,
                  canon_corrupt: bool = False, canon_error: str | None = None, canon_edit=None, canon_drop: int = 0,
                  canon_skew: bool = False, canon_form: str | None = None, delay: float | None = None,
-                 loaded: tuple | None = None, continue_after: int = 2, ui_race=None):
+                 loaded: tuple | None = None, continue_after: int = 2, ui_race=None, hints: bool = True):
         self.content, self.stop, self.tip, self.beyond_events = content, stop, tip, beyond_events
         self.final_act, self.facing_patch, self.portal_open = final_act, facing_patch, portal_open
         self.shuffle_exhaust = shuffle_exhaust
@@ -656,6 +656,7 @@ class FakeGame:
         self.tail_cuts: list[dict] = []  # each `tail_cut` applied: the input count before it, the updates, `cut`
         self.human, self.autoplay = human, autoplay
         self.delay = delay  # the bridge mod's ``selfsts.delay`` (version 22: the [ and ] keys' autoplay delay), or None
+        self.hints = hints  # the bridge mod's ``selfsts.hints`` (version 26: the T key; a test's human may flip it)
         self.idle = True  # the bridge mod's ``selfsts.idle`` (a test's human may clear it for a message)
         self.surplus: list[dict] = []  # messages that arrive before the next command's reply
         self.late: dict | None = None  # a state the next command's reply comes behind (a human's ``"surplus"``)
@@ -944,6 +945,8 @@ class FakeGame:
                             if lands > self.playtime and (home == "discard" or self.mod >= 12)]
         if mod is not None and self.mod >= 13:
             mod["autoplay"] = self.autoplay  # the bridge mod's Advisor: who plays
+            if self.mod >= 26:
+                mod["hints"] = self.hints
             mod["idle"] = self.idle  # (true: the fake reports settled states alone)
             node = self.state()["run"].get("curr_map_node")
             if node is not None:

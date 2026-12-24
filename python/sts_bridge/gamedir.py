@@ -409,21 +409,29 @@ def profile_prefs(profile: dict, final_act: bool, screen_shake: bool = False) ->
 
 
 def window_ok(width: int, height: int) -> bool:
-    """Whether the bridge runs in a window of this size: 16:9 (the agent clicks Calling Bell's tip by position, which
-    holds where ``Settings.scale`` is both WIDTH/1920 and HEIGHT/1080: `agent.TIP_GOT_IT`) and at least the game's own
+    """Whether the bridge runs in a window of this size: 16:9 (what it is tested in; a bridge mod before version 26 also
+    needs it to click Calling Bell's tip: `agent.TIP_GOT_IT`. Another shape: ``--fullscreen``) and at least the game's own
     minimum (800 x 450, J:desktop/DesktopLauncher.java ``loadSettings``)."""
     return width * 9 == height * 16 and 800 <= width <= 7680
+
+
+# `--fullscreen`'s size in ``info.displayconfig``: larger than any desktop. The game then takes the desktop's own size and
+# writes it back (J:desktop/DesktopLauncher.java ``loadSettings``: a full-screen size past the desktop's is the desktop's),
+# so the launcher need not know the screen. The window's size, which the file no longer holds then, waits in `WINDOW_KEPT`.
+FULLSCREEN_SIZE = (32000, 18000)
+WINDOW_KEPT = "window.kept"
 
 
 def window_size(game: Path, asked: tuple[int, int] | None, pinned: tuple[int, int]) -> tuple[tuple[int, int], str]:
     """The window's size for a launch from ``game``, and where it comes from: ``asked`` (``launch --window``); else
     the one the game directory holds (``kept``: the last launch's, or one chosen in the game's own settings, which
     writes the same ``info.displayconfig``) when the bridge runs in it (`window_ok`); else the pinned profile's
-    (``pinned``)."""
+    (``pinned``). After a full-screen launch the file holds the screen's size: the window's is `WINDOW_KEPT`'s."""
     if asked is not None:
         return asked, "asked"
+    kept = game / WINDOW_KEPT
     try:
-        lines = (game / "info.displayconfig").read_text().split()
+        lines = (kept if kept.exists() else game / "info.displayconfig").read_text().split()
         held = (int(lines[0]), int(lines[1]))
     except (OSError, ValueError, IndexError):
         return pinned, "pinned"
@@ -435,7 +443,7 @@ def window_size(game: Path, asked: tuple[int, int] | None, pinned: tuple[int, in
 def prepare(game: Path, files: GameFiles, agent_command: str, *, check_jar: bool = True, fps: int | None = None,
             final_act: bool = False, mod_jar: Path | None = None,
             window: tuple[int, int] | None = None, verbose: bool = False,
-            rng_fix: bool = False, screen_shake: bool = False) -> tuple[tuple[int, int], str]:
+            rng_fix: bool = False, screen_shake: bool = False, fullscreen: bool = False) -> tuple[tuple[int, int], str]:
     """Materializes ``game`` (creating it, or reusing one marked by ``MARKER``) for one launch with ``files``
     (`game_files`: the game's jar and Java stay where they are; the three mods' jars are copied in, `copy_mods`).
     ``fps`` overrides the profile's frame cap (and turns vsync off): at 10 fps the game's frame
@@ -444,8 +452,9 @@ def prepare(game: Path, files: GameFiles, agent_command: str, *, check_jar: bool
     the profile's final-act overlay (module docs; a heart run). ``mod_jar``: a bridge mod jar to run in place of the
     installed ``SelfStsBridge.jar`` (a development build: `launch`'s SELFSTS_MOD_JAR). ``window``: the game window's
     size (`window_size`: asked for here, else the one this directory holds, else the pinned profile's 1280 x 720);
-    the rest of the display config (the frame cap, windowed, vsync) is the profile's at every launch. Returns the
-    window's size and where it came from.
+    the rest of the display config (the frame cap, windowed, vsync) is the profile's at every launch. ``fullscreen``
+    (``launch --fullscreen``): this launch fills the screen (`FULLSCREEN_SIZE`); the window's size is kept for the next
+    one without it. Returns the window's size and where it came from.
 
     ``verbose`` (CommunicationMod's own option; off since 2026-12-05, ``launch --verbose-game-log`` on): the mod logs
     every message it sends and receives, the whole game state each time. **It must stay off for a run a human plays.**
@@ -501,6 +510,11 @@ def prepare(game: Path, files: GameFiles, agent_command: str, *, check_jar: bool
     display = [str(x) for x in profile["display_config"]]  # width, height, fps, fullscreen, wfs, vsync
     size, source = window_size(game, window, (int(display[0]), int(display[1])))
     display[0], display[1] = str(size[0]), str(size[1])
+    if fullscreen:
+        (game / WINDOW_KEPT).write_text(f"{size[0]}\n{size[1]}\n")
+        display[0], display[1], display[3] = str(FULLSCREEN_SIZE[0]), str(FULLSCREEN_SIZE[1]), "true"
+    else:
+        (game / WINDOW_KEPT).unlink(missing_ok=True)
     if fps is not None:
         display[2], display[5] = str(fps), "false"
     (game / "info.displayconfig").write_text("".join(f"{line}\n" for line in display))

@@ -94,6 +94,12 @@ import java.util.List;
  * (faster), shown in the panel's title and reported on every message as {@code selfsts.delay} once adopted. The mod
  * only says: the agent waits.
  *
+ * <p><b>The hints</b> (version 26): {@link #hintsShown}, whether the network's recommendation is drawn while the human
+ * plays: its marks and its lines in the panel (a payload's {@code hint} says that its lines are one). A fourth key
+ * ({@code -Dselfsts.hints.key}, default {@code T}, read while the human plays) hides and shows them, {@code
+ * -Dselfsts.hints=off} starts a run without them, and every message says it ({@code selfsts.hints}: the agent then
+ * leaves the network's choice out of the log panel's rows too). The win probability stays: it is another panel.
+ *
  * <p><b>Render- and input-only.</b> Nothing of the game's is written: the hotkey flips this class's flag, the
  * drawing reads hitboxes and card positions. A failure turns the advisor's drawing off for the run.
  */
@@ -118,6 +124,12 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
   private static int deckKey = Input.Keys.C;
   static String deckKeyName = "C";
   static volatile boolean deckShown = true;
+  /** The hints' key ({@code -Dselfsts.hints.key}, default {@code T}) and whether they are drawn (class docs). */
+  public static final String HINTS_PROPERTY = "selfsts.hints";
+  public static final String HINTS_KEY_PROPERTY = "selfsts.hints.key";
+  private static int hintsKey = Input.Keys.T;
+  static String hintsKeyName = "T";
+  public static volatile boolean hintsShown = !"off".equalsIgnoreCase(System.getProperty(HINTS_PROPERTY, "on"));
   /** The autoplay's delays {@code [} and {@code ]} step through, in seconds (python/sts_bridge/advisor.py's DELAYS). */
   public static final float[] DELAYS = {0.0F, 0.25F, 0.5F, 1.0F, 2.0F};
   /** The largest delay a payload's {@code delay} is adopted at (advisor.py's MAX_DELAY). */
@@ -142,6 +154,8 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     boolean auto;
     /** The agent no longer follows the game: its lines are the panel, whoever the key says plays. */
     boolean lost;
+    /** The lines are the network's recommendation: drawn only while {@link #hintsShown}. */
+    boolean hint;
     String screen = "";
     int floor = -1;
     List<String> hand;
@@ -221,6 +235,16 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
         System.err.println("selfsts advisor: unknown key " + k + ", using C");
       }
     }
+    k = System.getProperty(HINTS_KEY_PROPERTY);
+    if (k != null && !k.trim().isEmpty()) {
+      int code = Input.Keys.valueOf(k.trim());
+      if (code > 0) {
+        hintsKey = code;
+        hintsKeyName = k.trim();
+      } else {
+        System.err.println("selfsts advisor: unknown key " + k + ", using T");
+      }
+    }
   }
 
   /** How to draw the deck panel (the latest payload's {@code deck}), or null: none sent, hidden by its key, or no agent. */
@@ -270,7 +294,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
       wins |= m.win != null;
     }
     b.append(" | lines=").append(p.lines == null ? 0 : p.lines.size()).append(" color=").append(p.color.toString())
-        .append(" labels=").append(p.labels).append(wins ? " win=" + p.win.toString() : "").append(p.lost ? " lost" : "")
+        .append(" labels=").append(p.labels).append(wins ? " win=" + p.win.toString() : "").append(p.lost ? " lost" : "").append(p.hint ? " hint" : "")
         .append(p.log == null ? "" : " log=" + p.log.rows.size())
         .append(p.deck == null ? "" : " deck[" + p.deck.describe() + "]");
     return b.toString();
@@ -284,6 +308,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
       p.seq = o.get("seq").getAsLong();
       p.auto = o.has("auto") && o.get("auto").getAsBoolean();
       p.lost = o.has("lost") && o.get("lost").getAsBoolean();
+      p.hint = o.has("hint") && o.get("hint").getAsBoolean();
       if (o.has("screen")) {
         p.screen = o.get("screen").getAsString();
       }
@@ -439,16 +464,33 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     title.colors.add(autoplay ? "title" : "adv");
     title.texts.add("   " + keyName + (autoplay ? ": take over" : ": autoplay"));
     title.colors.add("dim");
+    if (!autoplay) {
+      title.texts.add("   " + hintsKeyName + (hintsShown ? ": hide hints" : ": show hints"));
+      title.colors.add("dim");
+    }
     float d = delay;
-    if (d >= 0.0F) {
+    if (autoplay && d >= 0.0F) {  // (the network's pace: said while it plays; with the hints' key the line would not fit)
       title.texts.add("   [ ]: delay " + delayText(d));
       title.colors.add("dim");
     }
     out.add(title);
-    if (p.lines != null && p.auto == autoplay) {
+    if (p.lines != null && p.auto == autoplay && (hintsShown || !p.hint)) {
       out.addAll(p.lines);
     }
     return out;
+  }
+
+  /** The advisor panel's lines as text (the check), or null: no panel. */
+  public static String panelText() {
+    List<HudOverlay.Line> lines = panel();
+    if (lines == null) {
+      return null;
+    }
+    StringBuilder b = new StringBuilder();
+    for (HudOverlay.Line l : lines) {
+      b.append(String.join("", l.texts)).append('\n');
+    }
+    return b.toString();
   }
 
   /**
@@ -495,6 +537,9 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
       if (inRun && live() && Gdx.input.isKeyJustPressed(deckKey)) {
         deckShown = !deckShown;
       }
+      if (inRun && live() && !autoplay && Gdx.input.isKeyJustPressed(hintsKey)) {
+        hintsShown = !hintsShown;
+      }
       if (inRun && live() && delay >= 0.0F && Gdx.input.isKeyJustPressed(slowerKey)) {
         delay = slower(delay);
       }
@@ -514,6 +559,10 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
         visible = false;
       }
       if (!referenceSet || print != reference || !stands(p)) {
+        visible = false;
+        return;
+      }
+      if (!hintsShown) {  // (after the reference is taken: hints shown again are held to the state they were made for)
         visible = false;
         return;
       }

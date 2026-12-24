@@ -647,10 +647,11 @@ the step rewards (the HP term, the floors' credit, the win's bonus), the discoun
 combat charges and the policy network's own V and W: the returns and the leaf values are still computed along the lines
 (`_expand`, `_resolve` as before) and **do not enter q**. *A line's value* (`_pw_close`, `_pw_values`), by how it closes:
 (1) **at a turn boundary** (the first decision whose turn exceeds the stop turn; at the ply bound's last ply a step that
-passed a turn; a fight won straight into another fight's first turn, ``close_on_win``: A20's first Act 3 boss into the
-second, whose "next map selection screen" lies beyond the second fight): ``sigmoid`` of V's logit at that row, float32, in
-**one pass per line set per call** over the set's closing rows (their tables copied out of each wave's block as the lines
-close, `_w_store_add`; identical rows evaluated once, `_w_net_call`: ``macro_w_net_pass="call"``'s machinery), only those
+passed a turn; a fight won straight into another fight's first turn, ``close_on_win``: none under the env's afterstate
+nodes, which put A20's first Act 3 boss's Proceed row before the second, so that line is case (4)): ``sigmoid`` of V's
+logit at that row, float32, in **one pass per line set per call** over the set's closing rows (their tables copied out
+of each wave's block as the lines close, `_w_store_add`; identical rows evaluated once, `_w_net_call`:
+``macro_w_net_pass="call"``'s machinery), only those
 rows; (2) **where it ends the run**: `_p_lines`' end rule, 1 if the Heart was killed there (``ep_stats.heart_killed``),
 else 0 (a death, the env's turn and decision caps, a stall, a forfeit, a keyless Act 3 victory); (3) **no value** (NaN:
 the world is left out of its root action's mean, nothing is invented) at an engine error and at an UNIMPLEMENTED cut; (4)
@@ -674,7 +675,7 @@ seeds** (common random numbers: the reward luck of a world's rerolls is shared b
 world's own draws are shared by all). ``combat_rerolls`` 0: no redraw, the line's own world: **the line itself walks on**,
 from its own slot (it stands just past the winning action) and its own closing row (its tables copied out of the wave's block
 as it closes, `_pw_close`), so nothing is replayed, copied in the pool or simulated twice (`_own_rows`; since 2026-12-21: before,
-a plain copy of the root was replayed to the same state, 39% of the moves rd9's play search simulated; the tests hold the two
+a plain copy of the root was replayed to the same state, 39% of the moves xxxxxx's play search simulated; the tests hold the two
 equal bit for bit, `_reroll_replay`). Why rerolls at all, when a determinized world gives its
 options the same rewards: luck cancels only between two lines that both leave the fight in that world; a line that wins
 carries its world's reward luck (2-3 points of W a world at hallways and elites) against a line that goes on and is valued
@@ -691,7 +692,7 @@ root value (``_errored``), as under ``macro_w_net``. *The score* is ``l + beta *
 reward units'). ``beta`` is the combat roots' scale alone wherever ``macro_beta`` is given (the macro roots' own, which
 follows ``beta`` only when None); with an out-of-combat kind searched beside the mode a None ``macro_beta`` is refused, so
 moving ``beta`` never moves the macro side's scale. ``last_root_value`` holds probabilities at the combat rows. **Refused,
-by name** (`_combat_v_setup`; eval.py's messages name its flags): one network without the other, ``combat_rerolls`` below
+by name** (`_combat_v_setup`; eval.py's messages name its flags): V without W, W alone under a short horizon, ``combat_rerolls`` below
 0 or without the mode; the exit term (``combat_exit="const_diff"``: pass ``"w"``; eval.py's ``--combat-exit w``) and the
 combat charges (pass none), the turn cost, the free-kill penalty and the trainer's bonus and tax setters (terms in the
 reward's units); the ply horizon and the second ply; the adaptive expansion (``combat_k_max``, ``combat_hard``'s
@@ -721,15 +722,24 @@ deviation of a line's copies' values, over the lines with two), ``reroll/replay_
 replay that did not reach the winning row, a copy the determinizer refused: both 0 by construction), ``reroll/s`` (each
 line set's seconds from its rerolls' start to their end: the sets' turns interleave, so the sum over the sets counts
 overlapping seconds and is no share of the call's wall); with
-``combat_hard`` each class's ``left_combat``. With `line_diag` each line's record gains ``how`` (`PW_HOW`), V's logits,
+``combat_hard`` each class's ``left_combat``. **Without V** (``combat_v_net`` None, ``combat_w_net`` given; the user,
+2026-12-24: the play search is a pair, the policy and W): the mode with lines that run to their fight's end, so only W and
+the end rule value them. Refused unless every class plays at least `COMBAT_NO_V_TURNS` (50) turns and `COMBAT_NO_V_PLIES`
+(400) plies. A20's first Act 3 boss is a won fight like any other: the env's afterstate nodes (required by the mode) put its
+Proceed row, out of combat, before the second boss, so the line walks on through the second boss to W or to its end. A fight
+won straight into another with no row between would walk on alike (a backstop, not reached under those nodes: left out
+instead, an option that wins such a fight would lose its wins and keep its deaths); ``combat_v/closed_on_win`` counts these. A line that still
+stops at a turn boundary (the horizon's last turn, the ply bound) has **no value** and is left out of its option's mean, as a
+line still open; ``combat_v/no_v`` counts them (a key of this case alone). Every line that closes otherwise has the value it
+has beside a V, bit for bit. With `line_diag` each line's record gains ``how`` (`PW_HOW`), V's logits,
 the rows V read and the rerolls' record. Unported in the bridge (`sts_bridge.search.unsearchable` refuses it by name;
 communication-mod-notes.md).
 
 **The sure roots of the combat search** (``combat_sure``, a dict ``{"above": P, "k": k}``; ``critic_rows --search-kw``'s key,
 play time only: no eval.py nor ``ppo.py`` flag, never a checkpoint's; None, the default, is the search above bit for bit;
 `parse_combat_sure`; the user, 2026-12-21: "only search when W(y) or V(x) <= 99%"): a combat root the policy already wins with
-probability above P is not searched. Under ``combat_v_net`` alone (a line's value is then a win probability; refused without
-it). *The probe* (`_sure_gen`, before the call's lines): each combat root's **greedy action** (the argmax of its masked
+probability above P is not searched. Under the win-probability mode alone (a line's value is then a win probability; refused
+without it). *The probe* (`_sure_gen`, before the call's lines): each combat root's **greedy action** (the argmax of its masked
 logits) on its root's first k worlds, its lines the class's own (its turns and ply bound, valued as every line of the class:
 with a horizon past the fight's end, by W at the next map selection screen, so V is not read); a root whose mean over the
 worlds with a value is **strictly above** P acts by the policy: its row of the score is the masked logits, it has no searched
@@ -737,7 +747,7 @@ q, it is flagged in ``last_unsearched`` (critic_rows records it as not searched)
 its K roots is determinized. A root at or below P, one without a valued world and one the determinizer refuses go on to the
 search **exactly as without the setting**: the same seeds (the probe reads the first k columns of the call's draw and draws
 nothing), so the same lines, q and score bit for bit where a row's pass does not depend on its batch; its greedy action's
-first k worlds are played twice. Why (runs/analysis/2026-12-21-search-design; the fight ladder of rd9, 23,535 decisions, every
+first k worlds are played twice. Why (runs/analysis/2026-12-21-search-design; the fight ladder of xxxxxx, 23,535 decisions, every
 line to the fight's end): two thirds of the fight decisions stand above 0.99 and hold four fifths of the search's plies, and
 the search's gain there is -0.04 (0.07) points a game of +9.3. k is at most every class's K. *Diagnostics:*
 ``combat_sure/roots`` (the roots probed), ``skipped``, ``lines``, ``plies``, ``p_sum`` over ``p_lines`` = ``p_mean`` (the
@@ -1849,10 +1859,14 @@ W_NET_CALL_ROWS = 65_536
 # (`Lookahead.line_diag`'s ``how``: not at all, by V at a turn boundary, by the end rule, by its rerolls); the salt of the
 # rerolls' seeds (`reroll_seeds`).
 COMBAT_V_EXTRA_PLIES = 8
+# The least turns and plies a combat line may play when the mode has W alone (no ``combat_v_net``): those of the play search
+# measured on 2026-12-21, whose lines reached V fewer than once in three million. The plies as much as the turns: a line cut at
+# its ply bound ends its turn there and has no value, and an option's mean over its short fights alone is no win probability.
+COMBAT_NO_V_TURNS, COMBAT_NO_V_PLIES = 50, 400
 COMBAT_REROLLS = 4
 PW_NONE, PW_V, PW_END, PW_REROLL = range(4)
 PW_HOW = ("none", "v", "end", "reroll")
-PW_UNITS = ("is a term in the reward's units: refused under combat_v_net (the win-probability mode of the combat search, whose "
+PW_UNITS = ("is a term in the reward's units: refused under combat_v_net and combat_w_net (the win-probability mode of the combat search, whose "
             "lines' values are win probabilities and nothing else)")
 REROLL_SALT = 0x5EED_4E40_11A5
 # One world for world-independent lines (``macro_one_world``; module docs of that name): the decision kinds whose roots run
@@ -2691,11 +2705,12 @@ class Lookahead:
     (`wnet.WNet`'s contract, or fits' checkpoint paths), V read at the combat lines' turn-boundary closes and W at the map
     selection screens the rerolls of a fight-winning line reach, and the rerolls N (4 when not given; 0: no redraw); a
     combat line's value, the combat roots' q and their improved root value are then win probabilities, ``beta`` their
-    scale; both networks are required together, and everything in the reward's units is refused beside them
+    scale; W is required, V only where lines may stop at a turn boundary (without it every class plays at least
+    `COMBAT_NO_V_TURNS` turns and `COMBAT_NO_V_PLIES` plies: the module docs' "Without V"), and everything in the reward's units is refused beside them
     (`_combat_v_setup`). ``combat_sure`` (None, the default: every combat root searched; ``{"above": P, "k": k}``,
     `parse_combat_sure`; ``critic_rows --search-kw``'s key, play time only): the sure roots of the combat search (module docs
     of that name): a combat root whose greedy action's lines on its first k worlds win with a mean probability above P acts by
-    the policy, unsearched; needs ``combat_v_net``, k at most each class's K. ``v_rows`` (``"all"``, the default: the search above bit for bit; ``"turn_start"``, ``ppo.py --v-rows
+    the policy, unsearched; needs ``combat_w_net``, k at most each class's K. ``v_rows`` (``"all"``, the default: the search above bit for bit; ``"turn_start"``, ``ppo.py --v-rows
     turn_start``: module docs "V at the turn starts only"): a combat line still open at its ply bound plays on to the turn
     boundary, so the lines read V at turn starts alone; needs ``horizon="turn"`` and ``depth`` 1. ``w_rows`` (``"all"``, the
     default; ``"map"``, ``ppo.py --w-rows map``: module docs "W at the map selection screens only"): a guard alone, the macro
@@ -3316,7 +3331,8 @@ class Lookahead:
         if w_judge is not None:
             self._judge_setup(w_judge, agent, chains, combat_exit, kinds, charges, refused={
                 "macro_w_net": macro_w_net is not None, "combat_exit_w_net": combat_exit_w_net is not None,
-                "combat_v_net": combat_v_net is not None, "macro_wp_log": bool(macro_wp_log), "macro_staged": staged is not None,
+                "combat_v_net": combat_v_net is not None, "combat_w_net": combat_w_net is not None,
+                "macro_wp_log": bool(macro_wp_log), "macro_staged": staged is not None,
                 "expert": expert is not None and float(expert.get("frac") or 0.0) != 0.0, "w_at_x0": bool(w_at_x0)},
                 waypoint=bool(macro_waypoint) and bool(macro_waypoint_map))
         # The combat charges (module docs "The combat charges"; `combat_charges`): a combat line's step that changes its
@@ -3517,22 +3533,19 @@ class Lookahead:
         # beside, is refused by name. None (the default): nothing below is read, the search of before bit for bit.
         self.combat_v_net, self.combat_w_net, self.combat_rerolls = None, None, 0
         self._cv_store, self._cv_distinct, self._reroll, self._pw_stats = {}, 0, None, {}
-        if combat_v_net is None:
-            if combat_w_net is not None:
-                raise ValueError("combat_w_net (the W network read at the map selection screens of a won fight's rerolls) is the "
-                                 "win-probability mode's: it needs combat_v_net")
+        if combat_v_net is None and combat_w_net is None:
             if combat_rerolls is not None:
                 raise ValueError(f"combat_rerolls {combat_rerolls!r} (the rerolls of a line that wins its fight inside the horizon) "
-                                 "is the win-probability mode's: it needs combat_v_net")
+                                 "is the win-probability mode's: it needs combat_w_net")
         else:
             self._combat_v_setup(combat_v_net, combat_w_net, combat_rerolls, held, hard, expert, macro_async, macro_beta)
         # The sure roots of the combat search (module docs of that name): a threshold on a win probability, read on worlds
         # every class's search draws.
         self.combat_sure = parse_combat_sure(combat_sure)
         if self.combat_sure is not None:
-            if combat_v_net is None:
+            if self.combat_w_net is None:
                 raise ValueError("combat_sure (the sure roots of the combat search) compares a root's win probability with its "
-                                 "threshold: it needs the win-probability mode (combat_v_net), whose lines' values are probabilities")
+                                 "threshold: it needs the win-probability mode (combat_w_net), whose lines' values are probabilities")
             least = int(combat_k) if hard is None else min(int(combat_k), hard["k"])
             if self.combat_sure["k"] > least:
                 raise ValueError(f"combat_sure: k {self.combat_sure['k']} (the probe's worlds, the first of the root's own) must be at "
@@ -3720,7 +3733,7 @@ class Lookahead:
         self.pool_skip_unused = pool_skip_unused
         self._pool_kw = {}
         if (pool_skip_unused and hasattr(env, "POOL_AUX") and readers.isdisjoint(env.POOL_AUX)
-                and not self.macro_world_check and self.combat_v_net is None
+                and not self.macro_world_check and self.combat_w_net is None
                 and self.macro_w_net is None and self.exit_w is None):
             self._pool_kw = {"auxiliary": False}
         self._order = list(dict.fromkeys(first + aux + self.names + list(self.schema.obs_tables) + list(self.schema.ring_tables)))
@@ -3800,7 +3813,8 @@ class Lookahead:
         the pool's output block (``held``); the helper `Lookahead` of the rerolls (`_reroll_gen`): this search's settings
         with the one room close and ``combat_w_net`` as its second W, on the same env and policy."""
         s = self.settings
-        mode = "combat_v_net (the win-probability mode of the combat search: a combat line's value is a win probability)"
+        mode = (f"{'combat_w_net' if v_net is None else 'combat_v_net'} (the win-probability mode of the combat search: a combat "
+                "line's value is a win probability)")
         for name, net in (("combat_v_net", v_net), ("combat_w_net", w_net)):
             if net is not None and not (isinstance(net, (str, os.PathLike)) or callable(net)):
                 raise ValueError(f"{name} must be a module net(obs) -> logits [B] (`wnet.WNet`'s contract), or a fit's checkpoint "
@@ -3814,6 +3828,12 @@ class Lookahead:
                              f">= 0 (0: no redraw, the line's own world), not {rerolls!r}")
         if self.horizon != "turn":
             raise ValueError(f"{mode} reads V at a turn boundary: it needs horizon='turn', not {self.horizon!r}")
+        turns = min(self.horizon_turns, self.horizon_turns if hard is None else hard["turns"])
+        plies = min(self.max_plies, self.max_plies if hard is None else hard["plies"])
+        if v_net is None and (turns < COMBAT_NO_V_TURNS or plies < COMBAT_NO_V_PLIES):
+            raise ValueError(f"{mode} without combat_v_net has no value for a line that stops at a turn boundary: its lines must run "
+                             f"to their fight's end, horizon_turns (and combat_hard's turns) at least {COMBAT_NO_V_TURNS}, not {turns}, "
+                             f"and max_plies (and combat_hard's plies) at least {COMBAT_NO_V_PLIES}, not {plies}; or give combat_v_net")
         if self.depth != 1:
             raise ValueError(f"{mode} has no second ply: depth must be 1, not {self.depth}")
         if self.combat_exit != "w":
@@ -3863,7 +3883,7 @@ class Lookahead:
             return net
 
         self.combat_v_net, self.combat_w_net, self.combat_rerolls = load(v_net), load(w_net), int(n)
-        self._cv_names = list(getattr(self.combat_v_net, "tables", None) or self.names)
+        self._cv_names = [] if v_net is None else list(getattr(self.combat_v_net, "tables", None) or self.names)
         for name, tabs in (("combat_v_net", self._cv_names), ("combat_w_net", list(getattr(self.combat_w_net, "tables", None) or self.names))):
             if [t for t in tabs if t not in held]:
                 raise ValueError(f"{name} reads the tables {[t for t in tabs if t not in held]}, which are not tables of the "
@@ -4062,7 +4082,7 @@ class Lookahead:
         (`rewards.elite_bonus_exit_refusal`: V's leave value ``c_w * W(y')`` would carry the elite wins ahead)."""
         if not b >= 0:
             raise ValueError(f"the elite bonus is a bonus: need b >= 0, not {b}")
-        if b and self.combat_v_net is not None:
+        if b and self.combat_w_net is not None:
             raise ValueError(f"the elite bonus {PW_UNITS}")
         why = elite_bonus_exit_refusal(self.chains, self.combat_exit) if b else None
         if why:
@@ -4109,7 +4129,7 @@ class Lookahead:
             raise ValueError(f"{what} is three values >= 0, not {v}")
         if not v.any():
             return None
-        if self.combat_v_net is not None:
+        if self.combat_w_net is not None:
             raise ValueError(f"{what} {PW_UNITS}")
         why = milestone_exit_refusal(self.chains, self.combat_exit, ahead)
         if why:
@@ -4168,7 +4188,7 @@ class Lookahead:
         too. 0: none (nothing read)."""
         if not t >= 0:
             raise ValueError(f"the hallway potion tax is a cost's size: need t >= 0, not {t}")
-        if t and self.combat_v_net is not None:
+        if t and self.combat_w_net is not None:
             raise ValueError(f"the hallway potion tax {PW_UNITS}")
         if t and (fights is None or len(fights.hall) != self.n):
             raise ValueError(f"the hallway potion tax needs the trainer's hallway tracker over this search's {self.n} envs, not {fights!r}")
@@ -4551,7 +4571,7 @@ class Lookahead:
         if self.macro_w_net is not None and not self.macro_wp_log and wave[0] == "macro":
             # The second W at the one room close: each row's episode end (`_line_ends`; the log's column, set below with it)
             w["heart"] = done & (block["ep_stats"][:k, self._col_heart] > 0)
-        if self.combat_v_net is not None and wave[0] != "macro":
+        if self.combat_w_net is not None and wave[0] != "macro":
             # The win-probability mode of the combat search (module docs): each row's episode end, for the end rule (`_pw_close`)
             w["heart"] = done & (block["ep_stats"][:k, self._col_heart] > 0)
         if self.macro_wp_log and wave[0] == "macro":
@@ -5233,7 +5253,7 @@ class Lookahead:
         win-probability mode (``combat_v_net``) no closed line's logits or value are read (V, W and the end rule value it,
         `_pw_values`), so those rows are left out whatever ``pool_skip_unused``: the open lines' rows are a sub-batch of their
         own either way, so what is read stays bit for bit."""
-        wp = getattr(self, "combat_v_net", None) is not None
+        wp = getattr(self, "combat_w_net", None) is not None
         if not (wp or getattr(self, "pool_skip_unused", False)):
             return {}
         replaces_w = wp or getattr(self, "exit_snap", None) is not None or getattr(self, "exit_c", False)
@@ -5271,7 +5291,7 @@ class Lookahead:
         # Only subsequent plies, and only when every turn-zero child closes
         # the line. The first wave still needs its own final values here.
         exit_prices = []
-        if skip and self.exit_snap is not None and self.exit_w is None and self.combat_v_net is None:
+        if skip and self.exit_snap is not None and self.exit_w is None and self.combat_w_net is None:
             skip["defer_exit"] = True
         # The boundary (module docs "The combat horizon of N turns"): a line closes at the first
         # decision whose turn exceeds ``stop_turn``, the root's plus N - 1 (N 1: the root's own).
@@ -5303,7 +5323,7 @@ class Lookahead:
         # The win-probability mode (module docs "The win-probability mode of the combat search"): the lines' record (how
         # each closed, its actions, the rows V reads), wave 1's closes; the plies past the bound (none without the mode).
         pv = None
-        if self.combat_v_net is not None:
+        if self.combat_w_net is not None:
             pv = self._pw_begin(g, par, act, root_turn, root_ids, root_det, P + COMBAT_V_EXTRA_PLIES)
             self._pw_close(pv, g, w1, np.flatnonzero(~open_), np.arange(len(par)), 0)
         # V at the turn starts only (module docs of that name): a line open at the bound plays on, each further ply as the
@@ -5488,7 +5508,7 @@ class Lookahead:
         plies past the bound; at ``combat_rerolls`` 0 ``own``, the lines that won their fight as they closed (their lines,
         slots and rows: `_pw_close`, `_own_rows`), None at N >= 1 (their rerolls start before the winning action)."""
         if root_ids is None or root_det is None:
-            raise RuntimeError("combat_v_net: a line that wins its fight is replayed from its root slot and rerolled with seeds "
+            raise RuntimeError("combat_w_net: a line that wins its fight is replayed from its root slot and rerolled with seeds "
                                "from its world's: pass root_ids and root_det")
         L = len(par)
         self._cv_store.pop(g, None)  # (a call that raised mid-way leaves its rows: dropped)
@@ -5509,16 +5529,20 @@ class Lookahead:
         its row, every table, are kept for the walk that goes on from them); every other close
         is a turn boundary (the first decision past the stop turn, the bound's turn pass, a fight won straight into
         another's first turn) and takes V: the row's tables (the V network's own) are copied out of the wave's block now,
-        while it holds them (the next wave on line set ``g`` overwrites it)."""
+        while it holds them (the next wave on line set ``g`` overwrites it). Without a V network a fight won straight into
+        another is a won fight (the rerolls value it), any other turn boundary has no value (module docs "Without V")."""
         if len(c) == 0:
             return
         ls = lines[c]
         err, done = w["err"][c], w["done"][c]
         out = (w["turn"][c] == 0) & (pv["root_turn"][ls] > 0) & ~done & ~err
+        has_v = self.combat_v_net is not None
+        if not has_v:  # (a fight won straight into another walks on to W as every won fight; any other turn-boundary close has no value)
+            out |= self._won_on(w)[c] & ~done & ~err
         end = done & ~err
         v = ~done & ~err & ~out
-        pv["how"][ls] = np.where(err, PW_NONE, np.where(done, PW_END, np.where(out, PW_REROLL, PW_V)))
-        pv["reason"][ls] = np.where(err, ERROR, np.where(done, OTHER, np.where(out, FIGHT_END, ONE_ROOM)))
+        pv["how"][ls] = np.where(err, PW_NONE, np.where(done, PW_END, np.where(out, PW_REROLL, PW_V if has_v else PW_NONE)))
+        pv["reason"][ls] = np.where(err, ERROR, np.where(done, OTHER, np.where(out, FIGHT_END, ONE_ROOM if has_v else CEILING)))
         pv["end_out"][ls[end]] = w["outcome"][c[end]]
         pv["end_heart"][ls[end]] = w["heart"][c[end]]
         pv["win_ply"][ls[out]] = ply
@@ -5528,6 +5552,9 @@ class Lookahead:
         if self.line_diag and out.any():  # (the diagnostic's copy of the winning rows: every table of the block)
             tabs = self._blocks[g].np
             pv.setdefault("win_rows", []).append((ls[out], {name: a[c[out]] for name, a in tabs.items()}))
+        if not has_v:
+            pv["no_v"] = pv.get("no_v", 0) + int(v.sum())
+            return
         rows = c[v]
         if len(rows):
             blk = self._blocks[g]
@@ -5565,7 +5592,7 @@ class Lookahead:
             p[re] = p_re
         valued = ~np.isnan(p)
         pv["v_logit"], pv["v_lines"] = wz, v_lines
-        for key, x in (("lines", L), ("rows", len(v_lines)), ("closed_on_win", (closed_win & (how == PW_V)).sum()),
+        for key, x in (("lines", L), ("rows", len(v_lines)), ("closed_on_win", (closed_win & (how == (PW_V if self.combat_v_net is not None else PW_REROLL))).sum()),
                        ("won", ps["macro/p_won"]), ("lost", ps["macro/p_lost"]), ("rerolled", len(re)),
                        ("out/error", ps["macro/p_out/error"]), ("out/unimplemented", ps["macro/p_out/unimplemented"]),
                        ("out/act_end", ps["macro/p_out/act_end"]), ("out/open", len(still)),
@@ -5573,6 +5600,8 @@ class Lookahead:
                        ("p_sum", p[valued].sum(dtype=np.float64)), ("p_lines", valued.sum()),
                        ("open_at_bound", pv["open_at_bound"]), ("extra_plies", pv["extra_plies"]), ("extra_forced", pv["extra_forced"])):
             add(f"combat_v/{key}", x)
+        if self.combat_v_net is None:  # (the lines that stopped at a turn boundary, left without a value: long horizons make them rare)
+            add("combat_v/no_v", pv.get("no_v", 0))
         return p
 
     def _reroll_gen(self, pv: dict, g: int, re: np.ndarray):
@@ -5761,9 +5790,12 @@ class Lookahead:
             # _actions already waited for this wave, including its logits. Other lines' newer passes can
             # be in flight behind it. Only wait on the small replacement argmax here. The blocking copy
             # keeps cur and its logits alive until the side stream finishes reading them.
-            if cur["logits"].is_cuda and self._kill_stream is None:
-                self._kill_stream = torch.cuda.Stream(device=cur["logits"].device, priority=-1)
-            with torch.cuda.stream(self._kill_stream):
+            side = contextlib.nullcontext()  # (not torch.cuda.stream(None): with MPS it raises)
+            if cur["logits"].is_cuda:
+                if self._kill_stream is None:
+                    self._kill_stream = torch.cuda.Stream(device=cur["logits"].device, priority=-1)
+                side = torch.cuda.stream(self._kill_stream)
+            with side:
                 km_t = self._to_dev(km[~pol_in])
                 lg = cur["logits"][self._to_dev(sel[r].astype(np.int64))]
                 a[r] = torch.where(km_t, lg, torch.full_like(lg, -1e9)).argmax(-1).cpu().numpy()
@@ -7660,7 +7692,7 @@ class Lookahead:
         lines' values are win probabilities, NaN where a line has none, and a root action's q the mean over its worlds
         that have one (NaN with none: `_improve_gen` fills it)."""
         W = len(worlds)
-        pw = self.combat_v_net is not None
+        pw = self.combat_w_net is not None
         if W == 1:
             par_l, act_l = par, act
         else:
@@ -8055,7 +8087,7 @@ class Lookahead:
             if penalized:
                 (pen_t,) = self._h2d(torch.float32, pen)
                 qfull[par_t, act_t] -= self.fk_penalty * pen_t
-        if self.combat_v_net is not None:
+        if self.combat_w_net is not None:
             # The win-probability mode (module docs "The win-probability mode of the combat search"): a root action none of
             # whose worlds has a value (every line errored, was cut or stayed open) takes the mean of its root's other
             # actions' q (no information: its score against them is its prior's), 0 at a root without one, and is left out
@@ -8110,7 +8142,7 @@ class Lookahead:
             self.last["closed_on_win"] = float(self._closed_win.sum())
         if getattr(self, "v_turn_start", False):  # V at the turn starts only: the lines that played on past their ply bound
             self.last.update({k: self._bound_stats.get(k, 0.0) for k in ("open_at_bound", "bound_plies", "open_past_bound")})
-        if self.combat_v_net is not None:
+        if self.combat_w_net is not None:
             # The win-probability mode (module docs): the call's counts (``combat_v/*``, ``reroll/*``: the line sets' sums),
             # the rows V's passes ran (the distinct ones) and the root actions without a valued world.
             self.last.update({**self._pw_stats, "combat_v/run": float(self._cv_distinct), "combat_v/unvalued_options": float(err_opt.sum()),
@@ -8146,7 +8178,7 @@ class Lookahead:
                     f"{name}/q_gain_sum": float(gain[on].sum()), f"{name}/agree_sum": float(agree[on].sum()),
                     f"{name}/expanded_roots": float(roots2), f"{name}/expanded_lines": float(lines2),
                     # (the win-probability mode alone: the class's lines that left their fight alive, valued by their rerolls)
-                    **({f"{name}/left_combat": float(sum(o["left"] for o in outs_c))} if self.combat_v_net is not None else {}),
+                    **({f"{name}/left_combat": float(sum(o["left"] for o in outs_c))} if self.combat_w_net is not None else {}),
                 })
         self._combat = (qfull, legal)
         if err_opt.any():

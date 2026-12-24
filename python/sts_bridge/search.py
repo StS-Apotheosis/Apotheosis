@@ -1232,7 +1232,7 @@ def unsearchable(kw: dict, meta: dict | None = None) -> str | None:
     name), W trained at the map selection screens alone (``w_rows`` ``map``, ``ppo.py --w-rows map``: this search's macro lines
     read W at the next fight's first decision; refused by name, as the one room close such a run trains with is), and the
     win-probability mode of
-    the combat search (``combat_v_net``, eval.py's ``--search-combat-v-net``: refused by name; `sts_train.search`'s module
+    the combat search (``combat_v_net``, ``combat_w_net``, eval.py's ``--search-combat-v-net``: refused by name; `sts_train.search`'s module
     docs of that name). So is the staged macro search
     (``macro_staged``, ``critic_rows --search-kw``'s key, never an export's own: refused by name; `sts_train.search`'s module
     docs "The staged macro search"). ``w_at_x0`` False without
@@ -1278,9 +1278,10 @@ def unsearchable(kw: dict, meta: dict | None = None) -> str | None:
     if kw.get("macro_w_net"):
         return (f"the second W at the one room close (macro_w_net {kw.get('macro_w_net')!r}, eval.py --search-macro-w-net: a second "
                 "network values the macro lines as win probabilities): unported in the bridge, which holds one network")
-    if kw.get("combat_v_net"):
-        return (f"the win-probability mode of the combat search (combat_v_net {kw.get('combat_v_net')!r}, eval.py "
-                "--search-combat-v-net: a second and a third network value the combat lines as win probabilities, a won fight "
+    if kw.get("combat_v_net") or kw.get("combat_w_net"):
+        return (f"the win-probability mode of the combat search (combat_v_net {kw.get('combat_v_net')!r}, combat_w_net "
+                f"{kw.get('combat_w_net')!r}, eval.py --search-combat-v-net, --search-combat-w-net: networks of their own value "
+                "the combat lines as win probabilities, a won fight "
                 "by rerolls played to the next map selection screen): unported in the bridge, which holds one network")
     if kw.get("macro_one_room"):
         return ("the one room close (macro_one_room, eval.py --search-macro-one-room 1: a line plays its room out and closes at the "

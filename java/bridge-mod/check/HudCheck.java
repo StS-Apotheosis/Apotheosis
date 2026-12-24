@@ -215,11 +215,35 @@ public class HudCheck {
         && "0 s".equals(Advisor.delayText(0.0F));
     System.out.println("advisor delay: " + (delayOk ? "adopted from the first payload that carries one, stepped along 0, 0.25, 0.5, 1, 2 s"
         : "FAILED: delay " + Advisor.delay + " latest " + Advisor.latestText()));
+    // Version 26: the hints. A payload whose lines are the network's recommendation ("hint") shows them only while the
+    // hints are on, one whose lines are not (why there is none) always; the title names the key while the human plays.
+    boolean autoplay = Advisor.autoplay;
+    Advisor.autoplay = false;
+    boolean hintsOk = true;
+    for (int n = 9; n <= 10; n++) {
+      send(port, "{\"adv\":{\"seq\":" + n + (n == 9 ? ",\"hint\":true" : "") + ",\"auto\":false,\"marks\":[],\"lines\":[[[\"Bash\",\"adv\"]]]}}");
+      long hintEnd = System.nanoTime() + 3_000_000_000L;
+      while (!String.valueOf(Advisor.latestText()).startsWith(n + " ") && System.nanoTime() < hintEnd) {
+        Thread.sleep(20);
+      }
+      Advisor.hintsShown = true;
+      String with = String.valueOf(Advisor.panelText());
+      Advisor.hintsShown = false;
+      String without = String.valueOf(Advisor.panelText());
+      Advisor.hintsShown = true;
+      hintsOk &= with.contains("T: hide hints") && with.contains("Bash") && without.contains("T: show hints")
+          && without.contains("Bash") == (n == 10) && !with.contains("delay");
+    }
+    Advisor.autoplay = true;
+    hintsOk &= !String.valueOf(Advisor.panelText()).contains("hints") && Advisor.panelText().contains("[ ]: delay");
+    Advisor.autoplay = autoplay;
+    System.out.println("advisor hints: " + (hintsOk ? "the recommendation's lines hidden and shown, every other line kept"
+        : "FAILED: " + Advisor.panelText() + " latest " + Advisor.latestText()));
     String reply = replyCheck();
     System.out.println("reply: " + (reply == null
         ? "the side values are a string in the map handed to CommunicationMod, and its own Gson (com.autoplay.gson) writes them as a JSON string, null members kept"
         : "FAILED: " + reply));
-    System.exit(ok && delayOk && reply == null ? 0 : 1);
+    System.exit(ok && delayOk && hintsOk && reply == null ? 0 : 1);
   }
 
   // ---- render: the W panel drawn through java.awt from WPanel's layout --------------------------------------------
