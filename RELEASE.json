@@ -1,13 +1,13 @@
 {
   "made_by": "tools/release/make_public.py",
-  "commit": "e97916a87eb4113fe6ab72ce5b0db1b45176200e",
+  "commit": "94c41fdae2d270374f7f679fc4d7327edc9fb061",
   "dirty": [],
-  "made_at": "2026-12-24T13:40:03Z",
-  "version": "1.8.0",
+  "made_at": "2026-12-25T03:00:55Z",
+  "version": "1.8.1",
   "github": "StS-Apotheosis/Apotheosis",
   "placeholder": false,
-  "wheel_url": "https://github.com/StS-Apotheosis/Apotheosis/releases/download/v1.8.0",
-  "engine_digest": "e8db780ec9bb30856fe5a8c8e8f6b4250ac77d793578555e807d777b55c101ed",
+  "wheel_url": "https://github.com/StS-Apotheosis/Apotheosis/releases/download/v1.8.1",
+  "engine_digest": "003f14d3fa64737f8d9d72a26cf775bbbe29492ead152e830a268acb7bc3024a",
   "models": {
     "pi3c10": {
       "source": "pi3c10_1795090177",
@@ -49,7 +49,7 @@
   "play": {
     "ironclad": "pi3c10"
   },
-  "networks_sha256": "c93cd2dc9525abf25574c7a7ce9f17959ce0b26af6a37569363cae85ee3ee0d7",
+  "networks_sha256": "57361d7bad524a8a05caf7af952df0f25ffe57782c5f604a29700704bd35972c",
   "files": {
     ".cargo/config.toml": "a843e750c78ed957fe2f84209efa4fd478a2e1167af02c4cb1e1d80ca82b2dd4",
     ".github/workflows/wheels.yml": "8c5c975f943be3de6cff6ffdcfbf2e3b8a2cdeb8f802be3f738ab6215c514320",
@@ -59,7 +59,7 @@
     "Cargo.toml": "57da3fceb9d6c63e304beaad7ef1e23efe2e2de36594ce1c8cd7449b572bdcfd",
     "LICENSE": "c6bfb282ce6b8eb2a5b97f9a3f8571616896b895a12344c17987d5139bdbad36",
     "NOTICE.md": "c66e942881ba8c32b00e93453dd05391293a0407611a7798da6dfd24cb9cf42c",
-    "README.md": "9f2cb947ab60b014f67aece319817e038ff87f649ae4911f5653d076986ea69b",
+    "README.md": "f1bd3ed60aebcc6c8e09a97a76bc2e445ff051eeca63ffe7d329dd18d0fae602",
     "crates/sts-engine/Cargo.toml": "1e4e0556d5fbb33926e1472dd3e800e419836682183350752526ab6afa81c70d",
     "crates/sts-engine/clippy.toml": "f882d39be7d68edcbea52dfb35e8785fc3efd8153d56bbefe7caf4002e70c920",
     "crates/sts-engine/src/actions/clear_card_queue_action.rs": "de4b809554afa3464b0110e6836e7b252337d258f8a69c0ebc9a91897683d451",
@@ -1325,7 +1325,7 @@
     "data/profile/profile.sha256": "7e263085eb9755691615f189755716c15ce13a52d1ef5cf4bf3451bf9e7b4061",
     "engine/LICENSE": "c6bfb282ce6b8eb2a5b97f9a3f8571616896b895a12344c17987d5139bdbad36",
     "engine/NOTICE.md": "c66e942881ba8c32b00e93453dd05391293a0407611a7798da6dfd24cb9cf42c",
-    "engine/pyproject.toml": "6693942aa561bb758b9565ac2cac7c019152841f3db71ba37a9134ec19bc5a98",
+    "engine/pyproject.toml": "ca9f19b88dea7cf8db037880e48d5bd45f05bcaa84e0fceb3bd57f30781d4651",
     "engine/python/sts_env/__init__.py": "060d213be60f01119b50170d4b455969397a90a391afef1737ff7a73bfeeecc4",
     "engine/python/sts_env/layout.py": "3567270c7a06ee497989fc4858b009c91f5db5f83957aca97e495ee2867ed7c4",
     "engine/python/sts_env/paths_ref.py": "d2f21e718c36776d6b8764cbf48141b1b5fbfd0636127917b7a3a5fc26ff6b45",
@@ -1365,8 +1365,8 @@
     "java/canon/src/selfsts/canon/Fields.java": "66662c17f5a14ecb085bbb6b90fdafb5a858280eaf95eba123e393c812850886",
     "java/canon/src/selfsts/canon/Json.java": "b043b9d7599c43f54c3409c79ddf84905007c5631a9844509af474207ac99d82",
     "java/canon/src/selfsts/canon/R.java": "07f39020866c290a4bd35406871a00009f1ba20b0f766c91bba8b34a0bdfe6a3",
-    "mod/SelfStsBridge.jar": "8f298d1eb0d91b397f2052035de4a231d37222a2f8f38c0456b927827125559e",
-    "mod/SelfStsLaunch.jar": "98cc04f9f80f4bd3e57f87c41c8c5dc86641782d76147f2a0acc99d29f1037d7",
+    "mod/SelfStsBridge.jar": "119e034777f8fd71ab39fa54b4301a59a66ff2d54c0406cb49faf4188ef1db61",
+    "mod/SelfStsLaunch.jar": "680946667648adf7a9f5e8dd2daf81d94d89610e0bc506c6284497f9ff168c5c",
     "models/pi3c10/agent.json": "226ba17115712bf5419be34117cd9790858f21f42f86ebe576f33b794f029cfd",
     "models/pi3c10/agent.npz": "c2013b6a9f78f9ae303b4f5d781064c20a7915caa0cbe88c8f6d22eff7f91a65",
     "models/pi3c10/parity.npz": "0a9140e0a1e6bdc475ca85feab4c08a307e6730406556a5c9475b71a8c207d80",
@@ -1379,15 +1379,15 @@
     "models/w_p3c10/parity.npz": "764876c3271bdcc0aa3256f3371469e775de3e0b3da09d017376713d2f1b41ed",
     "play": "06544abfcb888daefdb3e827ce31610f44d1538be3fb74a0bb154d5469fa0cd7",
     "play.cmd": "325b4e2137ea22a68013c0c5bf1ee7a653a943aadcf565d905a6288e42fcc573",
-    "pyproject.toml": "fe681408612adf651b51d1b27d6fce5d84768b828a4610b481f8c02039b7c54f",
+    "pyproject.toml": "6761899c3a58b96bcfa3285a6cd7b943342abf4d8199abaf826843aceb228229",
     "python/sts_bridge/__init__.py": "8ac3ecfe3c2e0902e60909793fd97f4d2b1688cd95ad68f42ad056a8af58a5d5",
     "python/sts_bridge/advisor.py": "db1b0c781f273a7340aa2f5981d304e3aa1303393776b263cca6ab84f17124e5",
-    "python/sts_bridge/agent.py": "45725e9959ddcb122ed61737544c6816ec07350fd7d4b1d9f256134ce490a3f0",
+    "python/sts_bridge/agent.py": "5c2dadd981fed56ddf70fd814af298a732d756a1668b07344af4466b72e745f0",
     "python/sts_bridge/batch.py": "d3cab322da3cc235a7a1d1f83c831e29a31342ac23b42b047c2e09c8f8fbf52e",
     "python/sts_bridge/compare.py": "7a4dd3f1b4610d92aa10c1d97038c2c135470ace66ab4d4bb5c9ad486f6aa8a9",
     "python/sts_bridge/gamedir.py": "c860b9f0eb9ef8c3b35cf5ef48cd62718e1e31228d7299493b73976debd60d8e",
     "python/sts_bridge/labels.py": "e0b41bff03938df730606aaf1163f9c360be01894208a514deefc1e33d0d3e21",
-    "python/sts_bridge/launch.py": "05a24ff44a46506bb67bee520bf2f51038dcf895ffc29fc75a315fe171a82e87",
+    "python/sts_bridge/launch.py": "c8e227daac8d16ad10be0328bd19786f69427757d288781e102aadce56dad24a",
     "python/sts_bridge/mirror.py": "6cd5d54018a5e85baa35a33f2a356e2209af6f242f8878f1f6d03b2578dc920a",
     "python/sts_bridge/net.py": "a66540a13b79a293fce1e645e0f3caf2e64e11a69e5bace3a37b1ffff0552ecf",
     "python/sts_bridge/networks.json": "64f31b2e42506e5ad4cb32173bb4fa986c5db3ca95396cf6857cee26a9a632a9",
@@ -1447,7 +1447,6 @@
     "python/sts_train/valuedist.py": "8a8dc128a216222227126774818d6cbcef74c4ea9735b711d4b15b35407b2b74",
     "python/sts_train/wnet.py": "47d50ffbc9bf21cf9d7e48d1ae2ded29ad28e0eaee5dd1402b513027883a23eb",
     "rust-toolchain.toml": "0281bec260b4ac722236e7a93269ddef40fadace29781731865514aa445f47b0",
-    "setup_game.py": "a4a556a1f104767f501ff5e305fb3ef1bf2bd0ac041bf982df3e36e860c86966",
-    "uv.lock": "da6aa4d9cc18f1e2d03c093786636219f9e3e201569bb1a65792bc4b938eaa69"
+    "setup_game.py": "a4a556a1f104767f501ff5e305fb3ef1bf2bd0ac041bf982df3e36e860c86966"
   }
 }

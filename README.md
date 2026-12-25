@@ -194,6 +194,12 @@ prints the run as a table: each floor, the choices made, HP, gold, and the win p
 `runs/bridge/<name>_<time>/`: `summary.txt` (that table), `messages.ndjson` (every message between the game and the
 agent), `agent.log` and `game.log`.
 
+If the game freezes while the network plays, it is closed after 10 minutes in which nothing was played (30 minutes with
+`--search`, 2 hours where the search runs on the CPU); `--idle-timeout SECONDS` changes that, 0 turns it off. The clock
+stands still while you play (P, `--advise`). For a loop that plays run after run: `./play` returns once the game is closed,
+with exit code 0 when the run was won, lost or cut short as a stalemate (`TRUNCATED`, which counts as a loss). In a Windows
+batch file, write `call play` or the loop stops after one run.
+
 **Don't click in the game window while the network plays.** The agent drives the game through CommunicationMod, and a
 click of yours can end the run. To take over, press P.
 

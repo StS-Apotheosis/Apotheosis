@@ -152,6 +152,11 @@ TIMEOUT = {"act": 600.0, "run": 10800.0}
 ADVISE_TIMEOUT = 43200.0
 # The default --timeout under --search full (one A20 heart run took ~67 min of search on an M1 Max's GPU; the CPU is slower).
 SEARCH_FULL_TIMEOUT = 86400.0
+# The default --idle-timeout (`IdleWatch`): no engine input for this long and the game is closed (the user, 2026-12-24: a
+# stream's loop starts the next run only once the game is gone). A decision takes well under a second without the search; the
+# full search's slowest in a whole run on an M1 Max was 87 s; on a CPU it is several times slower, how much was not measured.
+# The longest wait by design, Secret Portal's gate without the mod's `portal_open` (above), is about 5 minutes.
+IDLE_TIMEOUT = {"greedy": 600.0, "search": 1800.0, "search_cpu": 7200.0}
 
 # The advisor's style file, relative to the checkout's root (optional; `sts_bridge.advisor`): read again whenever it
 # changes, so the marks' look can be tuned while the game runs.
@@ -896,6 +901,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                          "bridge as before heart runs (default: heart runs, the final act on)")
     ap.add_argument("--timeout", type=float, default=None,
                     help=f"seconds before the game is closed (default {TIMEOUT['run']:.0f}, {TIMEOUT['act']:.0f} with --act1)")
+    ap.add_argument("--idle-timeout", type=float, default=None, metavar="SECONDS",
+                    help="close the game when nothing has been played for this long, a frozen game say, however long the run "
+                         f"has been (default {IDLE_TIMEOUT['greedy']:.0f}; {IDLE_TIMEOUT['search']:.0f} with a --search, "
+                         f"{IDLE_TIMEOUT['search_cpu']:.0f} where --search full runs on the CPU; 0: never). Off while you play "
+                         "(P, --advise); with --keep-open the launch ends and the game stays")
     ap.add_argument("--keep-open", action="store_true", help="leave the game running after the result")
     ap.add_argument("--verbose-game-log", action="store_true",
                     help="CommunicationMod logs every message it sends and receives into game.log (its 'verbose' option; "
@@ -1068,7 +1078,54 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         args.timeout = ADVISE_TIMEOUT if args.advise else TIMEOUT["act" if args.act1 else "run"]
         if args.search == "full":  # (a search run lasts hours on a slow device: fake_game's cap for it, 24 h)
             args.timeout = max(args.timeout, SEARCH_FULL_TIMEOUT)
+    if args.idle_timeout is not None and not args.idle_timeout >= 0:
+        ap.error("--idle-timeout takes a number of seconds (0: never)")
     return args
+
+
+def idle_limit(given: float | None, job: dict, ready: str = "") -> float:
+    """The run's ``--idle-timeout`` in seconds (0: never): ``given``, else `IDLE_TIMEOUT`'s by the job's search and the device
+    it runs on (``ready``: `search_check`'s line). Never in a mode that writes no steps, and by default not where
+    ``--predict`` searches the whole run before its first step."""
+    if job.get("mode") != "shadow":
+        return 0.0
+    if given is not None:
+        return given
+    if job.get("search") in (None, "off"):
+        return IDLE_TIMEOUT["greedy"]
+    if job.get("predict"):
+        return 0.0
+    return IDLE_TIMEOUT["search_cpu" if job["search"] == "full" and " on cpu " in ready else "search"]
+
+
+class IdleWatch:
+    """Whether a run stands still (``--idle-timeout``): no engine input written to ``steps.ndjson`` for ``limit`` seconds,
+    whatever the reason (the game frozen or gone quiet, still at its main menu, the agent hung), while the network plays.
+    While a human holds the run (the agent's marker ``held``, `agent.Link`) the clock stands at 0. The clock is the launch
+    loop's own: one look adds at most `STEP` seconds, so a computer that slept has not idled. ``limit`` 0: never."""
+
+    STEP = 5.0
+
+    def __init__(self, out: Path, limit: float, clock=time.monotonic):
+        self.steps, self.held, self.limit, self.clock = out / "steps.ndjson", out / "held", limit, clock
+        self.size, self.idle, self.t = 0, 0.0, clock()
+
+    def over(self) -> bool:
+        now = self.clock()
+        dt, self.t = min(now - self.t, self.STEP), now
+        try:
+            held = self.held.exists()
+        except OSError:  # (it cannot be read: as if a human held the run)
+            held = True
+        try:
+            size = self.steps.stat().st_size
+        except OSError:  # (not there yet: the game is starting)
+            size = 0
+        if size != self.size or held:
+            self.size, self.idle = size, 0.0
+            return False
+        self.idle += dt
+        return 0 < self.limit < self.idle
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1323,6 +1380,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[launch] {spaced_message(spaced)}", flush=True)
         return 2
     agent = agent_command(out / "job.json", agent_python)
+    ready = ""
     if job.get("search") == "full":
         # The full search built before the game starts, as the agent will build it (`search_torch.check`, in the search's
         # own interpreter): a setup that cannot run it stops here, never a run that plays on without it.
@@ -1332,6 +1390,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[launch] --search full cannot run, so the game does not start:\n{line}", flush=True)
             return 2
         print(f"[launch] {line}", flush=True)
+        ready = line
     pinned = tuple(int(x) for x in json.loads((root / "data/profile/profile.json").read_text())["display_config"][:2]) \
         if args.window == "default" else None
     sized = gamedir.prepare(game, files, agent, check_jar=args.check_jar, fps=args.fps, final_act=final_act,
@@ -1396,6 +1455,7 @@ def main(argv: list[str] | None = None) -> int:
     deadline = started + args.timeout
     human = False
     rc = 2
+    idle = IdleWatch(out, idle_limit(args.idle_timeout, job, ready))
     agent_log = AgentLog(out / "agent.log")
     try:
         while True:
@@ -1417,6 +1477,16 @@ def main(argv: list[str] | None = None) -> int:
             if time.monotonic() > deadline:
                 agent_log.poll()
                 print(f"[launch] timeout after {max(args.timeout, ADVISE_TIMEOUT) if human else args.timeout:.0f} s; see {out}")
+                break
+            if idle.over():
+                agent_log.poll()
+                why = f"nothing was played for {idle.limit:.0f} s (--idle-timeout): the run ends here"
+                print(f"[launch] {why}; see {out}")
+                try:
+                    with open(out / "agent.log", "a") as f:  # (the run's folder says it too)
+                        f.write(f"[launch] {why}\n")
+                except OSError:
+                    pass
                 break
             time.sleep(0.5)
     finally:

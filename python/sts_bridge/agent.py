@@ -217,9 +217,13 @@ class Link:
     `recv` takes the oldest message as before, and `drain` the newest of those already there (the advisor's pause
     loop: CommunicationMod also reports a state the human's click settles into, beside the answers to commands).
     Every reply of the recovery's wire a message carries (``selfsts.canon``: `sts_bridge.recover`) is kept in
-    ``canons`` (seq -> the reply and its message), whichever loop reads the message, `drain` dropping it or not."""
+    ``canons`` (seq -> the reply and its message), whichever loop reads the message, `drain` dropping it or not.
+    The file ``held`` stands in ``out`` while the game says a human holds the run (``selfsts.autoplay`` false):
+    `launch.IdleWatch` leaves such a run alone."""
 
     def __init__(self, out: Path):
+        self.held = out / "held"
+        self.autoplay = True
         self.messages = Record(out / "messages.ndjson")
         self.log_file = open(out / "agent.log", "a", buffering=1)
         self.t0 = time.monotonic()
@@ -265,6 +269,13 @@ class Link:
         canon = canon_of(msg)
         if canon is not None:
             self.canons[canon["seq"]] = (canon, msg)
+        plays = ((msg.get("game_state") or {}).get("selfsts") or {}).get("autoplay", self.autoplay)
+        if plays != self.autoplay:
+            self.autoplay = plays
+            try:
+                self.held.unlink(missing_ok=True) if plays else self.held.touch()
+            except OSError as e:  # (a marker: never the run's problem)
+                self.log(f"the marker {self.held.name}: {type(e).__name__}: {e}")
         return msg
 
     def recv(self) -> dict | None:
