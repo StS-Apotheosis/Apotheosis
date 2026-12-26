@@ -359,6 +359,23 @@ def map_select(turn, kind, mask, map_code: int):
     return (turn == 0) & (kind == map_code) & (mask[..., CHOOSE_OPTION_BASE:CONFIRM] != 0).any(-1)
 
 
+def between_bosses(turn, kind, mask, act, floor, room, ascension, map_code: int, boss_code: int):
+    """Whether a row is the **screen between A20's two Act 3 bosses**: the first boss dead, Proceed the way on (into the second
+    fight, no reward and no choice before it). Out of combat, the decision kind MAP, no map node offered and CONFIRM legal, in
+    Act 3's boss room on floor 50 (`BOSS_GATE_FLOOR`; the second boss stands on 51) at ascension 20. Every argument is the row's own
+    public column. No map selection screen (`map_select` says no), yet a row a separate W is trained at (`fastgen` keeps every
+    MAP row): where one values the search's lines, they close here too (`sts_train.search`'s module docs "Between the two
+    bosses"). ``turn`` .. ``ascension`` ``[...]``, ``mask`` ``[..., A]``."""
+    here = (turn == 0) & (kind == map_code) & (act == 3) & (floor == BOSS_GATE_FLOOR) & (room == boss_code) & (ascension >= 20)
+    return here & (mask[..., CONFIRM] != 0) & ~(mask[..., CHOOSE_OPTION_BASE:CONFIRM] != 0).any(-1)
+
+
+# The floor of Act 3's boss room (floors 35-49 the act's map, its boss on 50; at A20 the second boss on 51). A run that took the Secret
+# Portal (the env declines it by default) fights them on lower floors: the row between them is then not seen and its line plays
+# on as before, or the Proceed after the second boss is taken for it, a MAP row W is trained at as well.
+BOSS_GATE_FLOOR = 50
+
+
 # The key forfeit (module docs "The key forfeit and its penalty"): the env's outcome, and ``ep_stats.forfeit_keys``' bits in
 # `KEY_NAMES`' order (ruby, emerald, sapphire; schema 1.25).
 FORFEIT_OUTCOME = "FORFEIT"

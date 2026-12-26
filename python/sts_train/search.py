@@ -661,7 +661,8 @@ default). The rewards are drawn inside the winning step, so the redraw comes bef
 action is rebuilt (the line's own slot was stepped in place past it: its recorded actions are replayed from its world's
 root slot, which lives until the call's end, ``pool_expand(root, a0)`` then ``pool_step``; a root action that wins needs
 no replay), copied N times with the hidden state redrawn (``VecEnv.pool_fork``), the winning action re-applied in every
-copy, and each copy played by the policy's argmax to **the next map selection screen**, where W is read (``sigmoid``, one
+copy, and each copy played by the policy's argmax to **the next map selection screen** (or the screen between A20's two Act 3
+bosses: "Between the two bosses"), where W is read (``sigmoid``, one
 pass of W per line set per call), or to the run's end (the end rule). That walk is the one room close's
 (`_to_combat_start_gen` and `_p_lines` of a second `Lookahead` built from these settings with ``macro_one_room`` and
 ``combat_w_net`` as its second W, every copy armed from its first step: "The one room close", "The second W at the one
@@ -985,7 +986,7 @@ screen, does not close there: its line goes on by the policy from the same scree
 that room and closes at the next map selection screen, one room ahead like the travel options beside it (closing at once
 would value it at the step's reward plus W of the root's own screen, a horizon of nothing against their one room). No line
 closes at a fight's end nor at y'; a fight met before the close is played out, every one of them (an event's fight, the
-Colosseum's two, A20's double boss); a death, the run's VICTORY, an act episode's end, the env's caps, an UNIMPLEMENTED
+Colosseum's two; A20's double boss without a separate W: "Between the two bosses" below); a death, the run's VICTORY, an act episode's end, the env's caps, an UNIMPLEMENTED
 cut and an engine error keep their closes. *The cap* (``macro_max_plies``) never closes a line under the switch (its plies
 out of combat are still counted) and *the ceiling* (``macro_ceiling``) is the one bound, as under the fork close; a line
 the ceiling cuts carries **its rewards alone** (the floor refund's lost value in a fight, as the x0-free rule prices such
@@ -1018,6 +1019,17 @@ unchanged:** the waypoint close and the fork close's act rule still close at any
 (measured on this rule's first build, which closed at any MAP row too: 53 of 74 lines from BOSS_RELIC roots stood at the
 Proceed row after the relic, in the old act, before the next act's map selection screen; every line from a CAMPFIRE root
 and from a smith's grid likewise). Whether those rules should read the screen too is the user's call.
+
+**Between the two bosses** (`_screens`, `rewards.between_bosses`; the user, 2026-12-25; notes/design.md "The search stops between
+A20's two Act 3 bosses"; no setting): where a separate W values the lines (``macro_w_net``, and so the walk of a line that won
+its fight under ``combat_w_net``), the Proceed row between the two bosses closes a line as a map selection screen does. Nothing
+is chosen or drawn for the player there, and W is trained at the row (`fastgen` keeps every MAP row); without it a first-boss line
+plays the whole second fight too, three times the moves, and carries that fight's luck. It is read from the row's public columns:
+Act 3's boss room, floor 50, ascension 20, Proceed and no map node. Proceed is the travel that leaves it (`_travel`), so a potion
+drunk there keeps its line. Without a separate W (the online run's own W head has targets at the map selection screens alone) the
+row is passed as before. Under ``macro_ahead`` it closes a line whose closing floor it has reached, as a map selection screen does.
+The waypoint log beside a separate W counts the row as a map selection screen too (``select``, ``room``). The Colosseum's two
+fights are still one line: an event's choice lies between them, no MAP row.
 
 **The second W at the one room close** (``macro_w_net``; ``eval.py --search-macro-w-net PATH``, ``critic_rows --search-kw``'s
 key ``macro_w_net``: play time and the labeller only, no ``ppo.py`` flag, never a checkpoint's; None, the default, is the
@@ -1777,7 +1789,7 @@ from .combat_exit import check_settings as check_exit
 from .models import NEG, masked_logits
 from .rewards import (FREE_KILL_COLUMNS, POTION_TAX_ROOM, card_plays, cards_over, combat_refund, elite_bonus_exit_refusal, elite_bonus_wins, turns_passed, free_kill_misses, free_kill_on, make_rule,
                       KEY_COLUMNS, boss_bonus_wins, key_gains, milestone_exit_refusal, parse_forfeit_penalty, key_forfeit_on,
-                      potion_actions, map_select,
+                      potion_actions, between_bosses, map_select,
                       plays_final_act, weights_array, auto_claims_potions, afterstate_nodes, discard_only_for_waiting_potion,
                       hp_scale_of)
 
@@ -3648,6 +3660,7 @@ class Lookahead:
         self.col_room = self.schema.col("scalars", "room_kind")
         # (the floor refund's loss value of a line cut in a fight; the floors ahead close's test; the waypoint log's ``floor``)
         self.col_floor = self.schema.col("scalars", "floor")
+        self.col_asc, self.room_boss = self.schema.col("scalars", "ascension"), self.schema.code("room_symbol", "BOSS")  # (`_screens`)
         # Per line of the last macro search (`_to_combat_start_gen`): its plies in fights, the fights it
         # played into and whether it stood in a fight where it closed (``fight_end``; zeros otherwise).
         self._macro_line_counts: tuple[np.ndarray, ...] | None = None
@@ -4447,7 +4460,7 @@ class Lookahead:
                 if (w_floor if ahead else w_armed) is None:
                     raise RuntimeError("macro_w_net evaluates the rows the close rule closes: pass w_armed (each row's line's armed flag; "
                                        "under macro_ahead w_floor, its line's closing floor)")
-                at_screen = map_select(turn, block["scalars"][:k, self.col_kind], block["mask"][:k], self._map_code)
+                at_screen = self._screens(turn, block["scalars"][:k], block["mask"][:k])
                 may = (block["scalars"][:k, self.col_floor] >= np.asarray(w_floor)) if ahead else np.asarray(w_armed, dtype=bool)
                 w_rows = np.flatnonzero(at_screen & may & ~done & ~err)
                 w_kept = None
@@ -4562,8 +4575,9 @@ class Lookahead:
         if (self._screen_close or self.macro_wp_log) and wave[0] == "macro":
             # The one room close and the waypoint log (module docs): the rows standing at a **map selection screen**, a MAP
             # decision out of combat that offers a map node (a legal CHOOSE_OPTION action, read from the pool's own mask of
-            # the row); a done room's Proceed row, the kind MAP with CONFIRM alone, is none.
-            w["select"] = map_select(turn, w["kind"], block["mask"][:k], self._map_code)  # (`rewards.map_select`: the trainer's rule too)
+            # the row); a done room's Proceed row, the kind MAP with CONFIRM alone, is none, but for the one between A20's two
+            # Act 3 bosses where a separate W values the lines (`_screens`; module docs "Between the two bosses").
+            w["select"] = self._screens(turn, block["scalars"][:k], block["mask"][:k])
             if self.macro_ahead is not None or self.macro_wp_log:
                 # The floors ahead close's test and the waypoint log's ``floor``: each row's floor (``scalars.floor``: the
                 # game's floorNum).
@@ -5814,7 +5828,7 @@ class Lookahead:
         of module docs "The staged macro search", a root's legal options the mask holds and no other: the worlds, their
         seeds and each option's lines are those of the unmasked call) and the first line set's
         table (option-major, worlds ascending: line ``p * K + w`` at one K). Returns a dict: ``envs`` (the roots searched,
-        ascending; empty when none could be determinized), ``kinds``, ``k_root`` (each root's first set's worlds), ``w_det``
+        ascending; empty when none could be determinized), ``kinds``, ``scalars`` (their rows' own), ``k_root`` (each root's first set's worlds), ``w_det``
         (the worlds determinized per root: ``k_root``, or M where larger under ``all_worlds``), ``roots``
         (``[R, W]`` pool slots by root and world; under K by kind or the expansion 0 past a root's own), ``envs_t``,
         ``legal_np`` (the roots' legal actions, whatever the mask: the map selection screen's test reads them, `_line_armed`),
@@ -5861,7 +5875,7 @@ class Lookahead:
             roots = roots[~bad]
         out = {"ids": ids, "bad_ids": ids[bad[owner]], "expand_ok": expand_ok[~bad], "rollout": self.macro_leaf == "fight_end"}
         envs, kinds, k_root = envs[~bad], kinds[~bad], k_env[~bad]
-        out.update(envs=envs, kinds=kinds, k_root=k_root, w_det=w_env[~bad], roots=roots)
+        out.update(envs=envs, kinds=kinds, k_root=k_root, w_det=w_env[~bad], roots=roots, scalars=ring["scalars"][slot][envs])
         if len(envs) == 0:
             return out
         envs_t = self._to_dev(envs)
@@ -6689,7 +6703,8 @@ class Lookahead:
         writes ``in_fight`` back). **The one room close's turn too** (``macro_one_room``; module docs "The one room close"): the
         fight-end rows stay open the same way (every fight's end, whatever ``macro_fights``: a line out of combat at a row
         that is not of a combat kind is out of its fight), and an open row standing at a **map selection screen** (the
-        wave's ``select``: a MAP decision out of combat with a legal map choice; never a done room's Proceed row) closes as
+        wave's ``select``, `_screens`: a MAP decision out of combat with a legal map choice; of the done rooms' Proceed rows
+        only the one between A20's two Act 3 bosses, and only with a separate W) closes as
         ``one_room`` when its line is ``armed`` (bool per row: the line has left its root's own map selection screen, or
         its root was none), whatever its fights, its choices and its act (``fights`` and ``root_act`` are not read: None
         serves; no row closes by the act rule). **The floors ahead close's turn too** (``macro_ahead`` M; module docs "The
@@ -6729,8 +6744,19 @@ class Lookahead:
         decision with a legal map choice, read from the root's own row and mask), or its option is a map choice (a
         CHOOSE_OPTION action there: the travel). A line that is not (a potion verb at a map selection screen) is armed by the
         first map choice it takes (`_arm`, whose turn this is at the root)."""
-        root_sel = map_select(0, su["kinds"], su["legal_np"], self._map_code)  # (a macro root is out of combat: turn 0)
-        return ~root_sel[su["j"][lo]] | _map_choice(su["a"][lo])
+        root_sel = self._screens(0, su["scalars"], su["legal_np"])  # (a macro root is out of combat: turn 0)
+        return ~root_sel[su["j"][lo]] | _travel(su["a"][lo])
+
+    def _screens(self, turn, scalars: np.ndarray, mask: np.ndarray) -> np.ndarray:
+        """Which rows a line may close at (bool per row; ``scalars`` and ``mask`` the rows' own): the map selection screens
+        (`rewards.map_select`, the trainer's rule too) and, where a separate W values the lines (``macro_w_net``), the screen
+        between A20's two Act 3 bosses (`rewards.between_bosses`; module docs "Between the two bosses")."""
+        kind = scalars[:, self.col_kind]
+        at = map_select(turn, kind, mask, self._map_code)
+        if self.macro_w_net is not None:
+            at = at | between_bosses(turn, kind, mask, scalars[:, self.col_act], scalars[:, self.col_floor], scalars[:, self.col_room],
+                                     scalars[:, self.col_asc], self._map_code, self.room_boss)
+        return at
 
     @staticmethod
     def _arm(armed: np.ndarray, select: np.ndarray, actions: np.ndarray) -> np.ndarray:
@@ -6738,8 +6764,8 @@ class Lookahead:
         the ply), whether it took a map choice there (``actions``): the travel arms it for the next screen, a potion verb,
         which leaves it standing on the same screen, disarms it, so a screen counts (and closes) at the line's first
         standing alone; elsewhere the flag is carried. So a line is armed when it has taken a travel since it last stood at
-        a map selection screen, or has stood at none and its root was none."""
-        return np.where(select, _map_choice(actions), armed)
+        a map selection screen, or has stood at none and its root was none. (Between A20's two bosses the travel is Proceed.)"""
+        return np.where(select, _travel(actions), armed)
 
     def _to_combat_start_gen(self, w1: dict, g: int = 0, root_act: np.ndarray | None = None, armed: np.ndarray | None = None,
                              join=None, close_floor: np.ndarray | None = None):
@@ -6766,7 +6792,8 @@ class Lookahead:
         cap; the ceiling's cut valued at the last waypoint passed; ``root_act`` each line's root's act, required) whether it
         closed by the act rule in ``_macro_line_fork`` (None otherwise); under ``macro_one_room`` (module docs "The one room
         close": a line closes at the first map selection screen it stands at once it has left its root's own, wave 1's
-        included, ``one_room``, never at a fight's end, at a done room's Proceed row nor at the cap; the ceiling's cut its
+        included, ``one_room``, never at a fight's end, at a done room's Proceed row (but for the one between A20's two Act 3
+        bosses, with a separate W: `_screens`) nor at the cap; the ceiling's cut its
         rewards alone; ``armed`` each line's flag after its root's step, `_line_armed`, required) nothing more; under
         ``macro_ahead`` (module docs "The floors ahead close": the same close at the first map selection screen whose floor is at
         least the line's ``close_floor``, its root's floor + M, required; ``ahead``) nothing more either; under
@@ -9429,11 +9456,12 @@ def _line_counts(counts) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     return counts[0], counts[1], counts[2]
 
 
-def _map_choice(actions: np.ndarray) -> np.ndarray:
-    """Which actions are CHOOSE_OPTION actions (the action layout's option rows): at a map selection screen, the map
-    choices (the travel to a node), the screen's only actions beside the potion verbs."""
+def _travel(actions: np.ndarray) -> np.ndarray:
+    """Which actions leave a screen a line may close at (`Lookahead._screens`), whose only other actions are the potion verbs:
+    a CHOOSE_OPTION action (the action layout's option rows: at a map selection screen the travel to a node) or CONFIRM
+    (Proceed, between A20's two bosses; never legal at a map selection screen)."""
     a = np.asarray(actions)
-    return (a >= layout.CHOOSE_OPTION_BASE) & (a < layout.CONFIRM)
+    return (a >= layout.CHOOSE_OPTION_BASE) & (a <= layout.CONFIRM)
 
 
 def _line_ends(outcome: np.ndarray, heart: np.ndarray, w: dict, lines: np.ndarray, rs: np.ndarray) -> None:

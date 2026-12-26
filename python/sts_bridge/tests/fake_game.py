@@ -62,6 +62,7 @@ from __future__ import annotations
 
 import copy
 import json
+import marshal
 from pathlib import Path
 
 from sts_bridge import recover
@@ -632,6 +633,7 @@ class FakeGame:
                  canon_corrupt: bool = False, canon_error: str | None = None, canon_edit=None, canon_drop: int = 0,
                  canon_skew: bool = False, canon_form: str | None = None, delay: float | None = None,
                  loaded: tuple | None = None, continue_after: int = 2, ui_race=None, hints: bool = True):
+        self.parsed: tuple[str, bytes] = ("", b"")  # `state`: the text last parsed and its value's bytes
         self.content, self.stop, self.tip, self.beyond_events = content, stop, tip, beyond_events
         self.final_act, self.facing_patch, self.portal_open = final_act, facing_patch, portal_open
         self.shuffle_exhaust = shuffle_exhaust
@@ -929,13 +931,21 @@ class FakeGame:
 
     # ---- the game ---------------------------------------------------------------------------------
     def state(self) -> dict:
-        return json.loads(self.ep.state_json())
+        """The engine's state, the caller's own dict. It is asked for several times while the game stands: the text is
+        parsed once, then read back from `marshal`'s bytes (the same values in a third of the time)."""
+        text = self.ep.state_json()
+        if text != self.parsed[0]:
+            st = json.loads(text)
+            self.parsed = (text, marshal.dumps(st))
+            return st
+        return marshal.loads(self.parsed[1])
 
     def current(self) -> dict:
         if self.tip_phase == "tip":
             return self._ftue
         if self.tip_phase == "reward":
             return self.tip_screens[0]
+        eng = self.state()
         mod = {"version": self.mod} if self.mod >= 2 else None
         if mod is not None and self.mod >= 8:
             mod["portal_open"] = self.portal_open  # the bridge mod's PortalGatePatch (-Dselfsts.portal=open)
@@ -948,7 +958,7 @@ class FakeGame:
             if self.mod >= 26:
                 mod["hints"] = self.hints
             mod["idle"] = self.idle  # (true: the fake reports settled states alone)
-            node = self.state()["run"].get("curr_map_node")
+            node = eng["run"].get("curr_map_node")
             if node is not None:
                 mod["node"] = list(node)
             mod["played"] = {"n": len(self.played), "last": self.played[-12:]}  # the cards used (its `Advisor.played`)
@@ -956,15 +966,13 @@ class FakeGame:
                 mod["delay"] = self.delay  # the autoplay's delay the mod reports (its `Advisor.delay`)
             if self.mod >= 14 and self.ep.kind == "COMBAT_REWARD":
                 # The bridge mod's reward cards (its `RngStatePatch.rewardCards`): what each card reward holds.
-                eng = self.state()
                 mod["reward_cards"] = [_cards(eng, r["cards"]) if r["type"] == "CARD" else None
                                        for r in eng["ui"]["combat_reward"]["rewards"]]
-            grid = self.state()["ui"].get("grid") or {}
+            grid = eng["ui"].get("grid") or {}
             if self.grid_pick is not None and grid.get("confirm_screen_up"):
                 mod["grid_pick"] = self.grid_pick  # the grid index of the card picked, at its confirm step
         if mod is not None and self.mod >= 4 and not self.facing_patch:
             mod["flip_horizontal"] = False  # CommunicationMod's commands never turn the player
-        eng = self.state()
         refs = self.ep.card_handles()
         handles = {o: h for pile in refs for o, h in zip(eng["player"].get(pile) or [], refs[pile])}
         return message(eng, self.ep.kind, self.ep.outcome, self.ep.legal, self.seed, self.tr.board,

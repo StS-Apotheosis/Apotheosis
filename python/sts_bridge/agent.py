@@ -2259,7 +2259,8 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
                     pending, i = sh.take_inputs(), 0
             # The env (the policy's view) and the replica must be the same game: after a resync with
             # the env ahead, an env input that drew the stream would make them differ.
-            apart = [n for n, v in sh.env_rng().items() if list(v) != sh.replica_state()["rng"][n]]
+            streams = sh.replica_state()["rng"]  # (once: the whole state is parsed at each call)
+            apart = [n for n, v in sh.env_rng().items() if list(v) != streams[n]]
             eu, ru = sh.env.unseeded(), sh.replica.unseeded()
             if (eu["count"], eu["overrides"]) != (ru["count"], ru["overrides"]):
                 apart.append("logicUnseeded")  # the Courier's draws and overrides (a resync's rebuild of the env)

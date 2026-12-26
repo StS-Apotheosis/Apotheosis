@@ -1658,14 +1658,17 @@ class Featurizer(nn.Module):
         ``("bag", name, ((summand, p), ...))``, an empty bag left out; draft 15's root as
         ``("root", "room_root", (summand, ...))``, P(root)'s rows, left out at a node)."""
         out = []
-        sel = (bags.b == sample).nonzero().flatten().tolist()
+        at = (bags.b == sample).nonzero().flatten()
+        kinds, creature, src, action, pos = (t[at].tolist() for t in (bags.kind, bags.creature, bags.src, bags.action, bags.pos))
         frac_key = {"PLAYER": "player.hp_frac", "MONSTER": "monster.hp_frac"}
         types = inventory.token_types(meta=True, paths=True, s=True)
-        for i in sel:
-            name = types[int(bags.kind[i])]
+        # (the sample's rows of a type read at once: a read per token was most of this function's time)
+        rows = {types[k]: iter(bags.idx[types[k]][at[bags.kind[at] == k] - bags.slices[types[k]].start].tolist()) for k in set(kinds)}
+        for n, i in enumerate(at.tolist()):
+            name = types[kinds[n]]
             j = i - bags.slices[name].start
             summands = []
-            for row in bags.idx[name][j].tolist():
+            for row in next(rows[name]):
                 d = self.rows.describe(row)
                 if d is not None and d != ("cat", "E_type", TYPE[name]):
                     summands.append(d)
@@ -1690,8 +1693,7 @@ class Featurizer(nn.Module):
                     if entries:
                         summands.append(("bag", f"room.{bag_name}", tuple(entries)))
             out.append({
-                "type": name, "creature": int(bags.creature[i]), "src": int(bags.src[i]),
-                "action": int(bags.action[i]), "summands": summands, "pos": int(bags.pos[i]),
+                "type": name, "creature": creature[n], "src": src[n], "action": action[n], "summands": summands, "pos": pos[n],
             })
         return sorted(out, key=lambda t: t["pos"])
 
