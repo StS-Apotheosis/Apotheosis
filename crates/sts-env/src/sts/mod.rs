@@ -260,6 +260,10 @@
 //!   `Game::seed`, not the spec's). Inert in combat episodes (no chest). Never inherited by an
 //!   evaluation: python/sts_train/eval.py's `without_key_forfeit`, the derivation of every
 //!   evaluation-side config from a stored one, drops the key.
+//! - **Banned cards** ([`StsConfig::banned_cards`], the user's `./play --ban` of 2026-12-28; **empty by default**; no
+//!   schema change; [`ban`]): the actions that would pick, upgrade into or play a banned card are left out of the mask,
+//!   and so of the flags read from it. The engine's legal set is untouched, and a card another card plays at random may
+//!   be a banned one. [`StsConfig::banned_cards_hold`] is the bridge's alone.
 //!
 //! **Allocation.** A step that does not start an episode allocates nothing fresh: the engine's
 //! decision path reuses its buffers (its own gate, `sts-engine/tests/it/alloc.rs`), and so do the
@@ -272,6 +276,7 @@
 pub mod act;
 pub mod act_deck;
 pub mod bags;
+pub mod ban;
 pub mod draw;
 pub mod edit;
 pub mod encode;
@@ -291,6 +296,7 @@ pub mod scenario;
 pub mod view;
 
 pub use act::Episode;
+pub use ban::BannedCard;
 pub use exam::{ExamConfig, ExamHeal};
 pub use sampler::{Sampler, ScenarioPick};
 pub use scenario::Scenarios;
@@ -550,6 +556,14 @@ pub struct StsConfig {
     /// combat episodes (no chest). Never in an evaluation derived from a stored config
     /// (python/sts_train/eval.py's `without_key_forfeit` drops it); an explicit config may set it.
     pub force_runic_dome: f64,
+    /// Cards the agent does not pick, upgrade into or play (the user's `./play --ban`, 2026-12-28; [`ban`]'s module
+    /// docs; **default empty**): the actions that would are left out of the mask. No schema change: empty, every
+    /// episode, observation and export line is the env's of before, bit for bit, and the config's `Debug` leaves the
+    /// field out. A play rule of the network's: a training run may set it as any other key.
+    pub banned_cards: Vec<BannedCard>,
+    /// The bridge's alone (default `false`; [`ban`]'s module docs "Held"): the ban masks nothing, and
+    /// [`StsGame::banned_actions`] names the actions it forbids; the observation's flags read as under the ban.
+    pub banned_cards_hold: bool,
     /// Cards added to every episode's deck after the starter's cards (the Ironclad's ten; the
     /// class's, [`starter_deck_len`]), in this order
     /// (every sampler; default none). A curriculum and test knob: [`StsConfig::with_selects`]
@@ -642,6 +656,8 @@ impl Default for StsConfig {
             secret_portal_decline: true,
             dome_intents_shown: false,
             force_runic_dome: 0.0,
+            banned_cards: Vec::new(),
+            banned_cards_hold: false,
             deck_extra: Vec::new(),
             relics_extra: Vec::new(),
             potions: Vec::new(),
@@ -657,8 +673,9 @@ impl Default for StsConfig {
 
 /// The derived `Debug`'s text, field by field in declaration order, with `character` written
 /// (first) only for another class than the Ironclad, `dome_intents_shown` (in its place) only
-/// when on and `force_runic_dome` (after it) only when nonzero: `config_repr` and a crash repro's
-/// `game_config` of every config that sets none of them keep their bytes. The destructuring
+/// when on, `force_runic_dome` (after it) only when nonzero, and `banned_cards` and its hold only when
+/// set: `config_repr` and a crash repro's `game_config` of every config that sets none of them keep
+/// their bytes. The destructuring
 /// names every field without `..`, so a field added to the struct and not here fails to compile.
 impl fmt::Debug for StsConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -684,6 +701,8 @@ impl fmt::Debug for StsConfig {
             secret_portal_decline,
             dome_intents_shown,
             force_runic_dome,
+            banned_cards,
+            banned_cards_hold,
             deck_extra,
             relics_extra,
             potions,
@@ -724,6 +743,12 @@ impl fmt::Debug for StsConfig {
         }
         if *force_runic_dome != 0.0 {
             d.field("force_runic_dome", force_runic_dome);
+        }
+        if !banned_cards.is_empty() {
+            d.field("banned_cards", banned_cards);
+        }
+        if *banned_cards_hold {
+            d.field("banned_cards_hold", banned_cards_hold);
         }
         d.field("deck_extra", deck_extra)
             .field("relics_extra", relics_extra)
@@ -2322,6 +2347,8 @@ pub struct StsGame {
     /// Whether the current decision's mask leaves out the engine's legal discards
     /// ([`StsConfig::discard_only_for_waiting_potion`] where no potion waits).
     masked_discards: bool,
+    /// The config's banned cards ([`ban`]) and the current decision's banned actions; `None` without any.
+    bans: Option<Box<ban::Bans>>,
     /// Every engine input applied this episode, in order.
     inputs: Vec<Input>,
     /// The episode started at Neow (`Game::new_run`; [`act::neow_start`]): its export line is a
@@ -2427,6 +2454,22 @@ impl FreeKillWords {
     pub fn has_exempt(&self, slot: u16) -> bool {
         let k = slot as usize - PLAY_BASE as usize;
         self.exempt[k / 28] & (1 << (k % 28)) != 0
+    }
+
+    /// Takes the current decision's banned plays ([`ban`]) out of both sets.
+    fn leave_out(&mut self, bans: Option<&ban::Bans>) {
+        let Some(b) = bans.filter(|b| b.any()) else {
+            return;
+        };
+        let plays = PLAY_BASE as usize..PLAY_BASE as usize + MAX_HAND * TARGETS_PER_SOURCE;
+        for (k, _) in b.actions()[plays]
+            .iter()
+            .enumerate()
+            .filter(|(_, banned)| **banned)
+        {
+            self.plays[k / 28] &= !(1 << (k % 28));
+            self.exempt[k / 28] &= !(1 << (k % 28));
+        }
     }
 }
 
@@ -2957,6 +3000,7 @@ impl StsGame {
         (self.masked_reopens, self.masked_cancel) = self.mask_reopens();
         self.masked_deck_potions = self.mask_deck_potions();
         self.masked_discards = self.mask_discards();
+        self.mask_banned(false);
         // playable_now[h]: some PLAY(h, ·) is legal in the mask.
         for h in 0..MAX_HAND {
             let base = PLAY_BASE as usize + h * TARGETS_PER_SOURCE;
@@ -2971,6 +3015,9 @@ impl StsGame {
             self.option_enabled[i] = self.mask[CHOOSE_OPTION_BASE as usize + i] != 0;
         }
         (self.potion_use, self.potion_discard) = potion_flags(&self.mask);
+        if self.cfg.banned_cards_hold {
+            self.mask_banned(true);
+        }
         self.might_kill = None;
         self.legal_fresh = true;
         lap.mark(Sec::Legal);
@@ -3020,6 +3067,7 @@ impl StsGame {
         let det = self.fk.as_deref_mut().expect("checked");
         let s = det.compute(&self.g, true, false);
         self.fk_words = free_kill_words(&self.rows, &s, det.set(&s), &det.exempt);
+        self.fk_words.leave_out(self.bans.as_deref());
     }
 
     /// The search's free-kill probe at the current decision (track FK-3b, whatever
@@ -3093,6 +3141,9 @@ impl StsGame {
                 w
             }
         });
+        // (The detector reads the engine's legal plays: a banned card's kill is none of the network's.)
+        let mut words = words;
+        words.leave_out(self.bans.as_deref());
         out[..3].copy_from_slice(&words.plays);
         out[3] = flags | (words.flags & FREE_KILL_RULE_OFF);
     }
@@ -3108,7 +3159,8 @@ impl StsGame {
         self.refresh_legal();
         let mut det = free_kill::Detector::new();
         let summary = det.compute(&self.g, false, false);
-        let words = free_kill_words(&self.rows, &summary, det.set(&summary), &det.exempt);
+        let mut words = free_kill_words(&self.rows, &summary, det.set(&summary), &det.exempt);
+        words.leave_out(self.bans.as_deref());
         let to_slots = |plays: &[Input]| -> Vec<u16> {
             plays
                 .iter()
@@ -3261,6 +3313,35 @@ impl StsGame {
         self.masked_discards
     }
 
+    /// The banned cards' actions ([`ban`]) found on the fresh mask and taken out of it; with `back` (under
+    /// [`StsConfig::banned_cards_hold`], once the flags are read) the actions found are put back.
+    fn mask_banned(&mut self, back: bool) {
+        let Some(b) = &mut self.bans else { return };
+        if !back {
+            b.find(&self.g, &self.rows, &self.grid_keys, &self.mask);
+        }
+        if b.any() {
+            for (m, &banned) in self.mask.iter_mut().zip(b.actions()) {
+                if banned {
+                    *m = back as u8;
+                }
+            }
+        }
+    }
+
+    /// The legal actions of the current decision that the ban forbids ([`ban`]), in index order: left out of the
+    /// mask, or under [`StsConfig::banned_cards_hold`] still in it. Empty without a ban.
+    pub fn banned_actions(&mut self) -> Vec<u16> {
+        if !self.phase.live() || self.bans.is_none() {
+            return Vec::new();
+        }
+        self.refresh_legal();
+        let b = self.bans.as_deref().expect("checked");
+        (0..ACTION_COUNT as u16)
+            .filter(|&a| b.actions()[a as usize])
+            .collect()
+    }
+
     /// Whether a discard at the current decision can pay (module docs "Discards only for a
     /// waiting potion"; the rule of [`StsConfig::discard_only_for_waiting_potion`]): every potion
     /// slot full (Potion Belt's two included), no Sozu, and an obtainable potion waiting here
@@ -3289,10 +3370,12 @@ impl StsGame {
     fn alchemize_playable(&self, legal: Option<&[Input]>) -> bool {
         let g = &self.g;
         let alchemize = |h: usize| {
-            g.player
-                .hand
-                .get(h)
-                .is_some_and(|&c| g.cards[c].id == CardId::Venomology)
+            g.player.hand.get(h).is_some_and(|&c| {
+                let c = &g.cards[c];
+                // (A banned one brings no potion: [`ban`].)
+                let banned = |b: &ban::Bans| b.holds(c.id, c.times_upgraded);
+                c.id == CardId::Venomology && !self.bans.as_deref().is_some_and(banned)
+            })
         };
         if !(0..g.player.hand.len()).any(alchemize) {
             return false;
@@ -3712,6 +3795,7 @@ impl EnvGame for StsGame {
             masked_cancel: false,
             masked_deck_potions: false,
             masked_discards: false,
+            bans: ban::Bans::new(&cfg.banned_cards),
             inputs: Vec::with_capacity(512),
             neow_start: false,
             start_act: 0,

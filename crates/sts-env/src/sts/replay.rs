@@ -314,6 +314,28 @@ fn apply_op(
     Ok(false)
 }
 
+/// Applies `ops` in order to a live env's episode at its current decision (`VecEnv.edit_envs`:
+/// `sts_train.fastgen --edit`), each as a world's edits are applied (module docs "Worlds": the
+/// [`super::edit`] function, then the decision re-read into `row`: the mask and the observation),
+/// so that a game edited here and its replay from the seed, the log and the same ops agree.
+/// `Err((k, why))`: op `k` was refused; the ops before it stand, and with `k` 0 the game is as it
+/// was. [`Op::Settle`] is refused before anything is applied (index of the op): the env's auto
+/// chain could end the episode, and only a step autoresets.
+pub fn edit_decision(
+    slot: &mut EnvSlot<StsGame>,
+    row: &mut StepRow<'_>,
+    cfg: &EnvConfig,
+    ops: &[Op],
+) -> Result<(), (usize, String)> {
+    if let Some(k) = ops.iter().position(|op| *op == Op::Settle) {
+        return Err((k, "a live env's edits take no \"settle\"".to_string()));
+    }
+    for (k, op) in ops.iter().enumerate() {
+        apply_op(slot, row, cfg, op).map_err(|e| (k, e))?;
+    }
+    Ok(())
+}
+
 /// One game's result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReplayGame {

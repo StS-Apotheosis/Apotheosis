@@ -20,7 +20,9 @@
 //! `P(now)` with more than one outcome: the move, the history's last entry and the intent's
 //! copies, sampled per world), and with or without it the base damage a monster rolled at
 //! construction while the player has not seen it (a Louse's bite, a Darkling's Nip:
-//! `crate::determinize::unseen_roll`). Everything else is the same in every world.
+//! `crate::determinize::unseen_roll`), and the random target of an autoplay that waits behind a
+//! select (`crate::determinize::waiting_targets`; its reader is the play itself, a pass in a
+//! fight). Everything else is the same in every world.
 //!
 //! **The signature** has two halves, either of which changing says "this line may depend on the
 //! world":
@@ -258,7 +260,7 @@ pub fn mark_roll_hit(g: &mut Game) {
 
 /// The digest columns of [`world_detail`]: the seed, the 13 streams (in [`Stream::ALL`]'s
 /// order), R-COURIER's stream, `NeowEvent.rng`, then the structures.
-pub const WORLD_DIGESTS: usize = 28;
+pub const WORLD_DIGESTS: usize = 29;
 /// The columns of [`world_detail`]: the digests, then one count per [`WorldRead`].
 pub const WORLD_DETAIL: usize = WORLD_DIGESTS + WORLD_READS;
 
@@ -278,6 +280,7 @@ const D_REWARDS: usize = 24;
 const D_DRAW: usize = 25;
 const D_MOVES: usize = 26;
 const D_ROLLS: usize = 27;
+const D_TARGETS: usize = 28;
 
 /// The names of [`world_detail`]'s columns.
 pub const WORLD_DETAIL_NAMES: [&str; WORLD_DETAIL] = [
@@ -309,6 +312,7 @@ pub const WORLD_DETAIL_NAMES: [&str; WORLD_DETAIL] = [
     "draw_pile",
     "monster_moves",
     "rolled_damage",
+    "waiting_targets",
     "mark_draw",
     "mark_seed",
     "mark_encounter_list",
@@ -504,6 +508,12 @@ pub fn world_detail(g: &Game) -> [u64; WORLD_DETAIL] {
         }
     }
     d[D_ROLLS] = h;
+    // The waiting autoplays' random targets a world draws again (0 with none waiting).
+    let mut h = 0u64;
+    for (_, m) in crate::determinize::waiting_targets(g) {
+        h = fold(h ^ 17, m.map_or(0, |m| m.0 as u64 + 1));
+    }
+    d[D_TARGETS] = h;
     d[WORLD_DIGESTS..].copy_from_slice(&g.world.n);
     d
 }

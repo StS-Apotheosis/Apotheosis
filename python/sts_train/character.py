@@ -102,6 +102,26 @@ def of_checkpoint_file(path: str) -> str:
     return of_checkpoint(ck, path)
 
 
+def of_w_checkpoint(ck: dict, where: str = "the W") -> str:
+    """A W fit's character (wfit's checkpoint: ``model``, ``whead``, ``init_args``): its start policy's, `of_checkpoint` of its
+    ``init_args`` (the policy's ``ppo.py`` arguments, which a fresh fit copies and a refit carries on; wfit's own ``args``
+    name no env config); a file without ``init_args`` is read as a policy's."""
+    if isinstance(ck, dict) and isinstance(ck.get("init_args"), dict):
+        return of_checkpoint({"args": ck["init_args"]}, where)
+    return of_checkpoint(ck if isinstance(ck, dict) else {}, where)
+
+
+def of_w_file(path: str) -> str:
+    """`of_w_checkpoint` of the file at ``path`` (memory-mapped, as `of_checkpoint_file`)."""
+    import torch
+
+    try:
+        ck = torch.load(path, map_location="cpu", weights_only=False, mmap=True)
+    except RuntimeError:
+        ck = torch.load(path, map_location="cpu", weights_only=False)
+    return of_w_checkpoint(ck, path)
+
+
 def resolve(stated: str | None, given: dict | None, ckpt: str | None, flag: str = "--env-config",
             ckpt_where: str = "the checkpoint") -> str:
     """The character a tool plays (module docs): ``stated`` (``--character``), else the one ``given`` (the config the caller

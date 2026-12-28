@@ -49,6 +49,7 @@ uv run python setup_game.py  # finds your game and the three mods, and writes wh
 ./play --fullscreen          # full screen, for this run
 ./play --ascension 0         # another ascension (the network was trained at 20)
 ./play --rng-fix             # with the RNG Fix mod (subscribe to it in the Workshop, then run setup_game.py again)
+./play --ban "fnp,rampage+"  # cards the bot may not pick, upgrade or play, for fun ("Banning cards" below)
 ./play --help                # every option
 ```
 
@@ -186,6 +187,7 @@ uv sync --reinstall-package self-sts-engine      # again after each change to cr
 ./play --fullscreen          # full screen, for this run
 ./play --ascension 0         # another ascension (the network was trained at 20)
 ./play --rng-fix             # with the RNG Fix mod (subscribe to it in the Workshop, then run setup_game.py again)
+./play --ban "fnp,rampage+"  # cards the bot may not pick, upgrade or play, for fun ("Banning cards" below)
 ./play --help                # every option
 ```
 
@@ -199,6 +201,15 @@ If the game freezes while the network plays, it is closed after 10 minutes in wh
 stands still while you play (P, `--advise`). For a loop that plays run after run: `./play` returns once the game is closed,
 with exit code 0 when the run was won, lost or cut short as a stalemate (`TRUNCATED`, which counts as a loss). In a Windows
 batch file, write `call play` or the loop stops after one run.
+
+**Banning cards.** `./play --ban "feel no pain,rampage+,second wind-"` names cards the bot leaves alone, separated by
+commas: it does not pick them, buy them, upgrade into them or play them. A name alone bans the card, `rampage+` only the
+upgraded version, `second wind-` only the un-upgraded one. Upper and lower case are the same, and a few nicknames work
+(`fnp`, `slambo`, `pstrike`); a name it does not know stops the start and suggests what you may have meant. A banned card
+can still get into the deck where the bot does not choose (Match and Keep, a transform, a random card or upgrade): it
+then stays in hand, unless something that plays cards off the draw pile by itself (Havoc, Mayhem, Distilled Chaos) plays
+it. Your own moves are free. A resumed run keeps its ban; `--ban=` drops it. The networks never trained with banned
+cards, so the bot plays worse, and the win probability, which does not know of the ban, reads too high.
 
 **Don't click in the game window while the network plays.** The agent drives the game through CommunicationMod, and a
 click of yours can end the run. To take over, press P.

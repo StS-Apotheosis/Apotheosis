@@ -17,11 +17,16 @@ use crate::cards::{abstract_card, card_group};
 use crate::creature::Creature;
 use crate::game::Game;
 use crate::generated::ui_consts::ACTION_DUR_FAST;
+use crate::know::HiddenTarget;
+use crate::monsters::monster_group;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlayTopCardAction {
     pub base: ActionBase,
     pub exhaust_cards: bool,
+    /// Not Java, not canonical state: the base `target` is a random one the player has not seen
+    /// ([`HiddenTarget`]).
+    pub rolled: HiddenTarget,
 }
 
 impl PlayTopCardAction {
@@ -36,7 +41,20 @@ impl PlayTopCardAction {
                 ..ActionBase::default()
             },
             exhaust_cards: exhausts,
+            rolled: HiddenTarget::NONE,
         }
+    }
+
+    /// `new PlayTopCardAction(getCurrRoom().monsters.getRandomMonster(null, true, cardRandomRng),
+    /// exhausts)`: what each of the action's three creators writes (Distilled Chaos, Mayhem,
+    /// Havoc). The target is drawn now, on `cardRandomRng` (null when every monster is basically
+    /// dead), and stays hidden until the card is played ([`HiddenTarget`]).
+    pub fn at_random_monster(g: &mut Game, exhausts: bool) -> Self {
+        let rolled = HiddenTarget::of_roll_now(g); // not Java: crate::know
+        let m = monster_group::get_random_monster_card_random(g, None, true);
+        let mut a = PlayTopCardAction::new(m.map(Creature::Monster), exhausts);
+        a.rolled = rolled;
+        a
     }
 }
 
@@ -60,7 +78,8 @@ impl ActionClass for PlayTopCardAction {
                 return;
             }
             if g.player.draw.is_empty() {
-                let again = PlayTopCardAction::new(self.base.target, self.exhaust_cards);
+                let mut again = PlayTopCardAction::new(self.base.target, self.exhaust_cards);
+                again.rolled = self.rolled; // not Java: crate::know
                 add_to_top(g, Action::PlayTopCard(again));
                 let shuffle = EmptyDeckShuffleAction::new(g);
                 add_to_top(g, Action::EmptyDeckShuffle(shuffle));
@@ -87,7 +106,8 @@ impl ActionClass for PlayTopCardAction {
                 g.tally.autoplays += 1; // not Java: game::Tally
                 // current_y, target_x/y, targetAngle, lighten, drawScale: layout and tint
                 abstract_card::apply_powers(g, card);
-                let q = NewQueueCardAction::new(card, self.base.target, false, true);
+                let mut q = NewQueueCardAction::new(card, self.base.target, false, true);
+                q.rolled = self.rolled; // not Java: crate::know
                 add_to_top(g, Action::NewQueueCard(q));
                 add_to_top(g, Action::Unlimbo(UnlimboAction::new(card, false)));
                 // FAST_MODE: WaitAction(ACTION_DUR_FASTER)

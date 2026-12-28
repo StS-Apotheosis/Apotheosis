@@ -428,8 +428,8 @@ class TorchPlayer:
     def prepare(self, sh) -> None:
         """Starts the search of the shadow's current decision, which the game has not reached yet (module docs "Thinking
         ahead"); the agent calls it after the network's own action. Nothing where the player does not think ahead, the episode
-        is over, a play cap decides or the action ended a fight. Never raises for the search: its error is `__call__`'s."""
-        if not self.ahead or sh.done or sh.env.play_capped():
+        is over, a rule decides (`shadow.Shadow.ruled`) or the action ended a fight. Never raises for the search: its error is `__call__`'s."""
+        if not self.ahead or sh.done or sh.ruled() is not None:
             return
         self._join()
         mark = self._mark(sh)
@@ -574,14 +574,18 @@ def check(job_path) -> str:
     will read (``JOB``, launch's ``job.json``), on its env config, as `agent._search_player` builds it; the line to show.
     Raises on anything wrong (the launch stops with it)."""
     from . import rngfix
+    from .ban import with_ban
     from .net import model_files
+    from .networks import with_caps
     from .shadow import env_config
 
     rngfix.apply()  # (the RNG Fix mode as the agent turns it on: launch's environment for both)
     job = json.loads(Path(job_path).read_text(encoding="utf-8"))
     meta = json.loads(model_files(job["model"])[0].read_text(encoding="utf-8"))
     # (``stop``'s default the agent's own, `agent.run_shadow`'s: ``act_end``, which ``launch --act1`` leaves to it.)
-    cfg = env_config(job["ascension"], meta.get("env_config"), job.get("stop", "act_end"), bool(job.get("final_act")), False)
+    base = meta.get("env_config")
+    base = with_ban(with_caps(base, job.get("caps")) if base else base, job.get("ban"))
+    cfg = env_config(job["ascension"], base, job.get("stop", "act_end"), bool(job.get("final_act")), False)
     t0 = time.perf_counter()
     player = from_job(job, cfg)
     try:

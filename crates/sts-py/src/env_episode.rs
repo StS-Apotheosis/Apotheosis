@@ -291,6 +291,16 @@ impl PyEnvEpisode {
         !self.ended && self.slot.play_capped()
     }
 
+    /// The legal actions of the current decision that `sts.banned_cards` forbids, in index order
+    /// (`sts_env::sts::ban`). Under `sts.banned_cards_hold` the mask still holds them: the bridge
+    /// takes them out of the network's mask itself. Empty without a ban and after the end.
+    fn banned_actions(&mut self) -> Vec<u16> {
+        if self.ended {
+            return Vec::new();
+        }
+        self.slot.game.banned_actions()
+    }
+
     /// The episode ended.
     #[getter]
     fn done(&self) -> bool {
@@ -551,19 +561,7 @@ impl PyEnvEpisode {
     /// `purgeable` (not Necronomicurse, Curse of the Bell or Ascender's Bane) and `bottled` (in a
     /// bottle). The index the deck edits take.
     fn deck<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
-        edit::deck(self.slot.game.game())
-            .into_iter()
-            .map(|c| {
-                let d = PyDict::new(py);
-                d.set_item("id", c.id.java_id())?;
-                d.set_item("upgrades", c.upgrades)?;
-                d.set_item("misc", c.misc)?;
-                d.set_item("can_upgrade", c.can_upgrade)?;
-                d.set_item("purgeable", c.purgeable)?;
-                d.set_item("bottled", c.bottled)?;
-                Ok(d)
-            })
-            .collect()
+        deck_dicts(py, self.slot.game.game())
     }
 
     /// Obtains card `java_id` (its Java `cardID`, e.g. `"Inflame"`) upgraded `upgrades` times as
@@ -796,6 +794,26 @@ impl PyEnvEpisode {
     fn tail_cut<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         crate::engine_episode::tail_cut_dict(py, self.slot.game.tail_cut())
     }
+}
+
+/// `g`'s master deck as [`PyEnvEpisode::deck`] gives it (`VecEnv.env_deck` too).
+pub(crate) fn deck_dicts<'py>(
+    py: Python<'py>,
+    g: &sts_engine::Game,
+) -> PyResult<Vec<Bound<'py, PyDict>>> {
+    edit::deck(g)
+        .into_iter()
+        .map(|c| {
+            let d = PyDict::new(py);
+            d.set_item("id", c.id.java_id())?;
+            d.set_item("upgrades", c.upgrades)?;
+            d.set_item("misc", c.misc)?;
+            d.set_item("can_upgrade", c.can_upgrade)?;
+            d.set_item("purgeable", c.purgeable)?;
+            d.set_item("bottled", c.bottled)?;
+            Ok(d)
+        })
+        .collect()
 }
 
 /// An edit's refusal as Python sees it: `IndexError` past an end, else `ValueError`.

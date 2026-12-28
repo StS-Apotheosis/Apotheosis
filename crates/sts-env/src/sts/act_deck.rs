@@ -56,6 +56,23 @@ impl ActDeckScratch {
             relics: Vec::with_capacity(32),
         }
     }
+
+    /// The public deck state of `v` (the master deck, the relics with their counters, the max HP), read into these
+    /// buffers.
+    pub fn read(&mut self, v: &PublicView<'_>) -> DeckCtx<'_> {
+        v.deck().sorted_keys(&mut self.deck, |c| DeckCard {
+            id: c.id,
+            upgrades: c.upgrades,
+            bottled: c.bottled,
+        });
+        self.relics.clear();
+        self.relics.extend(v.relics().map(|r| (r.id, r.counter)));
+        DeckCtx {
+            deck: &self.deck,
+            relics: &self.relics,
+            max_hp: v.player().max_hp,
+        }
+    }
 }
 
 /// The decision kinds v1 writes rows at.
@@ -93,18 +110,7 @@ pub fn write(
     obs: &mut ObsRow<'_>,
     legal: Legal<'_>,
 ) -> i32 {
-    v.deck().sorted_keys(&mut s.deck, |c| DeckCard {
-        id: c.id,
-        upgrades: c.upgrades,
-        bottled: c.bottled,
-    });
-    s.relics.clear();
-    s.relics.extend(v.relics().map(|r| (r.id, r.counter)));
-    let ctx = DeckCtx {
-        deck: &s.deck,
-        relics: &s.relics,
-        max_hp: v.player().max_hp,
-    };
+    let ctx = s.read(v);
     let mut out = Rows::default();
     if kind == EngineKind::DeckSelect {
         let pick = grid_pick(v, obs);

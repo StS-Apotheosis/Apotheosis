@@ -1116,7 +1116,7 @@ def worker(inp, out) -> int:
             continue
         m = json.loads(line)
         if m.get("op") == "init":
-            la = Lookahead(load_net(m["model"]), m["kw"], m["cfg"], int(m.get("threads", 1)))
+            la = Lookahead(load_net(m["model"]), m["kw"], lines_config(m["cfg"]), int(m.get("threads", 1)))
             mirror = Mirror(m["cfg"], int(m["seed"]))
             continue
         try:
@@ -1444,6 +1444,7 @@ class Player:
         if self.exit_track is not None:  # every decision of the episode, before anything can fail (module docs)
             exit_observe(self.exit_track, obs)
         mask = sh.mask()
+        obs = {**obs, "mask": mask[None]}  # (the network's options, the root's below too: a held ban's are not in the env's mask)
         ml, v = self.net.forward(obs, mask)
         kind = int(np.asarray(obs["scalars"])[0, self.la.col_kind])
         if kind not in self.kinds:

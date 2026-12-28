@@ -5,10 +5,9 @@ use crate::actions::common::play_top_card_action::PlayTopCardAction;
 use crate::actions::game_action_manager::add_to_bottom;
 use crate::cards::abstract_card::{self, CardClass};
 use crate::cards::{Card, CardRef};
-use crate::creature::Creature;
 use crate::game::Game;
 use crate::generated::ids::CardId;
-use crate::monsters::{MonRef, monster_group};
+use crate::monsters::MonRef;
 
 /// `Havoc`.
 pub struct Havoc;
@@ -25,8 +24,7 @@ impl CardClass for Havoc {
     /// `use(p, m)` (:30-32): the target is drawn on `cardRandomRng` when Havoc is used, before
     /// its action is queued.
     fn use_(g: &mut Game, _c: CardRef, _m: Option<MonRef>) {
-        let target = monster_group::get_random_monster_card_random(g, None, true);
-        let a = PlayTopCardAction::new(target.map(Creature::Monster), true);
+        let a = PlayTopCardAction::at_random_monster(g, true);
         add_to_bottom(g, Action::PlayTopCard(a));
     }
 

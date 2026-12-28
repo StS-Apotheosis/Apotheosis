@@ -62,8 +62,27 @@
 //! Neow's potions and a Neow swap to Calling Bell exclude each other, and a boss chest's Bell
 //! follows the boss's card reward, whose RAREs end any record; so at most one of Neow's or the
 //! Bell's, then Cauldron's.
+//!
+//! **A waiting autoplay's hidden target** ([`HiddenTarget`]; not a field of [`Know`]: each waiting
+//! play carries its own). Distilled Chaos, Mayhem and Havoc roll the target of the card they play
+//! when they queue the play (`PlayTopCardAction(getRandomMonster(null, true, cardRandomRng), …)`:
+//! J:potions/DistilledChaosPotion.java:40, powers/MayhemPower.java:42, cards/red/Havoc.java:31),
+//! and the play can wait behind a select. The game never shows such a target before the card
+//! acts: `PlayTopCardAction` shows the card with `applyPowers()`, no target (:51), whatever else
+//! walks the card queue looks at the item's card alone (J:cards/CardGroup.java:435, 537, 834,
+//! characters/AbstractPlayer.java:1068, 1488), and a reticle is drawn for the monster the player's
+//! own cursor is on (AbstractPlayer.java:2188-2212, ui/panels/PotionPopUp.java:411). What the
+//! player does know is the monsters the roll was over: that is the record, carried from the
+//! action (`PlayTopCardAction::rolled`) through `NewQueueCardAction::rolled` to the queue item
+//! (`CardQueueItem::rolled`), and the determinizer draws the target again from it. A target that
+//! is public has none ([`HiddenTarget::NONE`]): a card the player aimed, and the copy a power or
+//! relic queues (Double Tap, Burst, Amplify, Duplication, Echo Form, Necronomicon), which waits
+//! behind the original and takes the target the original acts on. No Java field and no part of the
+//! canonical state: `FIELDS`, `f` and the queue item's dump do not name it.
 
+use crate::Game;
 use crate::cards::CardRef;
+use crate::monsters::{MonRef, monster_group};
 
 /// Most draw-pile cards whose position the tracker holds at once.
 pub const DRAW_KNOW_CAP: usize = 16;
@@ -114,6 +133,58 @@ pub struct HiddenCardDraw {
     pub rare: i32,
     pub uncommon: i32,
     pub shown: u32,
+}
+
+/// The most monsters a [`HiddenTarget`] holds. The game's groups have at most five living ones
+/// (Reptomancer with four daggers, the five small slimes).
+pub const HIDDEN_TARGET_POOL: usize = 8;
+
+/// The random target of a waiting autoplay, rolled and not shown (module docs): the monsters the
+/// game rolled it over, in the group's order then. All of it public; the target itself (the
+/// action's base `target`, the queue item's `monster`) is the hidden part, uniform over them
+/// (`cardRandomRng.random(0, n - 1)`, J:monsters/MonsterGroup.java:176), and nothing the player
+/// sees while the play waits depends on it. **A monster that died since the roll stays in:** the
+/// target may be it, and a card that aims is then not played (`canUse`, J:cards/AbstractCard.java:870).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HiddenTarget {
+    pool: [MonRef; HIDDEN_TARGET_POOL],
+    len: u8,
+}
+
+impl HiddenTarget {
+    /// No hidden target: public, or none at all.
+    pub const NONE: HiddenTarget = HiddenTarget {
+        pool: [MonRef(0); HIDDEN_TARGET_POOL],
+        len: 0,
+    };
+
+    /// The record of a `getRandomMonster(null, true, …)` made now: the monsters it picks from
+    /// ([`monster_group::is_random_target`]). None of them, no roll: [`Self::NONE`]. A group too
+    /// large for the record (none in the game) has none either: its target stays as rolled.
+    pub fn of_roll_now(g: &Game) -> HiddenTarget {
+        let mut t = HiddenTarget::NONE;
+        if monster_group::are_monsters_basically_dead(g) {
+            return t;
+        }
+        for m in g
+            .mons
+            .list
+            .iter()
+            .filter(|m| monster_group::is_random_target(m))
+        {
+            if t.len as usize == HIDDEN_TARGET_POOL {
+                return HiddenTarget::NONE;
+            }
+            t.pool[t.len as usize] = m.r;
+            t.len += 1;
+        }
+        t
+    }
+
+    /// The monsters the target was rolled over (empty for a public target).
+    pub fn pool(&self) -> &[MonRef] {
+        &self.pool[..self.len as usize]
+    }
 }
 
 /// `cardBlizzRandomizer` after `k` COMMONs from `c` (J:dungeons/AbstractDungeon.java:1545-1551:

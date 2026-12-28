@@ -89,6 +89,11 @@ pub fn have_monsters_escaped(g: &Game) -> bool {
     g.mons.list.iter().all(|m| m.escaped)
 }
 
+/// Whether `getRandomMonster(null, true, …)` can pick `m` (:171).
+pub fn is_random_target(m: &crate::monsters::Monster) -> bool {
+    !m.c.half_dead && !m.c.is_dying && !m.c.is_escaping
+}
+
 /// `getRandomMonster(exception, aliveOnly, rng)` (:161-207) with a seeded stream. Java copies
 /// the candidates into a temporary list and draws an index into it; the port counts them and
 /// takes the drawn one in list order (the same pick, without allocating).
@@ -100,7 +105,7 @@ pub fn get_random_monster_card_random(
     if are_monsters_basically_dead(g) {
         return None;
     }
-    let alive = |m: &crate::monsters::Monster| !m.c.half_dead && !m.c.is_dying && !m.c.is_escaping;
+    let alive = is_random_target;
     match exception {
         None => {
             if alive_only {

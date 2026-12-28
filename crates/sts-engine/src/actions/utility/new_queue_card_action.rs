@@ -9,6 +9,7 @@ use crate::cards::CardRef;
 use crate::cards::card_queue_item::CardQueueItem;
 use crate::creature::Creature;
 use crate::game::Game;
+use crate::know::HiddenTarget;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct NewQueueCardAction {
@@ -17,6 +18,9 @@ pub struct NewQueueCardAction {
     pub random_target: bool,
     pub immediate_card: bool,
     pub autoplay_card: bool,
+    /// Not Java, not canonical state: the base `target` is a random one the player has not seen
+    /// ([`HiddenTarget`]; `PlayTopCardAction::rolled`).
+    pub rolled: HiddenTarget,
 }
 
 impl NewQueueCardAction {
@@ -37,6 +41,7 @@ impl NewQueueCardAction {
             random_target: false,
             immediate_card,
             autoplay_card,
+            rolled: HiddenTarget::NONE,
         }
     }
 
@@ -48,6 +53,7 @@ impl NewQueueCardAction {
             random_target: false,
             immediate_card: false,
             autoplay_card: false,
+            rolled: HiddenTarget::NONE,
         }
     }
 }
@@ -95,7 +101,8 @@ impl ActionClass for NewQueueCardAction {
                                 return;
                             }
                         };
-                        let item = CardQueueItem::new(c, m, energy, false, self.autoplay_card);
+                        let mut item = CardQueueItem::new(c, m, energy, false, self.autoplay_card);
+                        item.rolled = self.rolled; // not Java: crate::know
                         add_card_queue_item(g, item, self.immediate_card);
                     }
                 }

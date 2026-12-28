@@ -67,6 +67,7 @@ import numpy as np
 from sts_env._native import EngineEpisode, EnvEpisode
 from sts_env.layout import END_TURN
 
+from .mirror import TURN
 from .networks import PLAY_CAPS
 from .recover import decision_index, input_index  # noqa: F401 - the run's indexes across adoptions (re-exported)
 
@@ -126,6 +127,11 @@ def env_config(ascension: int, base: dict | None = None, stop: str = "act_end", 
     with one agent decision more a capped turn, and a human plays on past a cap. The network's play in copies of the env sees
     the caps too: `network_mask` (the advisor's second click, its win rates), `lines_config` (a search's lines).
 
+    The ban (``sts.banned_cards``: ``launch --ban``, `sts_bridge.ban`) binds the network alone too, and is held the same way
+    (``sts.banned_cards_hold``): the env masks nothing, its observation's flags read as under the ban, and `network_mask` takes
+    the banned actions (``EnvEpisode.banned_actions``) out of the network's mask. A ban that leaves one action in a fight (END
+    TURN, every card in hand banned) would otherwise be the env's own step, sent to the real game: `Shadow.ruled`.
+
     The rules of play are ``base``'s, its keys or their absence kept as they are: a key left out plays the
     env's default, on for all four since 2026-11-01 (Match and Keep by rule since 2026-10-31), as in
     every other component, and only an explicit ``false`` turns a rule off. The reward-potion convention
@@ -157,22 +163,33 @@ def env_config(ascension: int, base: dict | None = None, stop: str = "act_end", 
     sts.pop("force_runic_dome", None)  # a training rule: the real game's chests are the player's (module docs)
     if any(cfg.get(k) for k in PLAY_CAPS):
         cfg["play_caps_hold"] = True  # the network's END TURN, never an auto-step of the env's (module docs)
+    if sts.get("banned_cards"):
+        sts["banned_cards_hold"] = True  # (the same: "The ban")
     return cfg
 
 
 def lines_config(cfg: dict) -> dict:
-    """The shadow's env config for a search's own envs, where the network alone plays: the play caps mask there as in
-    training (`env_config` "The play caps")."""
-    return {k: v for k, v in cfg.items() if k != "play_caps_hold"}
+    """The shadow's env config for a search's own envs, where the network alone plays: the play caps and the ban mask there as
+    in training (`env_config` "The play caps", "The ban")."""
+    out = {k: v for k, v in cfg.items() if k != "play_caps_hold"}
+    if "banned_cards_hold" in (out.get("sts") or {}):
+        out["sts"] = {k: v for k, v in out["sts"].items() if k != "banned_cards_hold"}
+    return out
 
 
 def network_mask(env, mask: np.ndarray) -> np.ndarray:
     """The mask of the network's decision in ``env`` (an `EnvEpisode`, or a copy of the shadow's), ``mask`` the env's own there:
-    END_TURN alone where a held play cap binds (`env_config` "The play caps")."""
-    if not env.play_capped():
+    END_TURN alone where a held play cap binds (`env_config` "The play caps"), else without the actions a held ban forbids
+    ("The ban")."""
+    if env.play_capped():
+        out = np.zeros_like(mask)
+        out[END_TURN] = 1
+        return out
+    banned = env.banned_actions()
+    if not banned:
         return mask
-    out = np.zeros_like(mask)
-    out[END_TURN] = 1
+    out = np.array(mask)
+    out[banned] = 0
     return out
 
 
@@ -244,8 +261,8 @@ class Shadow:
 
     def mask(self) -> np.ndarray:
         """The legal mask of the network's decision (``ACTION_COUNT`` bytes): the env's, or END_TURN alone where a play
-        cap binds (module docs "The play caps"). A human may play on: their move is then one the mask leaves out
-        (`step`'s ``unmasked``)."""
+        cap binds, or without a ban's actions (`env_config` "The play caps", "The ban"). A human may play on: their move is
+        then one the mask leaves out (`step`'s ``unmasked``)."""
         return network_mask(self.env, self._obs["mask"][0])
 
     def cap_name(self) -> str | None:
@@ -257,10 +274,21 @@ class Shadow:
             return f"{hard}-card limit"
         return f"{self.cfg['invincible_turn_plays']}-card Heart limit"
 
+    def ruled(self) -> int | None:
+        """The one action a rule of the network's leaves at the current decision, else None: END_TURN where a play cap binds,
+        and in a fight the action a ban leaves alone (in training the env plays both itself, asking no one)."""
+        if self.env.play_capped():
+            return END_TURN
+        if int(self._obs["scalars"][0][TURN]) <= 0 or not self.env.banned_actions():
+            return None
+        left = np.flatnonzero(self.mask())
+        return int(left[0]) if len(left) == 1 else None
+
     def choose(self, player) -> int:
-        """The action of ``player`` (``player(shadow) -> action``) at the current decision; where a play cap binds END_TURN,
-        unasked: a search reads the env's own mask at its root."""
-        return END_TURN if self.env.play_capped() else player(self)
+        """The action of ``player`` (``player(shadow) -> action``) at the current decision; where a rule leaves one action
+        (`ruled`) that one, unasked."""
+        a = self.ruled()
+        return player(self) if a is None else a
 
     def observation(self) -> dict[str, np.ndarray]:
         """The env's observation tables at the current decision (batch dimension 1)."""

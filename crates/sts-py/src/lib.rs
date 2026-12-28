@@ -25,7 +25,7 @@ use sts_env::layout::{ACTION_COUNT, LAYOUT, LAYOUT_VERSION};
 use sts_env::schema::{Dtype, OBS_TABLES, RING_ONLY, T_FINAL_GEN, TableSpec};
 use sts_env::seed;
 use sts_env::sts::{
-    Episode, ExamConfig, ExamHeal, Sampler, ScenarioPick, Scenarios, StsConfig, StsGame,
+    BannedCard, Episode, ExamConfig, ExamHeal, Sampler, ScenarioPick, Scenarios, StsConfig, StsGame,
 };
 use sts_env::toy::{ToyConfig, ToyGame};
 use sts_env::{CoreError, EnvGame, VecEnvCore};
@@ -395,6 +395,8 @@ const STS_KEYS: &[&str] = &[
     "secret_portal_decline",
     "dome_intents_shown",
     "force_runic_dome",
+    "banned_cards",
+    "banned_cards_hold",
     "deck_extra",
     "relics_extra",
     "potions",
@@ -779,6 +781,19 @@ fn parse_config(cfg: Option<&Bound<'_, PyDict>>) -> PyResult<(EnvConfig, GameCon
             // every boss chest that offers it. `StsConfig::force_runic_dome`.
             if let Some(v) = get::<f64>(&t, "force_runic_dome")? {
                 sts.force_runic_dome = v;
+            }
+            // Banned cards (the user's `./play --ban`, 2026-12-28; none by default; no schema change): the actions
+            // that would pick, upgrade into or play one are masked. Each a Java id, with `+` the upgraded version
+            // alone, with `-` the un-upgraded one. `StsConfig::banned_cards`; the hold is the bridge's alone.
+            if let Some(v) = get::<Vec<String>>(&t, "banned_cards")? {
+                sts.banned_cards = v
+                    .iter()
+                    .map(|n| BannedCard::parse(n))
+                    .collect::<Result<_, _>>()
+                    .map_err(|e| PyValueError::new_err(format!("sts config: banned_cards: {e}")))?;
+            }
+            if let Some(v) = get(&t, "banned_cards_hold")? {
+                sts.banned_cards_hold = v;
             }
             if let Some(v) = get::<Vec<String>>(&t, "encounters")? {
                 sts.encounters = v
@@ -1178,6 +1193,100 @@ impl PyVecEnv {
             .ok_or_else(|| PyRuntimeError::new_err("the episode is over: nothing to load"))?;
         c.env_mut(i).copy_episode_from(src);
         Ok(())
+    }
+
+    /// Env `i`'s master deck at its current decision, as `EnvEpisode.deck` gives it (the index
+    /// `edit_envs`' deck ops take). Public state alone. Refuses the toy game and `i` out of range.
+    fn env_deck<'py>(&self, py: Python<'py>, i: usize) -> PyResult<Vec<Bound<'py, PyDict>>> {
+        let Core::Sts(c) = &self.core else {
+            return Err(PyValueError::new_err(
+                "env_deck needs the real game (game='sts')",
+            ));
+        };
+        if i >= c.num_envs() {
+            return Err(PyValueError::new_err(format!(
+                "env {i} out of range (N = {})",
+                c.num_envs()
+            )));
+        }
+        env_episode::deck_dicts(py, c.env(i).game.game())
+    }
+
+    /// Edits the running games of the envs `envs` between two steps and re-reads their decisions
+    /// into ring slot `out_slot` (`sts_env::sts::replay::edit_decision`): `ops[k]` is env
+    /// `envs[k]`'s edits, a JSON list of the replay's ops (`sts_trace.schema.EDIT_OPS` but
+    /// `settle`), each the game's own obtain or removal path, applied in order. `out_slot` is the
+    /// slot the last `reset`/`step` wrote (the edited decision's row: the mask and every
+    /// observation table become the edited state's, nothing else of the row moves). Returns, per
+    /// env, `None` or `(k, why)`: op `k` was refused (the ops before it stand; `k` 0: the game is
+    /// as it was). `ValueError`: the toy game, an env out of range, ops that do not parse (every
+    /// env's are parsed before any is applied), another slot. An engine panic is a `RuntimeError`,
+    /// and the env broken (the next step refuses).
+    fn edit_envs(
+        &mut self,
+        envs: PyReadonlyArray1<'_, i64>,
+        ops: Vec<String>,
+        out_slot: usize,
+    ) -> PyResult<Vec<Option<(usize, String)>>> {
+        use sts_env::sts::replay::{edit_decision, parse_ops_as};
+
+        let ring = self
+            .ring
+            .as_ref()
+            .ok_or_else(|| PyRuntimeError::new_err("bind_ring() first"))?;
+        let Core::Sts(c) = &mut self.core else {
+            return Err(PyValueError::new_err(
+                "edit_envs needs the real game (game='sts')",
+            ));
+        };
+        let envs = envs
+            .as_slice()
+            .map_err(|_| PyValueError::new_err("envs must be contiguous"))?;
+        if envs.len() != ops.len() {
+            return Err(PyValueError::new_err(format!(
+                "{} envs, {} lists of ops",
+                envs.len(),
+                ops.len()
+            )));
+        }
+        let n = c.num_envs();
+        let todo = envs
+            .iter()
+            .zip(&ops)
+            .map(|(&e, json)| {
+                let i = usize::try_from(e).ok().filter(|&i| i < n).ok_or_else(|| {
+                    PyValueError::new_err(format!("env {e} out of range (N = {n})"))
+                })?;
+                let class = c.env(i).game.game().player.class;
+                let ops = parse_ops_as(json, class)
+                    .map_err(|(k, m)| PyValueError::new_err(format!("env {i}, op {k}: {m}")))?;
+                Ok((i, ops))
+            })
+            .collect::<PyResult<Vec<_>>>()?;
+        // SAFETY: the arrays are alive (held by `ring`), validated at bind time, disjoint, and by
+        // contract untouched by Python during the call.
+        let mut view = unsafe { ring.view() };
+        todo.iter()
+            .map(|(i, ops)| {
+                let r = c
+                    .with_row(&mut view, *i, out_slot, |slot, row, cfg| {
+                        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            edit_decision(slot, row, cfg, ops)
+                        }));
+                        if r.is_err() {
+                            slot.broken = Some("an engine panic in a state edit".to_string());
+                        }
+                        r
+                    })
+                    .map_err(core_err)?;
+                match r {
+                    Ok(r) => Ok(r.err()),
+                    Err(_) => Err(PyRuntimeError::new_err(format!(
+                        "engine error: a panic in env {i}'s edits"
+                    ))),
+                }
+            })
+            .collect()
     }
 
     /// Copies the episodes of the live envs `envs` (int64 [K]) into a new wave of pool slots,

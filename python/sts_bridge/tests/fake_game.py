@@ -47,7 +47,7 @@ share a box. ``--seek-keys`` (heart runs; a test device for recording runs that 
 the Rust suite's key-seeking walks): the network's greedy action, except that on the map it heads for
 the burning elite while the emerald key is missing, at a campfire it takes Recall while the ruby key is
 missing (HP at half or more, or in Act 3), and on a reward screen it takes a key item.
-``--search off|combat|all`` (default off
+``--ban CARDS``: launch's banned cards (`sts_bridge.ban`). ``--search off|combat|all`` (default off
 here; ``default``: the network's own trained setting, launch's default) plays with the play-time
 search (`sts_bridge.search`, launch's knobs ``--search-k``, ``--search-beta``, ``--search-macro-beta``,
 ``--search-max-plies``, ``--search-macro-max-plies``, ``--search-seed``; ``--search-procs`` workers per
@@ -1403,11 +1403,12 @@ def _one(job: tuple) -> dict:
     from sts_env import VecEnv
 
     from sts_bridge import rngfix
+    from sts_bridge.ban import with_ban
     from sts_bridge.net import Net, model_files
     from sts_bridge.networks import with_caps
     from sts_bridge.shadow import Shadow
 
-    model, asc, seed, stop, max_decisions, max_seconds, final_act, seek, search, policy, character, e2e = job
+    model, asc, seed, stop, max_decisions, max_seconds, final_act, seek, search, policy, character, e2e, banned = job
     # A rehearsal under the RNG Fix mod's seeding (sts_bridge.rngfix: an engine with the mode, and
     # ``SELF_STS_RNG_FIX=1`` in this command's environment): the fake game and the shadow both seed as the mod does.
     rng_fix = rngfix.apply()
@@ -1415,7 +1416,7 @@ def _one(job: tuple) -> dict:
            "ascension": asc, "seed": seed, "stop": stop, **({"final_act": True} if final_act else {}),
            **({"rng_fix": True} if rng_fix else {})}
     if e2e:
-        return {**row, **_end_to_end(model, policy, character, asc, seed, stop, final_act, max_seconds)}
+        return {**row, **_end_to_end(model, policy, character, asc, seed, stop, final_act, max_seconds, banned)}
     if policy == "net":
         net = Net.load(model)
         meta = json.loads(model_files(model)[0].read_text())
@@ -1428,6 +1429,7 @@ def _one(job: tuple) -> dict:
 
         rng = np.random.default_rng(seed)
         env_base = with_character(None, character)
+    env_base = with_ban(env_base, banned)
     player = None
     try:
         def greedy(sh):
@@ -1465,7 +1467,7 @@ def _one(job: tuple) -> dict:
 
 
 def _end_to_end(model, policy: str, character: str, asc: int, seed: int, stop: str, final_act: bool,
-                max_seconds: float) -> dict:
+                max_seconds: float, banned: list[str] | None = None) -> dict:
     """One run through `agent.run_shadow` against `FakeGame` (the bridge mod's version 18; module docs'
     ``--end-to-end``): the agent's result, the commands' count and the first (the main menu's ``start``)."""
     import tempfile
@@ -1487,6 +1489,8 @@ def _end_to_end(model, policy: str, character: str, asc: int, seed: int, stop: s
             job["stop"] = "none"
         if final_act:
             job["final_act"] = True
+        if banned:
+            job["ban"] = banned
         game = FakeGame(stop=stop, final_act=final_act, mod=18, portal_open=True)
         try:
             r = run_shadow(job, game)
@@ -1529,6 +1533,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--search-torch-dir", default=None, help="--search full: the torch checkpoints' directory (launch's flag)")
     ap.add_argument("--search-device", default="auto", help="--search full: auto (cuda, else mps, else cpu) or a torch device")
     ap.add_argument("--search-trace", default=None, help="--search full: a file of one JSON line per decision as it is taken")
+    ap.add_argument("--ban", default="", help="banned cards (launch's flag: sts_bridge.ban)")
     ap.add_argument("--search", default="off", choices=["off", "combat", "all", "default", "full"],
                     help="the play-time search (sts_bridge.search; default off here; default: the network's own trained setting)")
     ap.add_argument("--search-k", type=int, default=None)
@@ -1574,11 +1579,17 @@ def main(argv: list[str] | None = None) -> int:
             why = heart_run_refusal(m)
             if why:
                 raise SystemExit(f"fake_game: {why}")
+    from sts_bridge import ban
+
+    try:
+        banned = ban.parse(args.ban)
+    except ValueError as e:
+        ap.error(f"--ban: {e}")
     rng = np.random.default_rng(args.seed)
     stop = "act_end" if args.act else "none"
     character = args.character or "ironclad"
     jobs = [(m, int(a), int(rng.integers(0, 1 << 63)), stop, args.max_decisions, args.max_seconds, final_act,
-             args.seek_keys, search, args.policy, character, args.end_to_end)
+             args.seek_keys, search, args.policy, character, args.end_to_end, banned)
             for m in (args.models if args.policy == "net" else [None]) for a in args.ascension.split(",") for _ in range(args.n)]
     rows = []
     with ProcessPoolExecutor(args.procs) as ex:

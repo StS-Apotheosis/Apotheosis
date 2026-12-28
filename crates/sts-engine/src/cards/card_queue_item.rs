@@ -1,6 +1,7 @@
 //! Java: com/megacrit/cardcrawl/cards/CardQueueItem.java
 
 use crate::cards::CardRef;
+use crate::know::HiddenTarget;
 use crate::monsters::MonRef;
 
 /// `CardQueueItem`: a `None` card is the end-of-turn marker (`new CardQueueItem()`).
@@ -13,6 +14,9 @@ pub struct CardQueueItem {
     pub autoplay_card: bool,
     pub random_target: bool,
     pub is_end_turn_auto_play: bool,
+    /// Not Java, not canonical state: `monster` is a random target the player has not seen
+    /// ([`HiddenTarget`]; `NewQueueCardAction::rolled`).
+    pub rolled: HiddenTarget,
 }
 
 impl CardQueueItem {
@@ -26,6 +30,7 @@ impl CardQueueItem {
             autoplay_card: false,
             random_target: false,
             is_end_turn_auto_play: false,
+            rolled: HiddenTarget::NONE,
         }
     }
 
@@ -59,6 +64,7 @@ impl CardQueueItem {
             autoplay_card,
             random_target: false,
             is_end_turn_auto_play: false,
+            rolled: HiddenTarget::NONE,
         }
     }
 }

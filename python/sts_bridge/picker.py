@@ -67,6 +67,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import gamedir, saves
+from .ban import recorded, text
 from .summary import Span, _monsters, _paint, hp_bar, phases, use_color
 
 CLASS_NAMES = {"IRONCLAD": "Ironclad", "THE_SILENT": "Silent", "DEFECT": "Defect", "WATCHER": "Watcher"}
@@ -115,6 +116,7 @@ class Run:
     seed: Optional[str]
     outcome: str = ""
     rng_fix: bool = False
+    ban: tuple[str, ...] = ()  # a bot run's banned cards (`sts_bridge.ban`)
     resumed_from: Optional[int] = None  # a bot run that was itself resumed: the floor it started from
     history: Optional[Path] = None  # runresumer: the game's run history file, when there is one
     copies: Optional[Path] = None  # current: Run Resumer's copies of the run's floors (``saves/[N_]CLASS/``)
@@ -198,7 +200,7 @@ def bot_runs(root: Path) -> tuple[list[Run], int]:
         job = _json(run / "job.json") or {}
         resumed = job.get("resume") if isinstance(job.get("resume"), dict) else None
         out.append(Run("bot", run, when, cls, last["floor"], last.get("act"), last.get("seed"),
-                       bot_outcome(_json(run / "result.json")), rng_fix=job.get("rng_fix") is True,
+                       bot_outcome(_json(run / "result.json")), rng_fix=job.get("rng_fix") is True, ban=tuple(recorded(job)),
                        resumed_from=resumed.get("floor") if resumed else None, ascension=_int(last.get("ascension")),
                        final_act=last["final_act"] if isinstance(last.get("final_act"), bool) else None))
     return out, hidden
@@ -506,15 +508,16 @@ def rr_rows(folder: Path, names: dict, seed: Optional[str] = None) -> list[Check
     return out
 
 
-def neow_row(seed: Optional[str], ascension: Optional[int], final_act: Optional[bool], rng_fix: bool) -> Optional[Checkpoint]:
+def neow_row(seed: Optional[str], ascension: Optional[int], final_act: Optional[bool], rng_fix: bool,
+             ban: tuple[str, ...] = ()) -> Optional[Checkpoint]:
     """Floor 0 for a run whose list has no save there: a new run of its seed at its ascension (``--act3-only`` when it
-    played without the final act, ``--rng-fix`` when it played with the mod), not a resume; None when the seed or the
-    ascension is not known."""
+    played without the final act, ``--rng-fix`` when it played with the mod, ``--ban`` its banned cards), not a resume;
+    None when the seed or the ascension is not known."""
     if not seed or _int(ascension) is None:
         return None
     return Checkpoint(0, 1, "Neow: a new run of this seed", None,
                       ["--seed", seed, "--ascension", str(ascension), *(["--act3-only"] if final_act is False else []),
-                       *(["--rng-fix"] if rng_fix else [])])
+                       *(["--rng-fix"] if rng_fix else []), *(["--ban", text(list(ban))] if ban else [])])
 
 
 def current_checkpoints(run: Run) -> list[Checkpoint]:
@@ -545,7 +548,7 @@ def checkpoints(run: Run, tz: Optional[tzinfo] = None) -> list:
     else:
         rows = current_checkpoints(run)
     if not any(isinstance(r, Checkpoint) and r.floor == 0 for r in rows):
-        neow = neow_row(run.seed, run.ascension, run.final_act, run.rng_fix)
+        neow = neow_row(run.seed, run.ascension, run.final_act, run.rng_fix, run.ban)
         if neow is not None:
             rows.append(neow)
     return rows
@@ -577,6 +580,8 @@ def run_row(run: Run, tz: Optional[tzinfo] = None) -> list[Span]:
         out += [(" ", ""), (run.outcome, _OUTCOME_STYLES.get(run.outcome, "red"))]
     if run.rng_fix:
         out += [("  ", ""), ("RNG Fix", "magenta")]
+    if run.ban:
+        out += [("  ", ""), ("cards banned", "magenta")]
     if run.source == "bot":
         out += [("  ", ""), (run.path.name, "dim")]
     return out
@@ -587,6 +592,7 @@ def run_title(run: Run, tz: Optional[tzinfo] = None) -> str:
     return (f"{CLASS_NAMES.get(run.cls, run.cls)}, {when_text(run.when, tz)}, seed {run.seed or '?'} {SOURCES[run.source]}"
             + (f" (resumed from floor {run.resumed_from})" if run.resumed_from is not None else "")
             + (f" {run.outcome}" if run.outcome else "") + (" RNG Fix" if run.rng_fix else "")
+            + (" cards banned" if run.ban else "")
             + (f" ({run.path.name})" if run.source == "bot" else "")
             + (f" (saves/{run.path.name})" if run.source == "current" else ""))
 

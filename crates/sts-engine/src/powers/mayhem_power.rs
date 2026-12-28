@@ -8,7 +8,6 @@ use crate::canonical::fields::{FieldDecl, NoFields};
 use crate::creature::Creature;
 use crate::game::Game;
 use crate::generated::ids::PowerId;
-use crate::monsters::monster_group;
 use crate::powers::{Power, PowerClass, PowerRef};
 
 /// `MayhemPower`.
@@ -84,8 +83,7 @@ impl ActionClass for MayhemPower1 {
     /// false)` at the bottom (the target drawn now, on `cardRandomRng`; null when every monster
     /// is basically dead), then done.
     fn update(&mut self, g: &mut Game) {
-        let m = monster_group::get_random_monster_card_random(g, None, true);
-        let a = PlayTopCardAction::new(m.map(Creature::Monster), false);
+        let a = PlayTopCardAction::at_random_monster(g, false);
         add_to_bottom(g, Action::PlayTopCard(a));
         self.base.is_done = true;
     }

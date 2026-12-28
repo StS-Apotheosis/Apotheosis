@@ -8,7 +8,8 @@
 //! is public and nothing is permuted); under Runic Dome the current move of every monster whose
 //! move the player cannot tell ("Under Runic Dome" below); at every decision the state of every
 //! RNG stream and
-//! [`Game::seed`], the unconsumed tails of the encounter lists, the order of the act's
+//! [`Game::seed`], the random target of an autoplay that still waits ("A waiting autoplay's target"
+//! below), the unconsumed tails of the encounter lists, the order of the act's
 //! `bossList` past its public bosses (A20 Act 3's second boss until its room), the relic pools'
 //! order and the keys `canSpawn` rejected unseen, a closed chest's pre-roll, a shop's stock
 //! before its screen showed it, the events' pre-rolled private fields (Dead Adventurer's search
@@ -141,11 +142,33 @@
 //! `createIntent`). It is drawn before the hidden moves, so a move sampled from the belief
 //! carries the world's amount.
 //!
+//! **A waiting autoplay's target** (2026-12-28; notes/design.md "Hand selects as roots of a
+//! combat round"). What plays the draw pile's top card (Distilled Chaos, Mayhem, Havoc) rolls
+//! that card's random target when it queues the play, not when the card is played, and the play
+//! can wait behind an open select (the first of a Distilled Chaos's three is a Survivor; Mayhem's
+//! behind Gambling Chip's or Tools of the Trade's discard): the target is then decided and shown
+//! nowhere ([`crate::know::HiddenTarget`], with the citations). Each such play carries the
+//! monsters it was rolled over, and a world draws its target again uniformly over them
+//! ([`waiting_targets`]; `TARGET_SALT`: never a game stream), whether it still waits as an action
+//! or in the card queue. **The monsters at the roll, not those alive now:** the player knows who
+//! lived when the potion, the power or the card was used and learns nothing of the target while
+//! the play waits, so a monster that has died since is as likely the target as any other, and in
+//! that world a card that aims is not played, as it can happen in the game. No target (nobody
+//! alive at the roll) stays none. The plays' draws are independent, as the game's rolls are. **A
+//! public target is kept:** a card the player aimed, and a queued copy (Double Tap, Burst,
+//! Amplify, Duplication, Echo Form, Necronomicon), whose target is the original's: the copy waits
+//! behind the original alone, which has shown it by the time a select opens, an autoplayed
+//! original included ("Known gaps" has the one exception). Omniscience's plays roll when they are
+//! played (`randomTarget`) and hold nothing before. Only a root at a select in the middle of an
+//! effect meets any of this (no action is queued at a card-play decision); in a game with no such
+//! play nothing is drawn, and the other redraws are the same either way.
+//!
 //! **Determinization is a function of the seed and the public history alone.** The unknown
 //! draw cards are first put in a canonical order (by handle, which creation order makes public),
 //! then permuted uniformly by a generator seeded from the seed; a hidden move is drawn from its
 //! belief by the seed and the monster's ordinal, an unseen rolled amount from its possible
-//! values likewise; the run state is rebuilt from
+//! values likewise, a waiting autoplay's target from the monsters it was rolled over by the seed
+//! and its place in the queues; the run state is rebuilt from
 //! the records and `S_D`. So two games that differ only in hidden state determinize to the same
 //! game, which is what lets a test permute the hidden state and require the same search output.
 //! Allocation-free in steady state: the lists and pools are regenerated in place, the chest,
@@ -196,10 +219,24 @@
 //! `bossList` past the public boss is rebuilt without its record (dead state there; a boss
 //! start's inserted head is not put back). A boss chest's three relics are left (public once its
 //! screen opened; the env opens it before any decision).
+//! **Autoplayed Just Lucky** (the Watcher's): its scry opens before its hit (J:cards/purple/
+//! JustLucky.java:40-43), so while the grid is up the `DamageAction` behind it (and a copy's
+//! queue item, Double Tap's or Duplication's) holds the autoplay's random target before the player
+//! has seen it, and every world keeps the true one. No other card that aims opens a select before
+//! its effect on the target. (A card that takes no target can wait or be in play with a rolled one
+//! too, in its `UseCardAction` and a copy's queue item: as rolled in every world, and read by
+//! nothing that plays.)
+//! **A random card made at the turn's start:** Magnetism, Hello World and Creative AI draw their
+//! card in `atStartOfTurn` and queue the action that shows it (J:powers/MagnetismPower.java:31,
+//! HelloPower.java:32, CreativeAIPower.java:28). Behind the scry of a Foresight applied before them
+//! (J:powers/watcher/ForesightPower.java:36) that card is decided and not shown, and stays as
+//! rolled.
 
 use crate::Game;
+use crate::actions::Action;
 use crate::characters::abstract_player::has_relic;
 use crate::content::{self, ActMonsterLists};
+use crate::creature::Creature;
 use crate::dungeons::{abstract_dungeon, the_ending};
 use crate::events;
 use crate::game::{ListRecord, Stop};
@@ -208,6 +245,7 @@ use crate::generated::ids::{EncounterId, MonsterId, RelicId};
 use crate::generated::lists::Weighted;
 use crate::generated::relics::RelicLibrary;
 use crate::helpers::seed_helper;
+use crate::know::HiddenTarget;
 use crate::monsters::{self, MonRef, Monster, abstract_monster};
 use crate::move_dist::{self, MoveDist, NowSource};
 use crate::rewards::chests::{self, ChestKind, RelicReward};
@@ -242,6 +280,7 @@ const PERMUTATION_SALT: u64 = 0x6465_7465_726d_5f70; // "determ_p"
 const RUN_SALT: u64 = 0x6465_7465_726d_5f73; // "determ_s"
 const MOVE_SALT: u64 = 0x6465_7465_726d_5f6d; // "determ_m"
 const ROLL_SALT: u64 = 0x6465_7465_726d_5f72; // "determ_r"
+const TARGET_SALT: u64 = 0x6465_7465_726d_5f74; // "determ_t"
 
 /// The run seed `S_D` of determinization seed `seed` (module docs): never shown or exported
 /// (a pool slot writes no export line). Not a trial-name seed (`helpers::seed_helper`, which
@@ -280,9 +319,11 @@ pub fn supports(g: &Game) -> bool {
 /// positions (none under Frozen Eye, which shows the whole pile); a base damage a monster rolled
 /// at construction and the player has not seen is drawn again ([`unseen_roll`]); under Runic
 /// Dome each monster's current move that the player's belief leaves open is drawn from that
-/// belief ([`samples_move`]); then [`determinize_run`]. Nothing public moves: the known draw
-/// positions keep their cards, and every other pile, the player, the queues, the screens, the
-/// tracker and everything of the monsters but a hidden move and an unseen amount are untouched.
+/// belief ([`samples_move`]); a waiting autoplay's random target is drawn again from the monsters
+/// it was rolled over ([`waiting_targets`]); then [`determinize_run`]. Nothing public moves: the
+/// known draw positions keep their cards, and every other pile, the player, the queues but such a
+/// target, the screens, the tracker and everything of the monsters but a hidden move and an unseen
+/// amount are untouched.
 pub fn determinize(g: &mut Game, seed: u64) {
     debug_assert!(
         g.know.draw.check(&g.player.draw).is_ok(),
@@ -296,7 +337,54 @@ pub fn determinize(g: &mut Game, seed: u64) {
     if g.mons.hidden {
         sample_hidden_moves(g, seed);
     }
+    redraw_waiting_targets(g, seed);
     determinize_run(g, seed);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The waiting autoplays' targets (module docs).
+
+/// The random targets that wait in the queues and that no screen has shown (module docs): of each
+/// such play its record (the monsters the roll was over) and the target it holds, the actions
+/// first, then the card queue, each in its order (public: the player saw the plays queued).
+pub fn waiting_targets(g: &Game) -> impl Iterator<Item = (&HiddenTarget, Option<MonRef>)> {
+    let monster = |t: Option<Creature>| t.and_then(|c| c.monster());
+    let actions = g.am.actions.iter().chain(&g.am.pre_turn_actions);
+    actions
+        .filter_map(move |a| match a {
+            Action::PlayTopCard(p) => Some((&p.rolled, monster(p.base.target))),
+            Action::NewQueueCard(q) => Some((&q.rolled, monster(q.base.target))),
+            _ => None,
+        })
+        .chain(g.am.card_queue.iter().map(|q| (&q.rolled, q.monster)))
+        .filter(|(t, _)| !t.pool().is_empty())
+}
+
+/// The targets of [`waiting_targets`] drawn, one after another in its order, from a generator of
+/// this module's own, each uniformly over its record's monsters: `getRandomMonster(null, true,
+/// …)`'s own rule at the roll. Without such a play nothing is drawn and nothing written.
+fn redraw_waiting_targets(g: &mut Game, seed: u64) {
+    let mut r = Gen(seed ^ TARGET_SALT);
+    let mut draw = |t: &HiddenTarget| {
+        let pool = t.pool();
+        (!pool.is_empty()).then(|| pool[r.below(pool.len() as u64) as usize])
+    };
+    let am = &mut g.am;
+    for a in am.actions.iter_mut().chain(&mut am.pre_turn_actions) {
+        let (t, target) = match a {
+            Action::PlayTopCard(p) => (&p.rolled, &mut p.base.target),
+            Action::NewQueueCard(q) => (&q.rolled, &mut q.base.target),
+            _ => continue,
+        };
+        if let Some(m) = draw(t) {
+            *target = Some(Creature::Monster(m));
+        }
+    }
+    for q in am.card_queue.iter_mut() {
+        if let Some(m) = draw(&q.rolled) {
+            q.monster = Some(m);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1299,7 +1387,8 @@ fn redraw_hidden_reward_gold(g: &mut Game) {
 /// stream equal to `new Random(seed[+floor], counter)` (`loadSeeds`' reconstruction: the `?`
 /// roll's and the event pick's duplicates are exact); under Runic Dome, every move of an audited
 /// class that is still to execute an outcome of the player's belief about it, the history's last
-/// entry that move's ([`validate_dome`]).
+/// entry that move's ([`validate_dome`]); every waiting autoplay's hidden target one of the
+/// monsters it was rolled over ([`waiting_targets`]).
 pub fn validate(g: &Game) -> Vec<String> {
     let mut v = Vec::new();
     let act = dungeon_act(g);
@@ -1315,6 +1404,13 @@ pub fn validate(g: &Game) -> Vec<String> {
     validate_run(g, &mut v);
     validate_dome(g, &mut v);
     validate_rolls(g, &mut v);
+    for (t, m) in waiting_targets(g) {
+        if !m.is_some_and(|m| t.pool().contains(&m)) {
+            v.push(format!(
+                "a waiting autoplay's target {m:?} is outside {t:?}"
+            ));
+        }
+    }
     v
 }
 

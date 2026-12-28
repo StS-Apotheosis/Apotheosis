@@ -17,7 +17,7 @@
 //!   Starting an episode is isolated separately (see [`crate::slot`]): episodes that end or
 //!   panic before their first agent decision are counted and skipped.
 
-use crate::buffers::{FinalPool, ObsBlockRef, Ring, StepBlock};
+use crate::buffers::{FinalPool, ObsBlockRef, Ring, StepBlock, StepRow};
 use crate::config::EnvConfig;
 use crate::game::{EnvGame, StaticTables};
 use crate::search::SearchPool;
@@ -388,6 +388,37 @@ impl<G: EnvGame> VecEnvCore<G> {
             }),
             None => Ok(()),
         }
+    }
+
+    /// Runs `f` on env `i` and its row of ring slot `slot` between two calls (a state edit that
+    /// re-reads its decision: `sts::replay::edit_decision`). `slot` must be the one the last
+    /// `reset` or `step` wrote, the row that holds the env's current decision; refused otherwise,
+    /// as an env not started or broken is.
+    pub fn with_row<R>(
+        &mut self,
+        ring: &mut Ring<'_>,
+        i: usize,
+        slot: usize,
+        f: impl FnOnce(&mut EnvSlot<G>, &mut StepRow<'_>, &EnvConfig) -> R,
+    ) -> Result<R, CoreError> {
+        self.check_ring(ring, slot)?;
+        let n = self.envs.len();
+        if i >= n {
+            return Err(CoreError::Buffer(format!("env {i} out of range (N = {n})")));
+        }
+        self.check_broken()?;
+        if !self.envs[i].is_started() {
+            return Err(CoreError::NotReset);
+        }
+        if self.last_slot != Some(slot) {
+            return Err(CoreError::Buffer(format!(
+                "slot {slot} does not hold the envs' current decisions (the last call wrote {:?})",
+                self.last_slot
+            )));
+        }
+        let (mut out, _) = ring.slot(slot, None);
+        let mut row = out.row(i);
+        Ok(f(&mut self.envs[i], &mut row, &self.cfg))
     }
 
     /// Starts a new episode in every env and writes the first observations into `out_slot`.

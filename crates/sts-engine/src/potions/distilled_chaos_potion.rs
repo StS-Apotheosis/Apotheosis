@@ -7,7 +7,6 @@ use crate::canonical::fields::NoFields;
 use crate::creature::Creature;
 use crate::game::Game;
 use crate::generated::ids::PotionId;
-use crate::monsters::monster_group;
 use crate::potions::{self, PotionClass};
 
 /// `DistilledChaosPotion`.
@@ -30,8 +29,7 @@ impl PotionClass for DistilledChaosPotion {
         let potency = potions::potency(g, slot);
         for _ in 0..potency {
             // `room.monsters.getRandomMonster(null, true, cardRandomRng)`: drawn now, at use.
-            let m = monster_group::get_random_monster_card_random(g, None, true);
-            let a = PlayTopCardAction::new(m.map(Creature::Monster), false);
+            let a = PlayTopCardAction::at_random_monster(g, false);
             add_to_bottom(g, Action::PlayTopCard(a));
         }
     }

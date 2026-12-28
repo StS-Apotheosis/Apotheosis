@@ -111,13 +111,19 @@ seed, the ascension and the final act are the save's (``--seed``, ``--ascension`
 game starts. A save at Neow (floor 0: the run's start, or after Neow's choice) is joined at Neow's dialog. ``--rng-fix``
 goes with a resume as with a new run (the game loads the mod, whose ``loadSeeds`` patch reseeds the loaded run's
 streams its way, and the shadow adopts them); a bot run recorded with it (its ``job.json``'s ``rng_fix``) resumes with
-it unless ``--no-rng-fix`` (`resolve_rng_fix`), and ``--resume-save`` leaves it to the flag. A save that opens in an
+it unless ``--no-rng-fix`` (`resolve_rng_fix`), and ``--resume-save`` leaves it to the flag; so does a run's ban
+(below) unless ``--ban`` is given. A save that opens in an
 event room whose dialog the engine's reader does not take (it takes the classes whose labels it rebuilds:
 `sts_engine::events::relabels`) ends an autoplay run at once with a note; under ``--advise`` the human plays
 it and the bot takes over at the next decision the reader takes. **``--resume`` with no RUN_DIR** (``./play --resume``; the user, 2026-12-09) lists the
 runs to resume and then the chosen run's saves in the terminal (`sts_bridge.picker`: the bot's runs, Run Resumer's and
 the player's run in progress in their own game folder); the save chosen is parsed as the command line's own
 ``--resume RUN_DIR --floor N [--after-fight]`` or ``--resume-save FILE`` (`picked`), the other options kept.
+
+**Banned cards** (the user, 2026-12-28; `sts_bridge.ban`): ``--ban "feel no pain,rampage+,second wind-"`` names cards
+the bot does not pick, buy, upgrade into or play (``+``: the upgraded version alone, ``-``: the un-upgraded one). The
+job's ``ban`` puts them into the shadow's env config and the searches'; a human's own moves are free. A name that is no
+card stops the launch with the names it may have meant.
 
 Outputs go to
 ``runs/bridge/<name>_<unix seconds>/``: ``job.json``, ``result.json``, ``saves/`` (the game's saves, above), the agent's ``agent.log`` (also
@@ -142,7 +148,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import gamedir, networks, rngfix, seeds
+from . import ban, gamedir, networks, rngfix, seeds
 
 # The default --timeout: an Act 1 takes about 4 minutes (about 1 s per engine input with the
 # comparisons), a whole run several times that, plus up to about 5 minutes waiting for Secret
@@ -649,8 +655,9 @@ def picked(ap: argparse.ArgumentParser, args: argparse.Namespace) -> argparse.Na
     """``--resume`` with no RUN_DIR: the run and the save chosen in the terminal (`sts_bridge.picker.choose`), parsed
     into ``args`` as the command line's own ``--resume RUN_DIR --floor N [--after-fight]`` or ``--resume-save FILE``
     would be (so every rule of theirs holds: `resume_refusal`, `resolve_rng_fix`); Neow's row of a run with no save at
-    floor 0 is a new run of its seed (``--seed SEED --ascension A``, ``--act3-only`` and ``--rng-fix`` as the run
-    played), where ``--rng-fix`` or ``--no-rng-fix`` on the command line still wins, as over a resumed run's record.
+    floor 0 is a new run of its seed (``--seed SEED --ascension A``, ``--act3-only``, ``--rng-fix`` and ``--ban`` as the
+    run played), where ``--rng-fix``, ``--no-rng-fix`` or ``--ban`` on the command line still wins, as over a resumed
+    run's record.
     Exits 0 when the player quits the lists, 2 when there is nothing to resume."""
     if args.floor is not None or args.after_fight:
         ap.error("--floor and --after-fight go with --resume RUN_DIR (--resume alone lists the runs to choose from)")
@@ -672,10 +679,12 @@ def picked(ap: argparse.ArgumentParser, args: argparse.Namespace) -> argparse.Na
         print("[launch] no save chosen: nothing launched", flush=True)
         raise SystemExit(0)
     print(f"[launch] chosen: {picker.command_line(picker.shown(chosen))}", flush=True)
-    given, args.resume = args.rng_fix, None
+    given, banned, args.resume = args.rng_fix, args.ban, None
     args = ap.parse_args(chosen, namespace=args)
     if given is not None:
         args.rng_fix = given
+    if banned is not None:
+        args.ban = banned
     return args
 
 
@@ -686,11 +695,16 @@ RNG_FIX_OPT_OUT = "--no-rng-fix resumes it without the mod"
 def recorded_rng_fix(run: str | Path) -> bool:
     """Whether the bridge run in the folder ``run`` played with the RNG Fix mod: its ``job.json``'s ``rng_fix``. False
     for a folder without a job that reads (a folder of Run Resumer's saves)."""
+    return _job_of(run).get("rng_fix") is True
+
+
+def _job_of(run: str | Path) -> dict:
+    """The ``job.json`` of the bridge run in the folder ``run``; empty where none reads (a folder of Run Resumer's saves)."""
     try:
         job = json.loads((Path(run) / "job.json").read_text())
     except (OSError, ValueError):
-        return False
-    return isinstance(job, dict) and job.get("rng_fix") is True
+        return {}
+    return job if isinstance(job, dict) else {}
 
 
 def resolve_rng_fix(args: argparse.Namespace) -> bool:
@@ -707,6 +721,20 @@ def resolve_rng_fix(args: argparse.Namespace) -> bool:
         return False
     args.rng_fix = bool(args.resume) and recorded_rng_fix(args.resume)
     return args.rng_fix
+
+
+def resolve_ban(args: argparse.Namespace) -> bool:
+    """``args.ban`` made ``sts.banned_cards``' entries (`sts_bridge.ban`): as given (``--ban CARDS``; ``--ban=``: none); not
+    given, a ``--resume RUN_DIR``'s own (its ``job.json``'s ``ban``), else none (a new run; ``--resume-save FILE`` and a Run
+    Resumer folder, which record no ban). Returns whether it was taken from the recorded run (the launch says so).
+    ValueError for a name that is no card, or a ban the engine does not take."""
+    given = args.ban is not None
+    if given:
+        args.ban = ban.parse(args.ban)
+    else:
+        args.ban = ban.recorded(_job_of(args.resume)) if args.resume else []
+    ban.check(args.ban)
+    return bool(args.ban) and not given
 
 
 def resume_save(args: argparse.Namespace, cwd: Path | None = None) -> dict:
@@ -852,8 +880,8 @@ def _actions(spec: str | None) -> list[int]:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """The command line, with the run's mode resolved: ``stop`` (``none``, the whole run, unless
-    ``--act1``), ``final_act`` (unless ``--act3-only``), the timeout's default and ``rng_fix`` (`resolve_rng_fix`;
-    ``rng_fix_recorded`` when the resumed run's own); ``--resume`` with no RUN_DIR asks the picker first (`picked`)."""
+    ``--act1``), ``final_act`` (unless ``--act3-only``), the timeout's default, ``rng_fix`` (`resolve_rng_fix`;
+    ``rng_fix_recorded`` when the resumed run's own) and ``ban`` (`resolve_ban`; ``ban_recorded`` likewise); ``--resume`` with no RUN_DIR asks the picker first (`picked`)."""
     ap = argparse.ArgumentParser(prog="python -m sts_bridge.launch", description=__doc__.split("\n\n")[0])
     ap.add_argument("--mode", default="shadow", choices=["log", "shadow"],
                     help="the agent's job (log: start the run and stop; shadow: play it against the shadow engine)")
@@ -952,6 +980,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                          "the shadow engine seeds its random streams as the mod does (sts_engine::rng::fix). Off by "
                          "default, but --resume RUN_DIR of a run that played with it resumes with it (its job.json); "
                          "--no-rng-fix resumes that one without")
+    ap.add_argument("--ban", default=None, metavar="CARDS",
+                    help="cards the bot does not pick, buy, upgrade into or play, by name, separated by commas: "
+                         "--ban \"feel no pain,rampage+,second wind-\" (a name alone: both versions; with +: the upgraded one "
+                         "only; with -: the un-upgraded one only). One that gets into the deck anyway stays there, and what "
+                         "plays cards off the draw pile by itself (Havoc, Mayhem, Distilled Chaos) may still play it. Your own moves are "
+                         "free. --resume RUN_DIR keeps that run's ban unless --ban is given (--ban= resumes without one)")
     ap.add_argument("--search", default=None, type=search_spec,
                     help="with --policy net: the play-time search (sts_bridge.search: the trainer's lookahead with the numpy "
                          "network on copies of the shadow's env): combat (the four in-combat decision kinds), all (every "
@@ -1059,6 +1093,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     if resume_error:
         ap.error(resume_error)
     args.rng_fix_recorded = resolve_rng_fix(args)
+    try:
+        args.ban_recorded = resolve_ban(args)
+    except ValueError as e:
+        print(f"[launch] --ban: {e}", flush=True)
+        raise SystemExit(2) from None
     if not (args.resume or args.resume_save) and args.seed is None and args.seed_long is None:
         ap.error("one of the arguments --seed --seed-long is required (or --resume to choose a run and a save, --resume "
                  "RUN_DIR --floor N, or --resume-save FILE)")
@@ -1277,6 +1316,8 @@ def main(argv: list[str] | None = None) -> int:
         # The game runs the RNG Fix mod and the shadow seeds as it does (agent.main); a resumed run's shadow adopts the
         # streams the mod's load left, and seeds the later floors' as the mod does.
         job["rng_fix"] = True
+    if args.ban:
+        job["ban"] = args.ban  # the banned cards (`sts_bridge.ban`): the shadow's rule and the searches', never a human's
     if search is not None:
         job.update(search)  # sts_bridge.search: the kinds searched ("off" too) and the knobs given
     if resume is not None:
@@ -1424,6 +1465,8 @@ def main(argv: list[str] | None = None) -> int:
           f"{', full run' if args.stop == 'none' else ''}{', heart run (the final act on)' if final_act else ''}"
           f"{', the RNG Fix mod on' if args.rng_fix else ''}"
           f"{' (as the resumed run played)' if args.rng_fix_recorded else ''}"
+          f"{f', banned cards: {ban.say(args.ban)}' if args.ban else ''}"
+          + (" (as the resumed run played; --ban= resumes without)" if args.ban_recorded else "") +
           f"{resumed_line(job['resume']) if resume is not None else ''}"
           f"{f', network {Path(model).name}' if args.policy == 'net' else ''}"
           f"{f', win probability from {Path(w_model).name} at each map screen' if w_model else ''}"

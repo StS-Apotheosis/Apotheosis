@@ -610,6 +610,11 @@ def run_shadow(job: dict, link: Link) -> dict:
 
         # The job's class (``launch --character``; absent: the base's, the Ironclad's by default).
         env_base = with_character(env_base, job.get("character", character_of(env_base)))
+    if job.get("ban"):  # ``launch --ban``: the cards the policy does not pick, upgrade into or play (`sts_bridge.ban`)
+        from .ban import say, with_ban
+
+        env_base = with_ban(env_base, job["ban"])
+        link.log(f"banned cards: {say(job['ban'])}")
 
     search_kw = None
     if policy == "net" and job.get("search") == "full":

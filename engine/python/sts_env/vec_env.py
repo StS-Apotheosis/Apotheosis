@@ -266,6 +266,15 @@ chests never offer Dome, is the same bit for bit. Search-pool copies and determi
 (the selection is the episode's seed, which they carry). Inert in combat episodes. Never in an evaluation derived from a
 stored config: `eval.without_key_forfeit` drops the key (an explicit evaluation config may set it: the gauge). Off (absent or
 0), every observation and ``config_repr`` is the env's of before.
+``banned_cards`` (a list of cards, **[]: none**; the user's ``./play --ban``, 2026-12-28; no schema change; `sts::ban`'s docs
+say what it covers): cards the agent does not pick, buy, upgrade into or play, each a Java id: both versions (``"Feel No
+Pain"``), the upgraded one alone with ``+`` (``"Rampage+"``) or the un-upgraded one alone with ``-`` (``"Second Wind-"``). A
+mask convention: the actions are left out of the mask and of the flags read from it (never so that no other action stays); the
+engine's legal set is untouched, and a card another card plays at random may be a banned one. A key like any other: a training
+run may set it, and an evaluation derived from a stored config keeps it. ``banned_cards_hold`` (false; the bridge's alone):
+the mask keeps the banned actions, ``EnvEpisode.banned_actions()`` names them and the caller leaves them out, while the
+observation's flags read as under the ban (as ``play_caps_hold``: no step of the env's own ends a human's turn). Without a
+ban every observation and ``config_repr`` is the env's of before.
 ``exam`` (act only; schema 1.12; notes/design.md "The Act-2 exam"): ``{"encounters": [keys],
 "heal": "ascension"}``. ``ACT_END`` is then not terminal: the run goes through the next act's
 ``dungeonTransitionSetup`` (the heal: 75% of the missing HP from A5, all of it below; the
@@ -651,6 +660,19 @@ class VecEnv:
         autoresets from env ``i``'s own seed queue, and its ``ep_stats`` game columns are the
         episode's own."""
         self._core.load_episode(int(i), episode)
+
+    def env_deck(self, i: int) -> list[dict]:
+        """Env ``i``'s master deck at its current decision, a dict a card (`EnvEpisode.deck`'s: ``id``, ``upgrades``, ``misc``,
+        ``can_upgrade``, ``purgeable``, ``bottled``), in the order `edit_envs`' deck ops index."""
+        return self._core.env_deck(int(i))
+
+    def edit_envs(self, envs: np.ndarray | list[int], ops: list[str], out_slot: int) -> list[tuple[int, str] | None]:
+        """Edits the running games of ``envs`` between two steps and re-reads their decisions into ring slot ``out_slot``, the
+        one the last `reset` or `step` wrote (`sts_train.fastgen` ``--edit``). ``ops[k]``: env ``envs[k]``'s edits, a JSON
+        list of the replay's ops (`sts_trace.schema.EDIT_OPS` but ``settle``), so that the game replays from its seed, its
+        log and the same ops. Per env None, or ``(k, why)`` when op ``k`` was refused (``k`` 0: the game is as it was; the ops
+        before another ``k`` stand)."""
+        return self._core.edit_envs(np.ascontiguousarray(envs, dtype=np.int64), list(ops), int(out_slot))
 
     def pool_roots(self, envs: np.ndarray | list[int], det_seeds: np.ndarray | list[int] | None, strict: bool = True):
         """Copies the live envs' episodes into a new wave of pool slots, determinized with
