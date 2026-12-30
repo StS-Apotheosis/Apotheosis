@@ -1,0 +1,39 @@
+{
+ "note": "The lite search of the Ironclad: the full search with 64 samples an option in every fight, no search in a fight he enters above a 98% chance to win the run (the Heart's too), no check of the sure moves, and fewer samples between fights. About 1.9 million simulated moves a run, estimated from recorded decisions; not measured in games.",
+ "kinds": "all,-MATCH_GAME",
+ "combat_k": 64,
+ "horizon_turns": 50,
+ "max_plies": 400,
+ "combat_hard": "k=64,turns=50,plies=400",
+ "macro_k": 32,
+ "macro_k_max": 0,
+ "macro_beta": 320.0,
+ "macro_prior_temp": 1.0,
+ "macro_act_temp": 1.0,
+ "macro_delta": 0.0,
+ "macro_leaf": "fight_end",
+ "macro_rollout_rooms": "all",
+ "macro_waypoint": false,
+ "macro_one_room": true,
+ "macro_one_world": true,
+ "macro_w_net": "@W@",
+ "macro_w_net_pass": "call",
+ "macro_one_pass": true,
+ "pool_ahead": 1,
+ "macro_staged": {
+  "send_kinds": "",
+  "send_acts": 0,
+  "screen_k": 64,
+  "confirm_k": 128,
+  "confirm_beta": 1280.0
+ },
+ "beta": 320.0,
+ "combat_exit": "w",
+ "combat_charges": "none",
+ "combat_w_net": "@W@",
+ "combat_rerolls": 0,
+ "combat_prefight": {
+  "above": 0.98,
+  "heart_above": 0.98
+ }
+}

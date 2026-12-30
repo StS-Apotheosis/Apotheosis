@@ -153,7 +153,9 @@ and three counters (Mantra gained, Frost and Lightning channelled this combat), 
 after today's (`spec_data.EFFECT_KEYS`, ``EFFECT_FLAGS``), and the card table covers every card id. The new slots of
 GLOBAL and PLAYER follow the combat slots and come before every draft layer's; within a bag the slots that existed
 keep their order (a bag is a sum in slot order, so an Ironclad's sums are those of before plus zero rows wherever the
-migration starts a table at zero). In an Ironclad observation there is no ORB token, the stance and the three
+migration starts a table at zero). Two summary hints read the orbs (2026-12-29; `spec_data.ORB_HINTS`): PLAYER's
+``incoming_net`` takes off the Frost orbs' block (`Featurizer.frost_block`), and Barrage's hits in ``target_left`` and
+``lethal`` are the orbs out; without an orb slot both are as before. In an Ironclad observation there is no ORB token, the stance and the three
 counters add no row, and ``E_char`` and ``E_lasttype`` are the two tables a row of which is read.
 
 **Draft 17** (the INTENT tokens; schema 2.1's ``intents`` table and four scalars; the spec
@@ -595,6 +597,8 @@ class Featurizer(nn.Module):
         # The entity an EVENT row names (schema 1.10): its id column read into the feature its kind names.
         self.entity_kind = self.enum["option_kind"][S.OPTION_ENTITY_KIND]
         self.entity_reads = [(self.enum["option_entity"][name], feature) for name, feature in S.OPTION_ENTITY.items()]
+        # The ids the summary hints read of the orbs (`spec_data.ORB_HINTS`; an id column holds the index + 1).
+        self.orb_hints = {k: list(vocab_names[vocab]).index(name) + 1 for k, (vocab, name) in S.ORB_HINTS.items()}
         buf = lambda name, a, dt: self.register_buffer(name, torch.as_tensor(np.asarray(a), dtype=dt))  # noqa: E731
         buf("lay_verb", layout["verb"], torch.long)
         buf("lay_src", layout["src_row"], torch.long)
@@ -1132,6 +1136,23 @@ class Featurizer(nn.Module):
         d["blk_live"] = torch.where(live & present[:, k_blk], x[:, c["block"]], MISSING)
         return d, torch.where(present[:, k_hits], value[:, k_hits], 1)
 
+    def frost_block(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
+        """The block ``[B]`` the Frost orbs would give if the turn ended now, before the monsters act
+        (J:actions/GameActionManager.java callEndOfTurnActions): each Frost's passive; Frozen Core's new Frost in the first
+        empty slot, channelled before the orbs trigger (J:relics/FrozenCore.java onPlayerEndTurn); and slot 0's a second
+        time with Gold-Plated Cables (J:actions/defect/TriggerEndOfTurnOrbsAction.java). 0 without an orb slot. Dexterity
+        and Frail do not touch it (`GainBlockAction` with the orb's own amount)."""
+        H, oc, rc, pc = self.orb_hints, self.col["orbs"], self.col["relics"], self.col["powers"]
+        oid, relic, pw = obs["orbs"][:, :, oc["orb_id"]], obs["relics"][:, :, rc["relic_id"]], obs["powers"]
+        frost = torch.where(oid == H["frost"], obs["orbs"][:, :, oc["passive"]].long(), 0)
+        empty = oid == H["empty"]
+        mine = (pw[:, :, pc["owner"]] == 0) & (pw[:, :, pc["power_id"]] == H["focus"])
+        focus = torch.where(mine, pw[:, :, pc["amount"]].long(), 0).sum(1)
+        core = (relic == H["frozen_core"]).any(1) & empty.any(1)
+        new = torch.where(core, (S.FROST_PASSIVE + focus).clamp(min=0), 0)
+        first = frost[:, 0] + torch.where(empty[:, 0], new, 0)  # (the first empty slot is slot 0 when slot 0 is empty)
+        return frost.sum(1) + new + torch.where((relic == H["cables"]).any(1), first, 0)
+
     def _card_rows(self, obs: dict[str, torch.Tensor], b: torch.Tensor, r: torch.Tensor) -> torch.Tensor:
         return torch.cat([obs["cards"][b, r].long(), obs["cards_b"][b, r].long()], 1)
 
@@ -1174,6 +1195,9 @@ class Featurizer(nn.Module):
             # What a targeted play leaves of its target: HP + block minus hits x the hover damage
             # (no hover damage, e.g. a targeted skill: the target keeps everything).
             target = mon[b, t]
+            oid, H = obs["orbs"][:, :, self.col["orbs"]["orb_id"]], self.orb_hints  # Barrage: one hit per orb out
+            out = ((oid != 0) & (oid != H["empty"])).sum(1)
+            hits = torch.where(x[:, cc["card_id"]] == H["barrage"], out[b], hits)
             left = (target[:, mc["hp"]] + target[:, mc["block"]] - hits * hover.clamp(min=0)).clamp(min=0)
             d.update(target_left=gate(aimed, left), lethal=aimed & (left == 0))
         creature = torch.where(targeted, tgt + MONSTER_CREATURE_BASE, 0)
@@ -1482,7 +1506,7 @@ class Featurizer(nn.Module):
         d = {}
         if self.cfg.hints:
             incoming = (mon[:, :, mc["intent_dmg"]] * mon[:, :, mc["intent_hits"]]).sum(1)
-            d = {"incoming": incoming, "incoming_net": (incoming - scal[:, sc["block"]]).clamp(min=0)}
+            d = {"incoming": incoming, "incoming_net": (incoming - scal[:, sc["block"]] - self.frost_block(obs)).clamp(min=0)}
         if self.cfg.draw:  # draft 12: the next turn's numbers, read from `next_hand`
             d["next_hand"] = obs["next_hand"].long().index_select(1, self.draw_player_cols)
         d["orb_slots"] = ex["ORB"].sum(1)  # draft 16: the `orbs` rows in use (0 for a character without orbs, and out of combat)

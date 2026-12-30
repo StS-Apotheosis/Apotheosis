@@ -96,7 +96,8 @@
 //! answers one-hot on the true move and says so ([`NowSource::Unrecorded`]): a state read by
 //! `canonical::load` (each monster that holds a move stays unrecorded, whatever rolls or sets
 //! replace that move, until it executes one: [`after_load`]; a monster spawned later is
-//! recorded from its first roll), and a relic handed over in the middle of a fight (nothing is
+//! recorded from its first roll; a state at a fight's door has its beliefs made again:
+//! [`first_moves`]), and a relic handed over in the middle of a fight (nothing is
 //! recorded until the next group is built).
 //!
 //! # The monster as if another move had been set
@@ -862,6 +863,71 @@ pub(crate) fn after_load(g: &mut Game) {
                 });
             }
         }
+    }
+}
+
+/// Scratch groups [`first_moves`] builds at most to meet the fight's own (a Gremlin Gang is four
+/// of eight in a random order).
+const GROUPS: usize = 8_192;
+
+/// After a state reader built a game that stands in a fight's first turn before any card was played
+/// (`canonical::load`: a run resumed at the fight's door), under Runic Dome: the beliefs a game
+/// played here holds there, instead of [`after_load`]'s marks. They are a function of what the
+/// player sees (the encounter, its monsters) and of the scripts, never of a roll: the encounter is
+/// built and rolled again on a copy, whose rolls fix their beliefs as any do ([`before_roll`]), and
+/// the beliefs alone are taken, monster by monster, from the first copy with the same monsters in
+/// the same places. **Taken only while they are the player's still:** a monster that has set a move
+/// since its first roll (in its pre-battle action: Dead Adventurer's Lagavulin, awake; hurt by a
+/// relic or a potion: a Writhing Mass rolls again) has a longer history than the copy's, and a card
+/// played may have shown something of a move (Spot Weakness, [`learned`]): then nothing is taken.
+pub(crate) fn first_moves(g: &mut Game) {
+    let played = !g.am.cards_played_this_combat.is_empty();
+    if !g.mons.hidden || g.am.turn != 1 || played {
+        return;
+    }
+    let Some(key) = g.last_combat_metric_key else {
+        return;
+    };
+    let mut s = g.clone();
+    for _ in 0..GROUPS {
+        crate::helpers::monster_helper::get_encounter(&mut s, key);
+        if s.error.is_some() || s.mons.list.len() != g.mons.list.len() {
+            return;
+        }
+        let (built, held) = (s.mons.list.iter(), g.mons.list.iter());
+        if built.zip(held).any(|(a, b)| a.id != b.id) {
+            continue;
+        }
+        // The amount a monster rolled when it was built (a Louse's bite, a Darkling's Nip) is the
+        // held one's: a belief keeps the monster's own, seen or not (`MonsterKnow::rolled_seen`
+        // says which, and what the player is shown for it).
+        for (k, b) in g.mons.list.iter().enumerate() {
+            if let Some(r) = monsters::rolled_damage(&s, b.id)
+                && let Some(&mut n) = monsters::rolled_field(&mut b.ai.clone())
+                && let Some(a) = s.mons.ref_at(k)
+            {
+                crate::determinize::set_rolled(&mut s, a, r, n);
+            }
+        }
+        monsters::monster_group::init(&mut s);
+        let (built, held) = (s.mons.list.iter(), g.mons.list.iter());
+        if built
+            .zip(held)
+            .any(|(a, b)| a.move_history.len() != b.move_history.len())
+        {
+            return;
+        }
+        for (a, b) in s.mons.list.iter().zip(&g.mons.list) {
+            let fixed = s.mons.beliefs.iter().find(|x| x.m == a.r);
+            let mark = g.mons.beliefs.iter_mut().find(|x| x.m == b.r);
+            if let (Some(fixed), Some(mark)) = (fixed, mark) {
+                *mark = Belief {
+                    m: b.r,
+                    ..fixed.clone()
+                };
+            }
+        }
+        return;
     }
 }
 

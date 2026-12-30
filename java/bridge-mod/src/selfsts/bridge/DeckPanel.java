@@ -345,7 +345,7 @@ public final class DeckPanel {
     List<Cell> out = new ArrayList<>();
     if (st.title != null) {
       Cell c = new Cell();
-      c.text = st.title.replace("[", "[[");
+      c.text = Words.now().title(st.title).replace("[", "[[");
       c.color = "gold";
       c.bold = true;
       c.tail = " " + cards;
@@ -450,7 +450,7 @@ public final class DeckPanel {
     l.cells.addAll(cells.subList(0, shown));
     if (l.hidden > 0) {
       Cell more = new Cell();
-      more.text = "+" + l.hidden + " more";
+      more.text = "+" + l.hidden + Words.now().moreNames;
       more.color = "dim";
       measure(more, m);
       l.cells.add(more);

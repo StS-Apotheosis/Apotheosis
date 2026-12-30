@@ -1,14 +1,16 @@
 # Apotheosis: A Superhuman Slay the Spire AI
 
-An engine that plays Slay the Spire at a superhuman level. Currently supports only Ironclad (other characters are under development).
+An engine that plays Slay the Spire at a superhuman level. Plays the Ironclad and the Silent (the other characters are under development).
 The model was trained with deep RL, using a transformer-backed architecture; more details are available in the [technical report](https://sts-apotheosis.github.io/report-001.pdf).
 
 # Network Performance
 
-| | Heart kills from Neow at Ascension 20 |
-|---|---|
-| Greedy play (single forward pass per decision) (`./play`) | **93.6%** |
-| Play with search (`./play --search full`) | **98.0%** |
+| Heart kills from Neow at Ascension 20 | Ironclad | Silent |
+|---|---|---|
+| Greedy play (single forward pass per decision) (`./play`) | **94.7%** | **91.0%** |
+| Play with search (`./play --search full`) | **98.6%** | **96.5%**\* |
+
+\*494 of 512 runs, with an earlier network of hers, which wins 90.0% without the search.
 
 # Getting Started
 ## Prerequisites
@@ -27,16 +29,20 @@ cd self-sts
 uv sync
 uv run python setup_game.py  # finds your game and the three mods, and writes where they are to game.json
 ./play                       # a whole Ascension 20 run on a random seed
+./play --character silent    # the Silent
 ./play --search full         # use search (you'll need to download the PyTorch checkpoints; see below)
+./play --search lite         # a much cheaper search
 ./play --resume              # resume a save at any point!
 ```
 
 ## Keyboard Shortcuts
+Most of these are also in **the control panel** at the top right of the game window: click its boxes, drag its sliders.
+- `H`: hide/show the control panel
 - `L`: toggle the log panel
-- `C`: toggle the deck panel
-- `T`: hide/show the network's hints while you play (the win probability stays)
+- `C`: toggle the deck panel (off until you turn it on)
+- `T`: hide/show the network's hints on the cards (the win probability stays). While the network plays they show before each of its moves, for as long as the delay: set the two sliders to 0.5 s or more (at no delay there are none). Fights run a little slower with them on.
 - `P`: **pause the network's autoplay**, and take over. (This is most fun!) The network's choices are highlighted. Push `P` again to go back to network autoplay.
-- `[`/`]`: slow down/speed up the autoplay speed
+- `[`/`]`: slow down/speed up the autoplay in fights (the pace of everything else has its own slider)
 
 ## Other Options
 ```sh
@@ -47,6 +53,8 @@ uv run python setup_game.py  # finds your game and the three mods, and writes wh
 ./play --resume              # choose a save to resume from
 ./play --window 1600x900     # the window's size (16:9; remembered for the next runs)
 ./play --fullscreen          # full screen, for this run
+./play --animation-speed 1.5 # the fights half as fast again (also a slider in the control panel)
+./play --language zhs        # the game in simplified Chinese, for this run (zht: traditional)
 ./play --ascension 0         # another ascension (the network was trained at 20)
 ./play --rng-fix             # with the RNG Fix mod (subscribe to it in the Workshop, then run setup_game.py again)
 ./play --ban "fnp,rampage+"  # cards the bot may not pick, upgrade or play, for fun ("Banning cards" below)
@@ -54,7 +62,7 @@ uv run python setup_game.py  # finds your game and the three mods, and writes wh
 ```
 
 ## Search
-Playing with search (substantially more expensive; expect one to two and a half hours for a full run on an M1 Max)
+Playing with search costs time: on an M1 Max the full search takes one to two and a half hours a run for the Ironclad, about five for the Silent; `--search lite` about 18 minutes and 1.5 hours of searching on average (the last three calculated, not timed).
 ```sh
 UV_PROJECT_ENVIRONMENT=.venv-torch uv sync --group bridge-torch    # torch (about 1 GB), once
 ./play --search full                                              # a whole run with the search
@@ -63,8 +71,10 @@ UV_PROJECT_ENVIRONMENT=.venv-torch uv sync --group bridge-torch    # torch (abou
 
 You need to download the PyTorch checkpoints first; see the **Releases** page. Their SHA-256 checksums are:
 ```
-    856acbf725da21a6bb7c0b56ab59be86f79243c37766f4e13a1a42d772d21ae0  pi3c10.pt
-    c3474c0499c19f84f02456b9d989d68c758ba6abc8cc59f0e45e059b976b1af9  Wp3c10.pt
+    11594bce493c0d9b1b515881c735bf8312de61149a94d4871e161a45664e6f8a  rd9.pt
+    5c0d2c79b96f486cd016fcf126c49b1703f365fcf7e478b4fa4d8cb684e0a831  W_rd9.pt
+    3ca56909f5e2a6b77a7bab22559c05b3bc312a46e69d5c91bcd470538baaa80f  silent_sbc3.pt
+    48fe498a18889a32930fd5c50315eca973c9def10b3cede2566d97a91902d28c  W_silent_sbc3.pt
 ```
 Place them in `models/torch`.
 
@@ -76,6 +86,11 @@ Saves supported include:
 - Slay the Spire's own autosave (could only resume from the latest floor)
 - RunResumer's saved runs
 
+This works for runs of the Ironclad and of the Silent. The save says whose run it is, so leave `--character` out.
+
+- **What comes back:** everything in the save (deck, relics, potions, HP, gold), the map, and the rest of the seed: the same choices meet the same fights and rewards. The game itself does not repeat two things: the cards offered by a card like Discovery, and, after a save from a fight's reward screen, what some later `?` rooms turn out to be.
+- **What is refused, with the reason:** runs of the Defect and the Watcher; daily, custom and endless runs; and the save in the room after the Act 3 boss. Nothing is chosen in that room: with the three keys, take the next floor's save (or add `--advise` and click through it); without them the run ends there.
+
 # Enjoy!
 Please file issues if you encounter bugs or setup problems. I will try to help, but no guarantees.
 
@@ -84,14 +99,21 @@ Please file issues if you encounter bugs or setup problems. I will try to help, 
 ## What you see
 
 - **The network plays** the whole run: Neow, the map, fights, rewards, shops, events, the three keys, and Act 4.
-- **The win probability** (top left): a second network estimates at every map screen, and a third at every turn of a
-  fight, the chance that the run kills the Heart. It is drawn as a line over the run.
+- **The win probability** (top left): a second network estimates at every map screen, and for the Ironclad a third at every turn
+  of a fight, the chance that the run kills the Heart. It is drawn as a line over the run.
 - **The log panel** (`L` hides it) lists what happened in the last rooms: the cards offered and the one picked, what
   the shop sold, the campfire's choice. The choices between fights go by fast; this panel lets you read them.
-- **The deck panel** (`C` hides it): your cards by name.
+- **The deck panel** (`C` shows it): your cards by name.
+- **The control panel** (top right; it lights up under your cursor, and `H` hides it for this run): who plays, the
+  search on or off (in a run started with `--search full` or `--search lite`), the hints, the panels, two sliders
+  for the autoplay's pace (one for fights, one for everything else), and one for how fast the fights' animations go. The sliders, the log and
+  the deck panel stay as you left them for the next run; `--delay`, `--macro-delay` and `--animation-speed` win over them.
 - **The advisor** (`P`): press P in the game window and the run is yours. The network keeps thinking: its choice is
   marked on the game's own UI (a glow behind the card, a reticle on the target, the map node, the reward) with its
   probability, and alternatives it rates at 10% or more are marked fainter. Press P again to hand the run back.
+  While the network plays with a delay, its choice is marked the same way before each move (with a search the choice
+  is the search's and the percentages the network's own, so the mark may not have the highest; and a search longer than the
+  delay leaves no time for them).
   `./play --advise` starts with you playing. **Without spoilers:** `T` hides everything the network would do and leaves
   the win probability, like the bar of a chess engine; `./play --advise --no-hints` starts that way.
 
@@ -114,8 +136,8 @@ Please file issues if you encounter bugs or setup problems. I will try to help, 
   engine comes prebuilt for Windows (x64), macOS (Apple silicon) and
   Linux (x86_64, glibc 2.17 or later), and `uv sync` picks yours. Any other platform, Intel Macs included, builds it from
   source ("Building from source" below: install Rust and a C compiler first, then `uv sync` does the rest).
-- About 200 MB of disk (350 MB as a git clone): the networks (150 MB, with this repository), the engine and numpy (30 MB). For `--search full` only:
-  its two PyTorch checkpoints (120 MB, from the Releases page) and PyTorch itself (about 1 GB; on Windows its CUDA
+- About 310 MB of disk (more as a git clone, which holds the earlier versions too): the networks (275 MB, with this repository), the engine and numpy (30 MB). For the searches only:
+  the character's two PyTorch checkpoints (120 MB, from the Releases page) and PyTorch itself (about 1 GB; on Windows its CUDA
   build, about 2 GB to download).
 - **On macOS and Linux, a folder path without spaces** for the release folder: CommunicationMod starts the agent with a
   command it splits at spaces. (On Windows the bridge uses the path's short name, so spaces are fine there.)
@@ -154,7 +176,7 @@ copies of the mods' jars, so your saves, your unlocks and your ModTheSpire setti
 `setup_game.py` again if the game or a mod moves.
 
 To check that the network computes what it should on your machine, run
-`uv run python -m sts_bridge.net models/pi3c10`. It replays recorded inputs through the network and exits 0 when
+`uv run python -m sts_bridge.net models/rd9`. It replays recorded inputs through the network and exits 0 when
 every output matches.
 
 ### Building from source
@@ -185,6 +207,7 @@ uv sync --reinstall-package self-sts-engine      # again after each change to cr
 ./play --advise --no-hints   # you play with the win probability alone: no spoilers (T shows the hints)
 ./play --window 1600x900     # the window's size (16:9; remembered for the next runs)
 ./play --fullscreen          # full screen, for this run
+./play --language zhs        # the game in simplified Chinese, for this run (zht: traditional)
 ./play --ascension 0         # another ascension (the network was trained at 20)
 ./play --rng-fix             # with the RNG Fix mod (subscribe to it in the Workshop, then run setup_game.py again)
 ./play --ban "fnp,rampage+"  # cards the bot may not pick, upgrade or play, for fun ("Banning cards" below)
@@ -197,7 +220,7 @@ prints the run as a table: each floor, the choices made, HP, gold, and the win p
 agent), `agent.log` and `game.log`.
 
 If the game freezes while the network plays, it is closed after 10 minutes in which nothing was played (30 minutes with
-`--search`, 2 hours where the search runs on the CPU); `--idle-timeout SECONDS` changes that, 0 turns it off. The clock
+`--search`, 2 hours where the search is slow: on a Mac, a GTX card or the CPU, where a hard decision can take that long); `--idle-timeout SECONDS` changes that, 0 turns it off. The clock
 stands still while you play (P, `--advise`). For a loop that plays run after run: `./play` returns once the game is closed,
 with exit code 0 when the run was won, lost or cut short as a stalemate (`TRUNCATED`, which counts as a loss). In a Windows
 batch file, write `call play` or the loop stops after one run.
@@ -211,24 +234,37 @@ then stays in hand, unless something that plays cards off the draw pile by itsel
 it. Your own moves are free. A resumed run keeps its ban; `--ban=` drops it. The networks never trained with banned
 cards, so the bot plays worse, and the win probability, which does not know of the ban, reads too high.
 
-**Don't click in the game window while the network plays.** The agent drives the game through CommunicationMod, and a
-click of yours can end the run. To take over, press P.
+**Don't click in the game window while the network plays**, the control panel apart (the game never sees those clicks).
+The agent drives the game through CommunicationMod, and a click of yours can end the run. Opening the deck, a pile or
+the map to look is fine: the network waits until you close it (within `--idle-timeout`, above). To take over, press P.
 
-## Playing with the search (98.0%)
+## Playing with the search
 
-`./play --search full` plays the full-strength search, the recipe that measured 98.0% (4,013 of 4,096 runs): at every
-decision of a fight it plays each option out to the end of the fight over 64 sampled draws of the hidden cards (256 in
-the hardest fights), and between fights over at least 32 sampled futures to the end of the next fight. A second network, `w_p3c10`,
-judges each of those futures by the chance that the run goes on to kill the Heart, and the network picks with these
-values. In a fight, where the network's own move already comes out above 99% over 16 samples, it plays that move without
-searching further, and outside boss fights the rest of that turn too (a shortcut we added after measuring the 98.0%; by our
-estimate, made with another network, it costs about 0.05 points). It starts thinking about the next move while the game still animates the last one.
+`./play --search full` plays the full-strength search, `./play --search lite` a much cheaper one; add `--character silent`
+for the Silent. Each character has its own networks and its own recipe for the two.
+
+**Full.** At every decision of a fight it plays each option out to the end of the fight over 64 sampled draws of the hidden
+cards (256 in the hardest fights), and between fights over at least 32 sampled futures to the end of the next fight. A second
+network (the one whose name starts with `w_`) judges each of those futures by the chance that the run goes on to kill the Heart, and the
+network picks with these values. In a fight, where the network's own move already comes out above 99% over 16 samples, it plays
+that move without searching further, and outside boss fights the rest of that turn too (a shortcut we added after the measurements
+below; by our estimate, made with an Ironclad network, it costs about 0.05 points). It starts thinking about the next move while the game
+still animates the last one. Measured: the Ironclad 98.6% (4,040 of 4,096 runs); the Silent 96.5% (494 of 512 runs, with an
+earlier network of hers, which wins 90.0% without the search).
+
+**Lite.** The same search, made cheaper where it matters least: a fight that the network enters with a very good chance to win the
+run is the network's own, without any search, and most others are played out over fewer samples. The Silent's elites, bosses and Act 4 keep
+up to 256 samples, and an option that falls clearly behind is dropped on the way. Measured: the Silent 95.9% (491 of 512 runs, with an earlier network of hers, which wins 90.5% without a search).
+The Ironclad's is not measured in whole runs; on recorded decisions it keeps about nine tenths of what the full search gains (an estimate). The numbers are in
+the character's recipe, `models/torch/recipe_lite_ironclad.json` and `recipe_lite_silent.json`.
+
 It is our trainer's own search code, run with PyTorch, so it needs a second environment with torch in it (the
 plain `.venv` stays numpy-only):
 
 ```sh
 UV_PROJECT_ENVIRONMENT=.venv-torch uv sync --group bridge-torch    # torch (about 1 GB), once
-./play --search full                                              # a whole run with the search
+./play --search lite                                              # a whole run with the cheaper search
+./play --search full                                              # a whole run with the full search
 ./play --search full --search-device cpu                          # on the CPU (slower; exact float64 features)
 ```
 
@@ -238,21 +274,49 @@ which can change a near-tie decision; the CPU is exact. Where it runs:
 - **Apple silicon Macs**: MPS. Tested (an M1 Max).
 - **Intel Macs**: not supported (PyTorch publishes no current build for them).
 - **Windows and Linux**: PyTorch's build bundles CUDA 13, which needs an NVIDIA driver 580 or newer; with an older
-  driver, or no NVIDIA GPU, `auto` runs on the CPU, which is several times slower. Untested with the game itself.
+  driver, or no NVIDIA GPU (AMD's cards are not used), `auto` runs on the CPU, which is several times slower. Untested with the game itself.
+  - **RTX cards** play the search's lines in half precision, as our measurements of the full search did, two to three times as fast as at
+    full precision. A move now and then differs from the full precision's, nearly always between two that are worth the same.
+    Tried on Linux with an RTX 2060, a 4070 and a 5090. The first decisions take a few seconds longer, while the card records the search's
+    passes, and the search takes up to 4 GB of the card's memory, or half of what is free when it starts.
+  - **The GTX 16 series** plays at full precision, several times slower than an RTX card of its age.
+  - **GTX 10 and older**: PyTorch no longer serves them. The search says so and runs on the CPU.
 
-**Speed:** on an M1 Max's GPU (MPS) our first two whole runs with this search (and another network of the same size) took 52 and 149 minutes, 30 and 123 of them spent waiting for the search: the closer the fights, the more it searches. In the longer run half of the searched decisions took under 3 seconds, one in ten more than 17, and the slowest 87. A fast NVIDIA card is several times quicker (an RTX 5090: about a second of waiting a decision on average), the CPU several times slower. `./play --search full` waits up to 24 hours for a run.
+**Speed.** You want a graphics card for this, or an Apple silicon Mac: a processor alone takes hours for a cheap run. The closer the fights,
+the more it searches, so runs differ a lot. Roughly how long the search thinks in an average run, on top of the game's own time:
 
-**The search's networks** are PyTorch checkpoints of `pi3c10` and `w_p3c10`, 60 MB each, too large for the
-repository: download `pi3c10.pt` and `Wp3c10.pt` from this repository's **Releases** page into
-`models/torch/` (beside the recipe, `recipe_full.json`), then check them with `shasum -a 256 models/torch/*.pt`
+| | Ironclad, `lite` | Ironclad, `full` | Silent, `lite` | Silent, `full` | the card timed on |
+|---|---|---|---|---|---|
+| NVIDIA RTX 5090 | 1 min | 5 min | 6 min | 25 min | one fight |
+| NVIDIA RTX 4070 | 3 min | 10 min | 12 min | 50 min | whole runs |
+| NVIDIA RTX 3060 | 7 min | 25 min | 30 min | 2 h | its specifications |
+| NVIDIA RTX 2060 | 7 min | 25 min | 30 min | 2 h | one fight |
+| Apple M1 Max | 18 min | 55 min | 1.5 h | 5 h | a whole run (`lite`), one fight (`full`) |
+| NVIDIA GTX 1660 Super | 30 min | 2 h | 2.5 h | 9.5 h | part of a run |
+| a processor alone (Ryzen 9 5900X) | 2 h | 8.5 h | 8.5 h | 44 h | one fight |
+
+All of a run's searches are in it, those on the map, rewards and shops too. The times are calculated from the moves the search simulates in an
+average run (about 1.9, 7.5, 7.5 and 40 million; measured for the Silent's `full` and the Silent's `lite`, else estimated) and
+the speed of the card; the last column says what that speed was timed on. A few hard runs make
+up much of the averages: half of the Silent's runs with `lite` take under 19 minutes on the M1 Max, one in ten over 4 hours. The hard ones take several times as long: our first two whole
+Ironclad runs with the full search on the M1 Max waited 30 and 123 minutes for it (it has become about half as fast again there since).
+Single decisions can take minutes on a Mac: a run's longest with the Silent's `lite` is typically about a minute on the M1 Max, over 4 minutes in
+one run of ten, and it was about 17 minutes once in 512 runs. An RTX 4070 needs about an eighth of that.
+`./play` waits up to 24 hours for a run with a search; the Silent's full search on a processor alone would need more.
+
+**The search's networks** are PyTorch checkpoints of the character's network and of its `w_` network, two files of 60 MB, too large for
+the repository: download the ones of the character you play (`rd9.pt` and `W_rd9.pt`; for the Silent `silent_sbc3.pt` and
+`W_silent_sbc3.pt`) from this repository's **Releases** page into `models/torch/` (beside the recipes), then check them with `shasum -a 256 models/torch/*.pt`
 (`sha256sum` on Linux):
 
-    856acbf725da21a6bb7c0b56ab59be86f79243c37766f4e13a1a42d772d21ae0  pi3c10.pt
-    c3474c0499c19f84f02456b9d989d68c758ba6abc8cc59f0e45e059b976b1af9  Wp3c10.pt
+    11594bce493c0d9b1b515881c735bf8312de61149a94d4871e161a45664e6f8a  rd9.pt
+    5c0d2c79b96f486cd016fcf126c49b1703f365fcf7e478b4fa4d8cb684e0a831  W_rd9.pt
+    3ca56909f5e2a6b77a7bab22559c05b3bc312a46e69d5c91bcd470538baaa80f  silent_sbc3.pt
+    48fe498a18889a32930fd5c50315eca973c9def10b3cede2566d97a91902d28c  W_silent_sbc3.pt
 
-`./play --search full` says which file is missing if one is. To rehearse without the game, the simulator plays the same
+`./play` says which file is missing if one is. To rehearse without the game, the simulator plays the same
 job:
-`.venv-torch/bin/python -m sts_bridge.tests.fake_game models/pi3c10 --n 1 --ascension 20 --search full`.
+`.venv-torch/bin/python -m sts_bridge.tests.fake_game models/rd9 --n 1 --ascension 20 --search full`.
 
 ## How it works
 
@@ -267,8 +331,8 @@ job:
 - **The networks** (`models/`; `python/sts_bridge/networks.json` says which one plays which character): each is a
   transformer, 8 layers of width 256, over the game's entities (cards, monsters, relics, potions, the map). Those
   named `w_...` and `v_...` are the win-probability panel's estimates at map screens and inside fights. The search
-  (`--search full`) uses `pi3c10` and `w_p3c10` as PyTorch checkpoints (`models/torch/`, from the Releases page), the second
-  to judge the lines it plays out.
+  (`--search full`, `--search lite`) uses the character's network and its `w_...` as PyTorch checkpoints (`models/torch/`, from the
+  Releases page), the second to judge the lines it plays out.
 
 ## What the mod changes in the game
 
@@ -293,6 +357,10 @@ the player toward the target in the Shield and Spear fight, as the game's own cl
 - **Windows**: the code paths for Windows (finding Steam, starting and stopping the game, the mods' settings kept in
   `bridge-game\home`) are written and unit-tested but have not yet been run on a Windows machine. If something
   fails, `game.log` and `agent.log` in the run's folder say where.
+- **The search on an NVIDIA card**: if the search stops with a CUDA error, or its first line says that the fast passes failed, add
+  `--search-plain`: the same search at full precision, two to three times slower on an RTX card. It falls back to that by itself where it
+  notices that the card computes wrong or has too little free memory, and says so in `agent.log`. `--search-device cpu` leaves the
+  card alone.
 - **The mod jars**: `mod/SelfStsBridge.jar` (the mod) and `mod/SelfStsLaunch.jar` (a small launcher that tells
   ModTheSpire where your game's jar is, so nothing has to be linked or copied) are prebuilt. To build them yourself (a
   JDK 9 or later, bash), run `java/bridge-mod/build.sh` after `setup_game.py`; it replaces the two jars in `mod/`
@@ -304,11 +372,11 @@ the player toward the target in the Shield and Spear fight, as the game's own cl
 |---|---|
 | `play`, `play.cmd`, `setup_game.py` | start a run (macOS and Linux; Windows); find your game and the mods |
 | `models/` | the networks (numpy weights and their metadata) |
-| `models/torch/` | the search's recipe; its two PyTorch checkpoints go here, from the Releases page (`--search full`) |
+| `models/torch/` | the searches' recipes; each character's two PyTorch checkpoints go here, from the Releases page (`--search full`, `--search lite`) |
 | `mod/SelfStsBridge.jar`, `mod/SelfStsLaunch.jar`, `java/bridge-mod/` | the mod and its launcher, prebuilt, and their source |
 | `python/sts_bridge/` | the agent: the game connection, the shadow, the network in numpy, the panels |
 | `crates/`, `engine/` | the engine: the game's rules in Rust (`crates/`) and its Python package (`engine/`: `sts_env`; prebuilt for Windows, Linux and Apple silicon) |
-| `python/sts_train/` | the modules of the trainer that the agent reads at play time: three for the network alone, and the search's code and the network's model for `--search full` (the training code is not included) |
+| `python/sts_train/` | the modules of the trainer that the agent reads at play time: three for the network alone, and the search's code and the network's model for `--search full` and `--search lite` (the training code is not included) |
 | `data/profile/` | the pinned game profile every run starts from, and the game jar's checksum |
 
 ## License

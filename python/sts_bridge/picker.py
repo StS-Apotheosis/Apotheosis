@@ -18,8 +18,8 @@ run alone is a dry run: the two lists, then the launch's arguments printed, no g
   the ``BETA`` copies and ``.backUp`` files are not the game's current save), with Run Resumer's copies of its earlier
   floors when the mod runs (``saves/[N_]CLASS/<floor>``, its ``CopySaves``; only the copies of the same seed).
 
-Only what the bot can play is listed (`saves.refusal`: the Ironclad's standard runs); the rest is counted in a line
-under the list. **The second list, a run's saves** (`checkpoints`; descending by floor, a floor's save after its fight
+Only what the bot can play is listed (`saves.refusal`: the Ironclad's and the Silent's standard runs; each row names its
+class, and the save's class picks the network); the rest is counted in a line under the list. **The second list, a run's saves** (`checkpoints`; descending by floor, a floor's save after its fight
 above its room's entry; under a header, ``Floor Room HP Gold``, as the run table's): each row's room (Hallway, Elite or
 Boss with the monsters' names, Event with the event's name, Shop, Rest site, Treasure, Boss chest, Neow, Combat
 rewards for a save after a fight), the HP (`summary.hp_bar`) and the gold the save holds. The names: a bot run's from
@@ -31,7 +31,8 @@ its ``messages.ndjson`` (`summary.phases`), a Run Resumer run's from its run his
 for every run:** a list with no save there ends with Neow's row, a new run of the seed (`neow_row`). Each row is a
 launch's arguments (`Checkpoint.argv`): ``--resume RUN_DIR --floor N [--after-fight]`` for a bot run's or a Run Resumer
 folder's save (`saves.pick` is the scripted form's choice, so the row is what that command plays), ``--resume-save
-FILE`` for the current save, ``--seed SEED --ascension A`` for Neow's row; `sts_bridge.launch` parses them as it parses
+FILE`` for the current save, ``--seed SEED --ascension A`` (and ``--character silent`` for a run of hers) for Neow's row;
+`sts_bridge.launch` parses them as it parses
 its command line (the refusals, the RNG Fix mod's rule for a run recorded with it).
 
 **The player's game folder** (`game_dirs`): the game's working directory, where it keeps ``saves/``, ``runs/`` and Run
@@ -68,9 +69,9 @@ from typing import Callable, Optional
 
 from . import gamedir, saves
 from .ban import recorded, text
+from .saves import CLASS_NAMES
 from .summary import Span, _monsters, _paint, hp_bar, phases, use_color
 
-CLASS_NAMES = {"IRONCLAD": "Ironclad", "THE_SILENT": "Silent", "DEFECT": "Defect", "WATCHER": "Watcher"}
 # A folder name of the game's (``runs/``, Run Resumer's ``runresumer/`` and ``saves/[N_]CLASS/``): a class's, with
 # a profile slot's ``N_`` (Metrics.gatherAllDataAndSave, SaveAndContinue.getPlayerSavePath).
 _CLASS_DIR = re.compile(r"^(?:[1-9]_)?(IRONCLAD|THE_SILENT|DEFECT|WATCHER)$")
@@ -132,8 +133,8 @@ class Found:
     games: list  # the game folders looked in
 
     def notes(self) -> list[str]:
-        return [f"Not listed: {self.hidden} run{'s' if self.hidden != 1 else ''} the bot cannot play (it plays the "
-                "Ironclad's standard runs only)."] if self.hidden else []
+        return [f"Not listed: {self.hidden} run{'s' if self.hidden != 1 else ''} the bot cannot play (it plays "
+                f"{saves.whose()} standard runs only)."] if self.hidden else []
 
     def nothing(self) -> str:
         """Where the picker looked and found nothing (paths as `shown` gives them: no home folder)."""
@@ -192,7 +193,7 @@ def bot_runs(root: Path) -> tuple[list[Run], int]:
             continue
         last = max(reversed(entries), key=lambda e: e["floor"])  # (the last of the highest floor's)
         cls = last.get("class") or saves.character({}, last.get("source"))
-        if cls != "IRONCLAD":
+        if cls not in saves.resumable():
             hidden += 1
             continue
         m = _STAMP.search(run.name)
@@ -226,7 +227,7 @@ def runresumer_runs(game: Path) -> tuple[list[Run], int]:
         if not floors:
             continue
         m = _CLASS_DIR.match(folder.parent.name)
-        if not m or m.group(1) != "IRONCLAD":
+        if not m or m.group(1) not in saves.resumable():
             hidden += 1
             continue
         f, refused = _facts(folder / str(floors[-1]), saves.runresumer_source(folder))
@@ -234,7 +235,7 @@ def runresumer_runs(game: Path) -> tuple[list[Run], int]:
             hidden += 1
             continue
         history = run_history(folder)
-        out.append(Run("runresumer", folder, int(folder.name), "IRONCLAD", f["floor"], f["act"], f["seed"],
+        out.append(Run("runresumer", folder, int(folder.name), m.group(1), f["floor"], f["act"], f["seed"],
                        history_outcome(_json(history) if history else None), history=history,
                        ascension=f["ascension"], final_act=f["final_act"]))
     return out, hidden
@@ -509,14 +510,16 @@ def rr_rows(folder: Path, names: dict, seed: Optional[str] = None) -> list[Check
 
 
 def neow_row(seed: Optional[str], ascension: Optional[int], final_act: Optional[bool], rng_fix: bool,
-             ban: tuple[str, ...] = ()) -> Optional[Checkpoint]:
-    """Floor 0 for a run whose list has no save there: a new run of its seed at its ascension (``--act3-only`` when it
+             ban: tuple[str, ...] = (), cls: str = "IRONCLAD") -> Optional[Checkpoint]:
+    """Floor 0 for a run whose list has no save there: a new run of its seed at its ascension with its class (``cls``:
+    ``--character`` for any but the Ironclad; ``--act3-only`` when it
     played without the final act, ``--rng-fix`` when it played with the mod, ``--ban`` its banned cards), not a resume;
     None when the seed or the ascension is not known."""
     if not seed or _int(ascension) is None:
         return None
     return Checkpoint(0, 1, "Neow: a new run of this seed", None,
-                      ["--seed", seed, "--ascension", str(ascension), *(["--act3-only"] if final_act is False else []),
+                      ["--seed", seed, "--ascension", str(ascension),
+                       *(["--character", saves.CLASSES[cls]] if cls != "IRONCLAD" else []), *(["--act3-only"] if final_act is False else []),
                        *(["--rng-fix"] if rng_fix else []), *(["--ban", text(list(ban))] if ban else [])])
 
 
@@ -548,7 +551,7 @@ def checkpoints(run: Run, tz: Optional[tzinfo] = None) -> list:
     else:
         rows = current_checkpoints(run)
     if not any(isinstance(r, Checkpoint) and r.floor == 0 for r in rows):
-        neow = neow_row(run.seed, run.ascension, run.final_act, run.rng_fix, run.ban)
+        neow = neow_row(run.seed, run.ascension, run.final_act, run.rng_fix, run.ban, run.cls)
         if neow is not None:
             rows.append(neow)
     return rows

@@ -974,16 +974,24 @@ class Block(nn.Module):
         h = self.ln1(x)
         q, k, v = self.qkv(h).view(B, L, 3, H, d // H).permute(2, 0, 3, 1, 4)
         q, k = self._qk(q, k)
-        bias = same * self.beta_same.view(1, H, 1, 1) + src * self.beta_src.view(1, H, 1, 1) + key_bias
-        if self.beta_sib is not None:
-            bias = bias + sib * self.beta_sib.view(1, H, 1, 1)
-        if intent is not None:
-            bias = bias + intent * self.beta_intent.view(1, H, 1, 1)
+        bias = self.relation_bias(same, src, sib, key_bias, intent)
         a = F.scaled_dot_product_attention(q, k, v, attn_mask=bias.to(q.dtype)).transpose(1, 2).reshape(B, L, d)
         if self.gate is not None:
             a = a * torch.sigmoid(self.gate(h))
         x = x + self._dropout(self.proj(a))
         return x + self._dropout(self.mlp(self.ln2(x)))
+
+    def relation_bias(self, same: torch.Tensor, src: torch.Tensor, sib: torch.Tensor, key_bias: torch.Tensor,
+                      intent: torch.Tensor | None) -> torch.Tensor:
+        """`forward`'s attention bias ``[B, H, L, L]`` from its relations. (The bridge's player puts an equal, faster form in its place
+        on a GPU: `sts_bridge.search_torch.fast_bias`.)"""
+        H = self.heads
+        bias = same * self.beta_same.view(1, H, 1, 1) + src * self.beta_src.view(1, H, 1, 1) + key_bias
+        if self.beta_sib is not None:
+            bias = bias + sib * self.beta_sib.view(1, H, 1, 1)
+        if intent is not None:
+            bias = bias + intent * self.beta_intent.view(1, H, 1, 1)
+        return bias
 
     def forward_cross(self, xq: torch.Tensor, xkv: torch.Tensor, same: torch.Tensor, src: torch.Tensor, sib: torch.Tensor | None,
                       key_bias: torch.Tensor, intent: torch.Tensor | None = None) -> torch.Tensor:

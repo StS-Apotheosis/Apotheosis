@@ -215,6 +215,14 @@ def holds_steps(path: str) -> bool:
     return any(r[3].get("k") == "step" for r in itertools.islice(records(path), 2))
 
 
+def run_of(out: str) -> str | None:
+    """The run id of ``out``'s journal (its begin record's), None without one."""
+    try:
+        return next((r[3].get("run") for r in records(journal_paths(out)[0]) if r[3].get("k") == "begin"), None)
+    except FileNotFoundError:
+        return None
+
+
 def read_lines(path: str) -> list[dict]:
     """The episode file's complete lines as records (a missing file: none; a line that is not JSON, the one a stop cut
     short, ends the read)."""
@@ -329,7 +337,7 @@ class PlayJournal:
     `journal_paths`'), ``identity`` what decides its games (`eval.eval_identity` plus the caller's own keys), ``info``
     the begin record's and the header line's other fields (the command line, the paths, the engine's source),
     ``sync_seconds`` the seconds between fsyncs (0: every step), ``mode`` the episode lines' mode, ``who`` the program
-    named in a refusal.
+    named in a refusal, ``queue`` the shared queue its games come from (`play_queue`).
 
     ``resume`` says what an existing journal that recorded a step means. False (``--resume 0``): refused (SystemExit: a
     stopped run's work is never overwritten in silence). True (``--resume 1``) or ``"auto"`` (the default of
@@ -345,7 +353,7 @@ class PlayJournal:
     decision indices at the points it was in flight at, ``seconds()`` the play's seconds with the earlier parts'."""
 
     def __init__(self, out: str, identity: dict, info: dict | None = None, sync_seconds: float = DEFAULT_SYNC,
-                 resume: bool | str = False, mode: str = "", who: str = "critic_rows"):
+                 resume: bool | str = False, mode: str = "", who: str = "critic_rows", queue: str | None = None):
         self.path, self.episodes_path = journal_paths(out)
         self.sync_seconds, self.mode, self.who = max(0.0, float(sync_seconds)), mode, who
         self.identity = json.loads(json.dumps(identity, default=str))
@@ -360,6 +368,7 @@ class PlayJournal:
         self.parts = [here]
         os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
         begin, self.fd = None, -1
+        run = None
         for _ in range(16):
             try:
                 self.fd = os.open(self.path, os.O_WRONLY | os.O_APPEND)
@@ -377,18 +386,23 @@ class PlayJournal:
             try:
                 if holds_steps(self.path):
                     if not resume:
+                        # (Under a queue the journal alone says which games were dealt to this run: without it they are played by nobody.)
+                        afresh = (f"to start afresh remove it and {self.episodes_path}" if queue is None else
+                                  f"never remove it, its games are dealt to it alone: to give them up, python -m sts_train.play_queue {queue} "
+                                  f"--release {run_of(out)}, then play to another --out")
                         raise SystemExit(
                             f"{who}: error: {self.path} is the journal of a run that did not finish (its games so far: python "
-                            f"-m sts_train.play_journal {out.rstrip('/')}): without --resume 0 the run continues it; to start "
-                            f"afresh remove it and {self.episodes_path}")
+                            f"-m sts_train.play_journal {out.rstrip('/')}): without --resume 0 the run continues it; {afresh}")
                     begin = self._read(self.path)
+                else:  # (no step: replaced, but under its run id: a shared queue may have dealt it games already, `play_queue`)
+                    run = next((r[3].get("run") for r in records(self.path) if r[3].get("k") == "begin"), None)
             except BaseException:
                 os.close(self.fd)
                 raise
             break
         else:
             raise SystemExit(f"{who}: error: {self.path} keeps appearing and vanishing (other runs starting on this output?)")
-        run = (begin or {}).get("run") or os.urandom(8).hex()
+        run = self.run = (begin or {}).get("run") or run or os.urandom(8).hex()
         old_lines = read_lines(self.episodes_path) if begin is not None else None
         begin_rec = {"k": "begin", "v": VERSION, "run": run, "time": round(time.time(), 3), "started": evaluation._utc_now(),
                      "identity": self.identity, "sync_seconds": self.sync_seconds, **here, **self.info}
@@ -488,6 +502,11 @@ class PlayJournal:
         self._rf.seek(off + HEAD.size + hlen)
         return header, unpack(header, self._rf.read(plen))
 
+    def deals(self, step: int) -> list[list[int]]:
+        """The games a shared queue had dealt this play between recorded step ``step``'s record and the one before it:
+        ``[env, place, seed]`` each (`play_queue`; none without one)."""
+        return self._index[step][3].get("deals") or []
+
     def replay(self, step: int, ring: dict, slot: int, act) -> tuple[np.ndarray, dict[str, np.ndarray]]:
         """Recorded step ``step`` for `play_decisions`: its actions and values, after checking ring slot ``slot``'s rows
         against the record's digest (`JournalError`: the engine did not reproduce the play) and handing ``act.replay``
@@ -554,9 +573,10 @@ class PlayJournal:
                   "play goes on without it (a stop from here on resumes from the journal's last whole record)", file=sys.stderr,
                   flush=True)
 
-    def record(self, step: int, actions, values: dict, ring: dict, slot: int, act=None) -> None:
+    def record(self, step: int, actions, values: dict, ring: dict, slot: int, act=None, deals: list | None = None) -> None:
         """Live step ``step``, right after ``act`` returned ``actions`` and ``values`` for ring slot ``slot``: one
-        record, built and written at once (module docs "The files"), the files fsynced every ``sync_seconds``."""
+        record, built and written at once (module docs "The files"), the files fsynced every ``sync_seconds``. ``deals``: the
+        games a shared queue dealt since the last record (`deals`)."""
 
         def write() -> None:
             arrays = {"a": np.ascontiguousarray(actions, dtype=np.int32), "h": row_digest(ring, slot)}
@@ -572,7 +592,7 @@ class PlayJournal:
                     else:
                         state[k] = v
             _write_all(self.fd, pack({"k": "step", "step": int(step), "values": names, "seconds": round(self.seconds(), 3),
-                                      "state": state}, arrays))
+                                      "state": state, **({"deals": deals} if deals else {})}, arrays))
 
         self._safely(f"step {step}'s record", write)
         self._unsynced = True

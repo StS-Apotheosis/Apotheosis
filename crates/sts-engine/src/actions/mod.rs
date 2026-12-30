@@ -70,6 +70,33 @@ pub enum ActionType {
 }
 
 impl ActionType {
+    /// Every constant, in Java's order.
+    pub const ALL: [ActionType; 18] = [
+        ActionType::Block,
+        ActionType::Power,
+        ActionType::CardManipulation,
+        ActionType::Damage,
+        ActionType::Debuff,
+        ActionType::Discard,
+        ActionType::Draw,
+        ActionType::Exhaust,
+        ActionType::Heal,
+        ActionType::Energy,
+        ActionType::Text,
+        ActionType::Use,
+        ActionType::ClearCardQueue,
+        ActionType::Dialog,
+        ActionType::Special,
+        ActionType::Wait,
+        ActionType::Shuffle,
+        ActionType::ReducePower,
+    ];
+
+    /// The constant of a Java name ([`ActionType::java_name`]'s).
+    pub fn from_java_name(s: &str) -> Option<ActionType> {
+        ActionType::ALL.into_iter().find(|t| t.java_name() == s)
+    }
+
     pub const fn java_name(self) -> &'static str {
         match self {
             ActionType::Block => "BLOCK",

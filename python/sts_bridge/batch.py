@@ -66,7 +66,7 @@ def main(argv: list[str] | None = None) -> int:
         args.timeout = launch.TIMEOUT["run"] if full else 1800.0
     if args.policy == "net":
         try:  # once, before any game: an absolute path every launch reads alike
-            args.model = launch.model_path(args.model, full=args.search == "full")
+            args.model = launch.model_path(args.model)
         except SystemExit as e:
             print(f"[batch] {e}", flush=True)
             return 2

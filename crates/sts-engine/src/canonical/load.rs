@@ -13,9 +13,10 @@
 //! trackers start afresh.
 //!
 //! **Scope:** a state between rooms (the map up, its room complete), at a turn's plain decision
-//! in a fight (no screen up, no action queued, no effect pending) or at a card offer in it
-//! ([`load_offer`]: the action suspended behind the screen and the queue behind it, where the
-//! reader knows every action of it), or at a room's own decision
+//! in a fight (no screen up, no action queued, no effect pending), at a card offer in it
+//! ([`load_offer`]) or at Gambling Chip's hand selection ([`load_chip`]; the two a
+//! fight's start can open on: the action suspended behind the screen and the queue behind it,
+//! where the reader knows every action of it), or at a room's own decision
 //! outside a fight ([`in_scope`] lists them: the merchant's room and the shop screen, the
 //! reward screens, a rest site, a chest, a done room's Proceed, the card grids; of an event's
 //! room the reward screen of an event that is over, and the dialog of a class whose dialog the
@@ -28,8 +29,9 @@
 //! takes an event's dialog"), and must give the state's buttons back. Anything else is refused
 //! as [`LoadError::unsupported`], never guessed ([`in_scope`], and the refusals of each block).
 
-use crate::actions::Action;
 use crate::actions::game_action_manager::{ActionManager, AmPhase};
+use crate::actions::unique::gambling_chip_action::GamblingChipAction;
+use crate::actions::{Action, ActionBase, ActionClass, ActionType};
 use crate::canonical::dump::FORMAT;
 use crate::canonical::fields::{CanonField, DeckCard};
 use crate::canonical::json::Value;
@@ -873,16 +875,7 @@ fn load_extras(g: &mut Game, x: &Value, scope: Scope) -> Res<()> {
         s.ritual_anim_timer = float(v, "ritual_anim_timer").map_err(at)?.to_bits();
     }
     if let Some(v) = side_value(sc, "hand_select") {
-        let at = |e: LoadError| e.at("screens.hand_select");
-        let s = &mut g.ui.hand_select;
-        s.any_number = boolean(v, "any_number").map_err(at)?;
-        s.can_pick_zero = boolean(v, "can_pick_zero").map_err(at)?;
-        s.button_disabled = boolean(v, "confirm_disabled").map_err(at)?;
-        s.for_transform = boolean(v, "for_transform").map_err(at)?;
-        s.for_upgrade = boolean(v, "for_upgrade").map_err(at)?;
-        s.num_cards_to_select = int(v, "num_cards_to_select").map_err(at)?;
-        s.up_to = boolean(v, "up_to").map_err(at)?;
-        s.were_cards_retrieved = boolean(v, "were_cards_retrieved").map_err(at)?;
+        hand_select_flags(g, v).map_err(|e| e.at("screens.hand_select"))?;
     }
     if let Some(v) = side_value(sc, "card_reward") {
         let at = |e: LoadError| e.at("screens.card_reward");
@@ -1589,6 +1582,9 @@ pub fn load_with(run: &Game, state: &Value, extra: &Value, hints: &Value) -> Res
         approximate.push("monsters.know");
         rolled_seen_from_screen(&mut g);
     }
+    if g.room.phase == RoomPhase::Combat {
+        crate::move_dist::first_moves(&mut g);
+    }
     apply_hints(&mut g, hints, &mut approximate).map_err(|e| e.at("(hints)"))?;
     rewards_hidden(&mut g, scope, hints, &mut approximate).map_err(|e| e.at("(hints)"))?;
     // The card rarities Neow's THREE_SMALL_POTIONS, Cauldron's purchase or Calling Bell rolled
@@ -1640,7 +1636,9 @@ pub fn load_with(run: &Game, state: &Value, extra: &Value, hints: &Value) -> Res
     let taken = match (scope, kind) {
         (Scope::Room, Some(k)) => room_kind_in_scope(k),
         (Scope::Event, Some(k)) => event_kind_in_scope(k),
-        (Scope::Fight, Some(DecisionKind::CardChoice)) => g.am.current.is_some(),
+        (Scope::Fight, Some(DecisionKind::CardChoice | DecisionKind::HandSelect)) => {
+            g.am.current.is_some()
+        }
         (Scope::Between | Scope::Fight, Some(DecisionKind::Map | DecisionKind::CombatTurn)) => true,
         _ => false,
     };
@@ -1987,29 +1985,24 @@ fn card_record(g: &mut Game, r: &Value) -> Res<Card> {
 fn load_powers(g: &mut Game, v: &Value, owner: Creature, cx: &LoadCx<'_>) -> Res<Vec<PowerRef>> {
     let mut out = Vec::with_capacity(8);
     for (i, r) in as_arr(v)?.iter().enumerate() {
-        let at = |e: LoadError| e.at(&format!("[{i}]"));
-        let id = constant(
-            string(r, "id").map_err(at)?,
-            PowerId::from_java_id,
-            "power id",
-        )
-        .map_err(at)?;
-        let mut p = Power::base(id, owner);
-        p.amount = int(r, "amount").map_err(at)?;
-        p.priority = int(r, "priority").map_err(at)?;
-        p.ty = constant(
-            string(r, "type").map_err(at)?,
-            PowerType::from_java_name,
-            "PowerType",
-        )
-        .map_err(at)?;
-        p.is_turn_based = boolean(r, "is_turn_based").map_err(at)?;
-        p.is_post_action_power = boolean(r, "is_post_action_power").map_err(at)?;
-        p.can_go_negative = boolean(r, "can_go_negative").map_err(at)?;
-        p.data = powers::load_f(id, key(r, "f").map_err(at)?, cx).map_err(|e| at(e.at("f")))?;
+        let p = load_power(r, owner, cx).map_err(|e| e.at(&format!("[{i}]")))?;
         out.push(g.powers.alloc(p));
     }
     Ok(out)
+}
+
+/// One power record (canonical_state.md §9.2) as `owner`'s power object, not in the arena yet.
+fn load_power(r: &Value, owner: Creature, cx: &LoadCx<'_>) -> Res<Power> {
+    let id = constant(string(r, "id")?, PowerId::from_java_id, "power id")?;
+    let mut p = Power::base(id, owner);
+    p.amount = int(r, "amount")?;
+    p.priority = int(r, "priority")?;
+    p.ty = constant(string(r, "type")?, PowerType::from_java_name, "PowerType")?;
+    p.is_turn_based = boolean(r, "is_turn_based")?;
+    p.is_post_action_power = boolean(r, "is_post_action_power")?;
+    p.can_go_negative = boolean(r, "can_go_negative")?;
+    p.data = powers::load_f(id, key(r, "f")?, cx).map_err(|e| e.at("f"))?;
+    Ok(p)
 }
 
 /// The room's monsters (canonical_state.md §9.1), dead and escaped ones included, at their list
@@ -2815,6 +2808,21 @@ impl SideCards {
     }
 }
 
+/// The hand select's fields but its selected cards: `ui.hand_select` (canonical_state.md §6), or
+/// the side value `screens.hand_select` that the last use left.
+fn hand_select_flags(g: &mut Game, v: &Value) -> Res<()> {
+    let s = &mut g.ui.hand_select;
+    s.any_number = boolean(v, "any_number")?;
+    s.can_pick_zero = boolean(v, "can_pick_zero")?;
+    s.button_disabled = boolean(v, "confirm_disabled")?;
+    s.for_transform = boolean(v, "for_transform")?;
+    s.for_upgrade = boolean(v, "for_upgrade")?;
+    s.num_cards_to_select = int(v, "num_cards_to_select")?;
+    s.up_to = boolean(v, "up_to")?;
+    s.were_cards_retrieved = boolean(v, "were_cards_retrieved")?;
+    Ok(())
+}
+
 /// A shop screen's record (canonical_state.md §6 `ui.shop`; the side value `screens.shop`):
 /// the stock and its prices, the purge. A relic or potion slot holds a new object of its id.
 fn shop_screen(v: &Value, card: &dyn Fn(&Value) -> Res<CardRef>) -> Res<ShopScreen> {
@@ -3176,6 +3184,14 @@ fn load_screens(
             load_grid(g, key(u, "grid").map_err(|e| e.at("ui"))?, grid, cx)
                 .map_err(|e| e.at("ui.grid"))?;
         }
+        CurrentScreen::HandSelect => {
+            let at = |e: LoadError| e.at("ui.hand_select");
+            let r = key(u, "hand_select").map_err(|e| e.at("ui"))?;
+            hand_select_flags(g, r).map_err(at)?;
+            g.ui.hand_select.selected = cx
+                .cards(key(r, "selected").map_err(at)?)
+                .map_err(|e| at(e.at("selected")))?;
+        }
         other => {
             return Err(
                 LoadError::unsupported(format!("screen {}", other.java_name())).at("ui.screen"),
@@ -3258,7 +3274,7 @@ fn load_screens(
 /// screen's own `customCombatOpen`), read once the screen's three cards are. It has generated them
 /// already (its first update): its `duration` as the state gives it, less than a new one's, keeps
 /// the next update from drawing a second offer. Written by colonbiya1214 (the public repository's
-/// pull request #14), as [`load_after_offer`] is.
+/// pull request #14), as the first kinds of [`load_waiting`] are.
 fn load_offer(g: &Game, record: &Value) -> Res<Action> {
     use crate::actions::unique::discovery_action::DiscoveryAction;
     use crate::actions::utility::choose_one_colorless::ChooseOneColorless;
@@ -3307,15 +3323,79 @@ fn load_offer(g: &Game, record: &Value) -> Res<Action> {
     Ok(action)
 }
 
-/// One action waiting behind the offer (Toolbox's comes before the opening draw): the few kinds
-/// known here, any other refused by name (a played Discovery's own `UseCardAction`, a relic's
-/// power).
-fn load_after_offer(g: &mut Game, record: &Value, cx: &LoadCx<'_>) -> Res<Action> {
+/// Gambling Chip's action suspended behind its hand selection (`GamblingChipAction`, on the
+/// screen it opened: `open(TEXT[0], 99, true, true)`, J:actions/unique/GamblingChipAction.java:
+/// 32-41), read once the screen is. Its first update has run: its `duration` as the state gives
+/// it, under a new one's 0.5, keeps the next update from opening the screen again. Gambler's
+/// Brew's is the same class (`notchip`): taken alike where the reader knows what waits behind it.
+fn load_chip(g: &Game, record: &Value, cx: &LoadCx<'_>) -> Res<Action> {
+    let s = &g.ui.hand_select;
+    let a = chip_action(record, cx)?;
+    if s.num_cards_to_select != 99 || !s.any_number || !s.can_pick_zero || s.were_cards_retrieved {
+        return Err(LoadError::unsupported(
+            "a hand selection that is not Gambling Chip's",
+        ));
+    }
+    if a.base.is_done || !a.base.duration.is_finite() || a.base.duration >= 0.5 {
+        return Err(LoadError::unsupported("a hand selection not opened yet"));
+    }
+    Ok(Action::GamblingChip(a))
+}
+
+/// A `GamblingChipAction`'s record.
+fn chip_action(record: &Value, cx: &LoadCx<'_>) -> Res<GamblingChipAction> {
+    let f = key(record, "f")?;
+    Ok(GamblingChipAction {
+        base: action_base(record, cx)?,
+        p: cx.creature(key(f, "p")?)?,
+        notchip: boolean(f, "notchip")?,
+    })
+}
+
+/// The base fields of an action's record (canonical_state.md §10), all of them in it.
+fn action_base(r: &Value, cx: &LoadCx<'_>) -> Res<ActionBase> {
+    let name = |k: &str| -> Res<Option<&str>> {
+        match key(r, k)? {
+            Value::Null => Ok(None),
+            v => as_str(v).map(Some).map_err(|e| e.at(k)),
+        }
+    };
+    Ok(ActionBase {
+        duration: float(r, "duration")?,
+        start_duration: float(r, "start_duration")?,
+        action_type: name("action_type")?
+            .map(|s| constant(s, ActionType::from_java_name, "ActionType"))
+            .transpose()?,
+        damage_type: name("damage_type")?
+            .map(|s| constant(s, DamageType::from_java_name, "DamageType"))
+            .transpose()?,
+        is_done: boolean(r, "is_done")?,
+        amount: int(r, "amount")?,
+        target: cx.creature(key(r, "target")?).map_err(|e| e.at("target"))?,
+        source: cx.creature(key(r, "source")?).map_err(|e| e.at("source"))?,
+    })
+}
+
+/// One action waiting behind a fight's offer or Gambling Chip's selection: the kinds a relic
+/// queues at a fight's start (Toolbox's offer comes before the opening draw, so all of theirs
+/// wait behind it; J:relics/*.java `atBattleStartPreDraw`, `atBattleStart`, `atTurnStart`,
+/// `atTurnStartPostDraw`; Blood Vial's and Pantograph's heals go to the queue's top and are over
+/// before it) and a drawn Doubt's, each rebuilt from its record alone, never through
+/// its constructor (which reads the game as it stood when the action was queued); any other
+/// refused by name (a played Discovery's own `UseCardAction`).
+fn load_waiting(g: &mut Game, record: &Value, cx: &LoadCx<'_>) -> Res<Action> {
+    use crate::actions::common::apply_power_action::ApplyPowerAction;
+    use crate::actions::common::damage_all_enemies_action::DamageAllEnemiesAction;
     use crate::actions::common::draw_card_action::DrawCardAction;
     use crate::actions::common::enable_end_turn_button_action::EnableEndTurnButtonAction;
     use crate::actions::common::gain_block_action::GainBlockAction;
     use crate::actions::common::gain_energy_action::GainEnergyAction;
+    use crate::actions::common::make_temp_card_in_draw_pile_action::MakeTempCardInDrawPileAction;
+    use crate::actions::common::make_temp_card_in_hand_action::MakeTempCardInHandAction;
+    use crate::actions::common::set_dont_trigger_action::SetDontTriggerAction;
+    use crate::actions::common::upgrade_random_card_action::UpgradeRandomCardAction;
     use crate::actions::cosmetic::CosmeticClass;
+    use crate::actions::utility::sfx_action::SfxAction;
 
     let class = string(record, "class")?;
     if let Some(kind) = CosmeticClass::ALL
@@ -3345,9 +3425,80 @@ fn load_after_offer(g: &mut Game, record: &Value, cx: &LoadCx<'_>) -> Res<Action
         "actions.common.GainEnergyAction" => {
             Action::GainEnergy(GainEnergyAction::new(int(fields, "energyGain")?))
         }
+        ApplyPowerAction::CLASS => {
+            // The power's owner is not in its record: every relic's is its target's
+            // (`new ApplyPowerAction(p, p, new StrengthPower(p, 1), 1)`).
+            let base = action_base(record, cx)?;
+            let owner = base
+                .target
+                .ok_or_else(|| LoadError::unsupported("a power for no creature"))?;
+            let p = load_power(key(fields, "powerToApply")?, owner, cx)
+                .map_err(|e| e.at("f.powerToApply"))?;
+            Action::ApplyPower(ApplyPowerAction {
+                base,
+                power_to_apply: g.powers.alloc(p),
+                starting_duration: float(fields, "startingDuration")?,
+            })
+        }
+        UpgradeRandomCardAction::CLASS => Action::UpgradeRandomCard(UpgradeRandomCardAction {
+            base: action_base(record, cx)?,
+        }),
+        SfxAction::CLASS => Action::Sfx(SfxAction {
+            base: action_base(record, cx)?,
+        }),
+        SetDontTriggerAction::CLASS => Action::SetDontTrigger(SetDontTriggerAction {
+            base: action_base(record, cx)?,
+            card: cx.card(key(fields, "card")?)?,
+            trigger: boolean(fields, "trigger")?,
+        }),
+        GamblingChipAction::CLASS => Action::GamblingChip(chip_action(record, cx)?),
+        MakeTempCardInHandAction::CLASS => Action::MakeTempCardInHand(MakeTempCardInHandAction {
+            base: action_base(record, cx)?,
+            c: cx.card(key(fields, "c")?)?,
+            is_other_card_in_center: boolean(fields, "isOtherCardInCenter")?,
+            same_uuid: boolean(fields, "sameUUID")?,
+        }),
+        MakeTempCardInDrawPileAction::CLASS => {
+            Action::MakeTempCardInDrawPile(MakeTempCardInDrawPileAction {
+                base: action_base(record, cx)?,
+                card_to_make: cx.card(key(fields, "cardToMake")?)?,
+                random_spot: boolean(fields, "randomSpot")?,
+                auto_position: boolean(fields, "autoPosition")?,
+                to_bottom: boolean(fields, "toBottom")?,
+                x: float(fields, "x")?,
+                y: float(fields, "y")?,
+            })
+        }
+        DamageAllEnemiesAction::CLASS => Action::DamageAllEnemies(DamageAllEnemiesAction {
+            base: action_base(record, cx)?,
+            damage: match key(fields, "damage")? {
+                Value::Null => None,
+                v => {
+                    let xs = as_arr(v)?.iter().map(as_i32).collect::<Res<Vec<i32>>>();
+                    Some(
+                        g.damage_arrays
+                            .from_slice(&xs.map_err(|e| e.at("f.damage"))?),
+                    )
+                }
+            },
+            base_damage: int(fields, "baseDamage")?,
+            first_frame: boolean(fields, "firstFrame")?,
+            utilize_base_damage: boolean(fields, "utilizeBaseDamage")?,
+        }),
+        // A relic's own anonymous action (`relics.RedSkull$1`): the held relic's.
+        other if other.starts_with("relics.") => {
+            let own = (0..g.player.relics.len())
+                .filter_map(|i| relics::battle_start_action(g, i))
+                .find(|a| a.class() == other);
+            let mut own = own.ok_or_else(|| {
+                LoadError::unsupported(format!("queued action {other} behind a selection"))
+            })?;
+            *own.base_mut().expect("a relic's action has a base") = action_base(record, cx)?;
+            own
+        }
         other => {
             return Err(LoadError::unsupported(format!(
-                "queued action {other} after offer"
+                "queued action {other} behind a selection"
             )));
         }
     };
@@ -3357,7 +3508,8 @@ fn load_after_offer(g: &mut Game, record: &Value, cx: &LoadCx<'_>) -> Res<Action
     Ok(action)
 }
 
-/// `am` (canonical_state.md §10). Only restore a queue for a recognized suspended offer.
+/// `am` (canonical_state.md §10). Only restore a queue for a recognized suspended offer or
+/// selection.
 fn load_am(g: &mut Game, a: &Value, cx: &LoadCx<'_>) -> Res<()> {
     if !array(a, "card_queue")?.is_empty() {
         return Err(LoadError::unsupported("a queued card").at("card_queue"));
@@ -3372,14 +3524,20 @@ fn load_am(g: &mut Game, a: &Value, cx: &LoadCx<'_>) -> Res<()> {
         ..ActionManager::default()
     };
     let current = key(a, "current")?;
-    if g.ui.screen == CurrentScreen::CardReward && g.ui.card_reward.discovery_mode {
-        am.current = Some(load_offer(g, current).map_err(|e| e.at("current"))?);
+    let offer = g.ui.screen == CurrentScreen::CardReward && g.ui.card_reward.discovery_mode;
+    if offer || g.ui.screen == CurrentScreen::HandSelect {
+        let action = if offer {
+            load_offer(g, current)
+        } else {
+            load_chip(g, current, cx)
+        };
+        am.current = Some(action.map_err(|e| e.at("current"))?);
         for (name, queue) in [
             ("actions", &mut am.actions),
             ("pre_turn_actions", &mut am.pre_turn_actions),
         ] {
             for next in array(a, name)? {
-                queue.push_back(load_after_offer(g, next, cx).map_err(|e| e.at(name))?);
+                queue.push_back(load_waiting(g, next, cx).map_err(|e| e.at(name))?);
             }
         }
     } else if !current.is_null()
@@ -3565,11 +3723,15 @@ fn event_kind_in_scope(kind: DecisionKind) -> bool {
 }
 
 /// The decision kinds a loaded game may stand at: the map between rooms (or a done room's
-/// Proceed), a fight's turn, and a room's own decisions in scope (an event's dialog among them).
+/// Proceed), a fight's turn or the selections it can open on, and a room's own decisions in scope
+/// (an event's dialog among them).
 pub fn kind_in_scope(kind: DecisionKind) -> bool {
     matches!(
         kind,
-        DecisionKind::Map | DecisionKind::CombatTurn | DecisionKind::CardChoice
+        DecisionKind::Map
+            | DecisionKind::CombatTurn
+            | DecisionKind::CardChoice
+            | DecisionKind::HandSelect
     ) || room_kind_in_scope(kind)
         || event_kind_in_scope(kind)
 }
@@ -3599,8 +3761,8 @@ pub fn kind_in_scope(kind: DecisionKind) -> bool {
 ///   and after its choice (`floor00_after_neow`: `new NeowRoom(true)`, J:neow/NeowEvent.java:
 ///   104-108, screen 99 with no rewards, which the engine's own run never holds).
 ///
-/// Everything else is refused: a screen up in a fight but a card offer (an action is suspended
-/// behind it), a room's decision not listed, a dialog's page its class does not rebuild or a
+/// Everything else is refused: a screen up in a fight but a card offer or Gambling Chip's hand
+/// selection (an action is suspended behind it), a room's decision not listed, a dialog's page its class does not rebuild or a
 /// screen over it that is not the one its page opened. Whether the state is at a decision
 /// (no death, escape or relic pending, no turn ending, the Proceed button out) the loaded game
 /// tells itself: [`load`] ends with the engine's own decision test.
@@ -3652,7 +3814,20 @@ fn scope_of(state: &Value) -> Res<Scope> {
                 .at("ui.previous_screen")),
             }
         }
-        ("NONE" | "CARD_REWARD", "COMBAT") => {
+        ("NONE" | "CARD_REWARD" | "HAND_SELECT", "COMBAT") => {
+            // Every other hand selection is a played card's or the turn's end, its own
+            // `UseCardAction` or the monsters' turn behind it: no save opens on one.
+            if screen == "HAND_SELECT" {
+                let current = key(key(state, "am")?, "current").map_err(|e| e.at("am"))?;
+                let behind = current.get("class").and_then(Value::as_str);
+                if behind != Some(GamblingChipAction::CLASS) {
+                    return Err(LoadError::unsupported(format!(
+                        "screen {screen} in a fight, {} suspended behind it",
+                        behind.unwrap_or("nothing")
+                    ))
+                    .at("ui.screen"));
+                }
+            }
             if boolean(room, "is_battle_over").map_err(|e| e.at("room"))?
                 || boolean(room, "combat_start_pending").map_err(|e| e.at("room"))?
             {

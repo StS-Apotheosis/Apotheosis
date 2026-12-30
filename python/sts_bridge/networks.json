@@ -1,15 +1,57 @@
 {
  "networks": {
-  "pi3c10": {
+  "rd9": {
    "character": "ironclad",
-   "wins": "93.6%",
-   "model": "models/pi3c10",
-   "w": "models/w_p3c10",
-   "v": "models/v_c10"
+   "wins": "94.7%",
+   "search": {
+    "ckpt": "rd9.pt",
+    "w": "W_rd9.pt",
+    "recipes": {
+     "full": "recipe_full.json",
+     "lite": "recipe_lite_ironclad.json"
+    },
+    "time": {
+     "full": "one to two and a half hours a run on an M1 Max",
+     "lite": "about 20 minutes of search a run on an M1 Max, by calculation"
+    },
+    "sha256": {
+     "rd9.pt": "11594bce493c0d9b1b515881c735bf8312de61149a94d4871e161a45664e6f8a",
+     "W_rd9.pt": "5c0d2c79b96f486cd016fcf126c49b1703f365fcf7e478b4fa4d8cb684e0a831"
+    }
+   },
+   "model": "models/rd9",
+   "w": "models/w_rd9",
+   "v": "models/v_rd9"
+  },
+  "silent_sbc3": {
+   "character": "silent",
+   "wins": "91.0%",
+   "caps": {
+    "invincible_turn_plays": 15,
+    "turn_card_plays": 70
+   },
+   "search": {
+    "ckpt": "silent_sbc3.pt",
+    "w": "W_silent_sbc3.pt",
+    "recipes": {
+     "full": "recipe_full.json",
+     "lite": "recipe_lite_silent.json"
+    },
+    "time": {
+     "full": "about 5 hours a run on an M1 Max, by calculation: --search lite is far quicker",
+     "lite": "about 1.5 hours of search in an average run on an M1 Max, very uneven: half the runs under 19 minutes, one in ten over 4 hours"
+    },
+    "sha256": {
+     "silent_sbc3.pt": "3ca56909f5e2a6b77a7bab22559c05b3bc312a46e69d5c91bcd470538baaa80f",
+     "W_silent_sbc3.pt": "48fe498a18889a32930fd5c50315eca973c9def10b3cede2566d97a91902d28c"
+    }
+   },
+   "model": "models/silent_sbc3",
+   "w": "models/w_silent_sbc3"
   }
  },
  "default": {
-  "ironclad": "pi3c10"
- },
- "search_full": "pi3c10"
+  "ironclad": "rd9",
+  "silent": "silent_sbc3"
+ }
 }

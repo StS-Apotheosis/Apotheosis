@@ -289,6 +289,15 @@ COMBAT_V_KW = {"combat_v_net": str, "combat_w_net": str, "combat_rerolls": int}
 # object ``{"above": P, "k": k}`` (k optional), taken beside them: play time only, no eval.py flag, never a checkpoint's nor
 # `eval.search_kw_of`'s. Absent (or null), the key is left out: the search of before, its recorded settings and production id.
 COMBAT_SURE_KW = {"combat_sure": dict}
+# The race of the combat search (`search`'s module docs of that name; it changes scores): ``--search-kw``'s key ``combat_race``, a
+# JSON object ``{"at": [k, ...], "c": c, "rare": r}`` (c and rare optional), taken as ``combat_sure`` is.
+COMBAT_RACE_KW = {"combat_race": dict}
+# The pre-fight bound of the combat search (`search`'s module docs of that name; it changes what is played): ``--search-kw``'s key
+# ``combat_prefight``, a JSON object ``{"above": X, "heart_above": Y}`` (heart_above optional), taken likewise.
+COMBAT_PREFIGHT_KW = {"combat_prefight": dict}
+# The combat search's beta by room (`search`'s module docs of that name; it changes what is played): ``--search-kw``'s key ``combat_beta``,
+# a JSON object ``{"elite": B, "boss": B, "act4": B}`` (each optional), taken likewise.
+COMBAT_BETA_KW = {"combat_beta": dict}
 # The separate W in the combat exit term (`search`'s module docs of that name; eval.py's ``--search-combat-exit-w-net``,
 # ``--search-combat-exit-w-scale``): ``--search-kw``'s keys ``combat_exit_w_net`` (a W fit's checkpoint path) and
 # ``combat_exit_w_scale`` (the multiplier, the user's 4), taken beside them: play-time settings, never a checkpoint's nor
@@ -322,7 +331,7 @@ def search_kw_with(run_args: dict, kinds: str | None = None, override: dict | No
 
     override = {k: v for k, v in (override or {}).items() if v is not None}
     base = evaluation.search_kw_of(run_args)
-    extra = {**SPEED_KW, **STAGED_KW, **COMBAT_V_KW, **EXIT_W_KW, **COMBAT_SURE_KW}
+    extra = {**SPEED_KW, **STAGED_KW, **COMBAT_V_KW, **EXIT_W_KW, **COMBAT_SURE_KW, **COMBAT_RACE_KW, **COMBAT_PREFIGHT_KW, **COMBAT_BETA_KW}
     bad = sorted(set(override) - set(base) - set(extra))
     if bad:
         raise ValueError(f"--search-kw: unknown keys {bad} (eval.search_kw_of's are {sorted(base)}; the speed settings "
@@ -339,13 +348,16 @@ def search_kw_with(run_args: dict, kinds: str | None = None, override: dict | No
             typed["macro_staged"] = parse_staged(typed["macro_staged"])
         except ValueError as e:
             raise ValueError(f"--search-kw: {e}") from None
-    if "combat_sure" in typed:  # (likewise: the probe's worlds written out)
-        from .search import parse_combat_sure
+    if any(k in typed for k in ("combat_sure", "combat_race", "combat_prefight", "combat_beta")):  # (likewise: their defaults written out)
+        from .search import parse_combat_beta, parse_combat_prefight, parse_combat_race, parse_combat_sure
 
-        try:
-            typed["combat_sure"] = parse_combat_sure(typed["combat_sure"])
-        except ValueError as e:
-            raise ValueError(f"--search-kw: {e}") from None
+        for key, parse in (("combat_sure", parse_combat_sure), ("combat_race", parse_combat_race), ("combat_prefight", parse_combat_prefight),
+                           ("combat_beta", parse_combat_beta)):
+            try:
+                if key in typed:
+                    typed[key] = parse(typed[key])
+            except ValueError as e:
+                raise ValueError(f"--search-kw: {e}") from None
     takes = set(inspect.signature(evaluation.search_kw_of).parameters) - {"args", "kinds"}
     given = {k: typed.pop(k) for k in list(typed) if k in takes}
     kw = evaluation.search_kw_of(run_args, kinds=typed.pop("kinds", kinds), **given)
@@ -865,7 +877,7 @@ def journal_identity(args, cfg: dict, checkpoint: dict, seeds: np.ndarray, schem
         "num_envs": max(1, min(int(args.num_envs), len(seeds))), "torch_seed": int(args.seed), "root_values": args.root_values,
         "s_off": bool(args.s_off), "search_trace": bool(search_trace),
         "kernels": None if kernels == evaluation.UNTUNED else dict(kernels), "schema_hash": schema.schema_hash,
-        "device": str(device),
+        "device": str(device), **{k: getattr(args, k) for k, off in (("search_worlds", "call"), ("leaf_kernels", "tuned")) if getattr(args, k, off) != off},
     })
     return json.loads(json.dumps(ident, default=str))
 
@@ -991,6 +1003,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="I/N or I,J,.../N: play the seeds i, i + N, ... (and j, j + N, ...) of the first --n: the slots I (J, ...) of N "
                         "(a fleet's boxes take slots in proportion to their speed; the rows pair by seed across the shards, so the "
                         "files add up to the whole set)")
+    p.add_argument("--queue", default=None, metavar="DIR",
+                   help="play from the shared queue DIR (sts_train.play_queue, its module docs): the --n seeds (or the --seed-shard's) are "
+                        "dealt one by one to every play started on DIR, each to one play, as its envs come free, in place of a fixed "
+                        "lot a card; each play writes the games it was dealt to its own --out (the outputs add up to the whole set, as "
+                        "the shards' do) and resumes by its own command. Needs --journal 1; best with --search-skip-finished 1")
     p.add_argument("--num-envs", type=int, default=1024)
     p.add_argument("--num-threads", type=int, default=None)
     p.add_argument("--env-config", default=None, help="JSON (default: the checkpoint's evaluation config, as eval.py's)")
@@ -1020,6 +1037,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    "which and the set's compile block records the six. 0: none (the passes, the record and the production id of "
                    "before this default: for a set that must stay comparable with earlier ones). 1: the whole set, refused where "
                    "it cannot all act (without --compile 1 on CUDA, without a bfloat16 pass)")
+    p.add_argument("--leaf-kernels", default="tuned", choices=["tuned", "packed"],
+                   help="tuned (the default): --tuned's set. packed: over it the packed inference path of the 8-block 256-wide trunk "
+                   "(`TransformerAgent.use_kernels`' attn_flex, indexed_bags and packed_attn, the runner's fused_tables and large_graphs): "
+                   "A NUMERICS FLAG (other rounding: near ties fall otherwise), so pair sets within one setting. Needs --compile 1 on "
+                   "CUDA with the whole tuned set on. The Silent's search on an RTX 5090, 128 games: 1.16x (2026-12-30)")
     p.add_argument("--graph-batch", type=int, default=4096, help="--compile 1: eval.py's --graph-batch")
     p.add_argument("--graph-cache", type=int, default=2048, help="--compile 1: eval.py's --graph-cache")
     p.add_argument("--graph-key", default="tight", choices=["fine", "coarse", "tight"], help="--compile 1: eval.py's --graph-key")
@@ -1041,7 +1063,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    "and combat_rerolls, the win-probability mode of the combat search: sts_train.search's module docs of that "
                    "name; combat_exit_w_net and combat_exit_w_scale, the separate W in the combat exit term: its module docs of "
                    "that name; combat_sure, {\"above\": P, \"k\": k}, the sure roots of the combat search: its module docs of "
-                   "that name); module docs for the x260 eval's")
+                   "that name; combat_race, {\"at\": [k, ...]}, the race of the combat search, WHICH CHANGES SCORES: its module docs "
+                   "of that name; combat_prefight, {\"above\": X}, the pre-fight bound of the combat search, WHICH LEAVES FIGHTS TO THE "
+                   "POLICY: its module docs of that name; combat_beta, {\"boss\": B}, the combat search's beta by room, WHICH CHANGES WHAT IS PLAYED: "
+                   "its module docs of that name); module docs for the x260 eval's")
+    p.add_argument("--search-worlds", default="call", choices=["call", "game"],
+                   help="the lookahead modes: where a call's determinization seeds come from. call (the default): the search's "
+                   "streams, by env and by play step; game: the game's seed and the decision's index in it, so a game is searched on "
+                   "the same worlds wherever and beside whatever it is played (--queue, another --num-envs, two networks' arms on "
+                   "the same seeds up to where they part). OTHER WORLDS THAN call's: the games are another sample of the same search")
     p.add_argument("--root-values", default="stacks", choices=["stacks", "routed"],
                    help="the lookahead modes: where the recorded values come from. stacks (the default): V and W at every row, a "
                    "pass of each stack beside the search's own routed pass (three root passes a play step); routed: the search's "
@@ -1093,6 +1123,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         p.error(f"--journal-sync is the seconds between the journal's fsyncs: need it >= 0 (0: at every step), not {a.journal_sync}")
     if a.resume == "1" and not a.journal:
         p.error("--resume 1 continues a run from its journal: --journal 0 keeps none")
+    if a.search_worlds != "call" and not a.mode.startswith("lookahead"):
+        p.error("--search-worlds game sets the lookahead modes' worlds: --mode lookahead or lookahead_sampled")
+    if a.queue and not a.journal:
+        p.error("--queue deals the games to a play's journal: --journal 0 keeps none")
     if a.mode not in evaluation.ADV_MODES and (a.adv_temp is not None or a.adv_beta is not None or a.adv_kinds is not None):
         p.error("--adv-temp, --adv-beta and --adv-kinds set the advantage modes: --mode advantage or advantage_sampled")
     if a.search_kw is not None:
@@ -1179,7 +1213,8 @@ def main(argv: list[str] | None = None) -> dict:
         if device.type == "cuda" and run_args.get("model") == "transformer":
             agent.compile_trunk()
             agent.use_layout("jagged", graph_batch=args.graph_batch, max_graphs=args.graph_cache, key_mode=args.graph_key,
-                             coarse_rows=args.graph_coarse_rows, sizes=args.search_sizes)
+                             coarse_rows=args.graph_coarse_rows, sizes=args.search_sizes,
+                             **({"fused_tables": True, "large_graphs": 1} if args.leaf_kernels == "packed" else {}))
             compiled = {"graph_batch": args.graph_batch, "graph_cache": args.graph_cache, "graph_key": args.graph_key,
                         "graph_coarse_rows": args.graph_coarse_rows, "search_sizes": args.search_sizes}
         elif args.tuned == "1":  # (the whole set asked for by name: refused where it cannot act; auto, the default, turns nothing on here)
@@ -1224,7 +1259,7 @@ def main(argv: list[str] | None = None) -> dict:
                 cc.check_env(cc.parse_items(search_kw["combat_charges"]), cfg, where)
             except ValueError as e:
                 raise SystemExit(f"critic_rows: error: {e}") from None
-        search = search_policy(agent, tables, device, args.mode, **search_kw)
+        search = search_policy(agent, tables, device, args.mode, **({"worlds": args.search_worlds} if args.search_worlds != "call" else {}), **search_kw)
     # The leaf passes' kernels (--tuned: eval.py's rule, `eval.resolve_kernels`, here where the search's amp_leaf is known; the
     # search above builds its `Lookahead` at the play's bind, after this): auto, the default, turns each kernel of `eval.TUNED`
     # on where it acts; recorded flat in the set's compile block, as eval.py's and fastgen's records, only when a kernel is on.
@@ -1235,11 +1270,15 @@ def main(argv: list[str] | None = None) -> dict:
     if args.tuned == "1" and not bf16:  # (eval.py's refusal)
         raise SystemExit("critic_rows: error: --tuned 1: the encoder's, the GELU's and the blocks' kernels act in the bfloat16 passes: a "
                          "lookahead mode whose search runs amp_leaf (the checkpoint's), or a checkpoint trained under --amp 1")
+    packed = args.leaf_kernels == "packed"
+    if packed and (compiled is None or any(kern[k] == evaluation.UNTUNED[k] for k in kern)):
+        raise SystemExit("critic_rows: error: --leaf-kernels packed stands on the whole tuned set: --compile 1 on CUDA, a transformer "
+                         "checkpoint, bfloat16 leaf passes, --tuned auto or 1")
     if kern != evaluation.UNTUNED:  # (a kernel on: on the compiled jagged CUDA path alone, by the rule and the refusals above)
         agent.use_kernels(attn=kern["attn_kernel"], amp_encoder=int(kern["amp_encoder"]), fused_gelu=bool(kern["fused_gelu"]),
                           combo_kernels=bool(kern["combo_kernels"]), fused_featurizer=bool(kern["fused_featurizer"]),
-                          block=kern["block_kernel"])
-        compiled.update(kern)
+                          **({"block": "attn_flex", "indexed_bags": True, "packed_attn": True} if packed else {"block": kern["block_kernel"]}))
+        compiled.update(kern, **({"leaf_kernels": "packed"} if packed else {}))
     if auto_on:
         print(f"critic_rows: {evaluation.tuned_note(kern, auto_on, auto_off)}", file=sys.stderr, flush=True)
     adv_kw = None
@@ -1277,7 +1316,9 @@ def main(argv: list[str] | None = None) -> dict:
             raise SystemExit("critic_rows: error: --root-values routed records the search's own root pass's values: a lookahead mode")
         step_kw["root_values"] = args.root_values
     skip_finished = int(bool(args.search_skip_finished and (search is not None or preview is not None)))
-    journal, ckpt_sha = None, None
+    journal, ckpt_sha, queue = None, None, None
+    if args.queue:
+        from . import play_queue  # (here: the public bridge imports this module and ships no play tool)
     if args.journal:  # the play journal (module docs "The journal and the resume"): what decides the play, then the files
         ckpt_sha = evaluation.file_sha256(args.ckpt)
         identity = journal_identity(args, cfg, {"sha256": ckpt_sha, "global_step": ckpt.get("global_step"), "commit": ckpt.get("git_hash")},
@@ -1287,10 +1328,12 @@ def main(argv: list[str] | None = None) -> dict:
             why = play_journal.stale(out, identity)
             notes = None
             if why is None:
-                notes, why = finished_set(out, seeds, ckpt_sha, args.mode)
+                notes, why = finished_set(out, seeds if not args.queue else play_queue.seeds_of(args.queue, play_journal.run_of(out)), ckpt_sha, args.mode)
             if why is not None:
                 raise SystemExit(f"critic_rows: {out} exists and is not empty (a trace set is never overwritten: remove it or pass "
                                  f"--out), and the journal's files beside it are not a finished run's leftovers to clear: {why}")
+            if args.queue:  # (stopped between its output and its line there)
+                play_queue.done(args.queue, play_journal.run_of(out))
             play_journal.remove(out)
             print(f"critic_rows: {out} is this run's finished output ({notes.get('episodes')} games): the journal's files a stop "
                   "left beside it are removed; nothing to play", file=sys.stderr, flush=True)
@@ -1303,14 +1346,16 @@ def main(argv: list[str] | None = None) -> dict:
             out, identity,
             {"paths": {"checkpoint": os.path.abspath(args.ckpt), "out": out}, "n": args.n, "num_envs": args.num_envs,
              "num_threads": args.num_threads, "source": src, "argv": list(sys.argv[1:] if argv is None else argv)},
-            sync_seconds=args.journal_sync, resume={"0": False, "1": True, "auto": "auto"}[args.resume], mode=args.mode)
+            sync_seconds=args.journal_sync, resume={"0": False, "1": True, "auto": "auto"}[args.resume], mode=args.mode, queue=args.queue)
+        if args.queue:  # (what the queue's plays share: all but the env count, which is each play's own)
+            queue = play_queue.PlayQueue(args.queue, {k: v for k, v in identity.items() if k != "num_envs"}, seeds, journal.run, os.path.abspath(out))
     torch.manual_seed(args.seed)  # the sampled policy's draws, from here (building the model draws too)
     t0 = time.time()
     try:
         play = evaluation.play_decisions(cfg, seeds, critics_step(agent, tables, device, args.mode, search, exit_cfg, schema, adv_kw, trace, **step_kw), rewarder,
                                          macro_rewarder, args.num_envs, args.num_threads, scalars=tuple(c for c, _ in scalars.values()),
                                          skip_finished=bool(args.search_skip_finished), progress_every=args.progress_every,
-                                         **({"journal": journal} if journal is not None else {}))
+                                         **({"journal": journal} if journal is not None else {}), **({"queue": queue} if queue is not None else {}))
     except BaseException as e:  # the journal's files stay as they are (a resume reads them)
         if journal is not None:
             journal.close()
@@ -1320,6 +1365,13 @@ def main(argv: list[str] | None = None) -> dict:
     # (a resumed play's seconds: this part's, the replay included, and the recorded parts')
     seconds = time.time() - t0 + (journal.prior_seconds if journal is not None else 0.0)
     resumed = journal.summary() if journal is not None else None
+    if queue is not None:
+        queue.check()
+        seeds = play["seeds"]  # the games this play was dealt
+        if not len(seeds):
+            journal.finish()
+            print(json.dumps({"out": None, "episodes": 0, "queue": args.queue, "note": "every game was dealt to other plays: no output"}), flush=True)
+            return {"out": None, "meta": None}
     s, rows, eps = play["schema"], play["rows"], play["episodes"]
     outcomes = s.enums["outcome"]
     chains, c_w = run_args.get("chains") or "step", float(1.0 if run_args.get("c_w") is None else run_args["c_w"])
@@ -1336,8 +1388,10 @@ def main(argv: list[str] | None = None) -> dict:
     meta = {
         "format": FORMAT, "checkpoint": os.path.abspath(args.ckpt), "run": args.run or evaluation.run_of(os.path.dirname(os.path.abspath(args.ckpt))),
         "ckpt": os.path.splitext(os.path.basename(args.ckpt))[0], "global_step": ckpt.get("global_step"), "mode": args.mode,
-        "seeds": args.seeds, "n": args.n, "num_envs": args.num_envs, "num_threads": args.num_threads, "torch_seed": args.seed,
+        "seeds": args.seeds, "n": args.n, **({"queue": {"dir": os.path.abspath(args.queue), "run": journal.run, "games": len(seeds)}} if queue is not None else {}),
+        "num_envs": args.num_envs, "num_threads": args.num_threads, "torch_seed": args.seed,
         "compile": compiled, "search_skip_finished": skip_finished,
+        **({"search_worlds": args.search_worlds} if args.search_worlds != "call" else {}),
         "env_config": cfg, "search": search_kw, "advantage": adv_kw, "stacks": getattr(agent, "stacks", "one"), "chains": chains, "c_w": c_w,
         **({"combat_exit": combat_exit_, "combat_exit_const": exit_const, "combat_exit_reset": ",".join(exit_reset)}
            if exit_cfg is not None else {}),
@@ -1386,6 +1440,8 @@ def main(argv: list[str] | None = None) -> dict:
         os.rename(tmp, out)
     if journal is not None:  # the output is in place and on the disk: the journal's files go
         play_journal.sync_dir(out)
+        if queue is not None:
+            play_queue.done(args.queue, journal.run)
         journal.finish()
     line = {"out": out, "episodes": meta["episodes"], "complete": meta["complete"], "decisions": decisions,
             "seconds": round(seconds, 1), "decisions_per_s": round(meta["decisions_per_s"]), "steps": play["steps"],

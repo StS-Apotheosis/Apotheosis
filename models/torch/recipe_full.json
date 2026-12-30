@@ -1,4 +1,5 @@
 {
+ "note": "The full search, of both characters: 98.6% on 4,096 games of the Ironclad's network rd9, measured without play_one_check; that shortcut costs about 0.05 points by our estimate, made with an Ironclad network and never measured on the Silent.",
  "kinds": "all,-MATCH_GAME",
  "combat_k": 64,
  "horizon_turns": 50,
@@ -15,7 +16,7 @@
  "macro_waypoint": false,
  "macro_one_room": true,
  "macro_one_world": true,
- "macro_w_net": "Wp3c10.pt",
+ "macro_w_net": "@W@",
  "macro_w_net_pass": "call",
  "macro_one_pass": true,
  "pool_ahead": 1,
@@ -25,7 +26,7 @@
  "beta": 320.0,
  "combat_exit": "w",
  "combat_charges": "none",
- "combat_w_net": "Wp3c10.pt",
+ "combat_w_net": "@W@",
  "combat_rerolls": 0,
  "combat_sure": {
   "above": 0.99,

@@ -13,11 +13,14 @@ Each entry of ``networks`` is one policy export and what goes with it (paths rel
   builder checks;
 - ``caps`` (optional): the env's play caps the network plays under where its export's ``env_config`` has none
   (``invincible_turn_plays``, ``turn_card_plays``; `sts_bridge.shadow.env_config` "The play caps");
+- ``search`` (optional): what its search plays (``--search full``, ``--search lite``: `SEARCHES`; `sts_bridge.search_torch`), all of
+  it here, so another network is another entry: ``ckpt`` and ``w``, the file names of its policy's and its W's torch checkpoints;
+  ``recipes``, each search's settings (a file of ``tools/release/files``, the release's ``models/torch``); ``time``, what each
+  costs a run, as the launch line says it; ``r2``, the bucket's directory of the two files; ``sha256``, theirs (the release
+  builder checks and publishes them). An entry without it plays without those searches;
 - ``wins``: its Heart kills from Neow at A20, greedy, as the beta's README says them; ``about``: one line for people.
 
 ``default`` names each class's entry (``./self.play --character silent``; no ``--character``: the Ironclad's).
-``search_full`` names the entry ``--search full`` plays: its torch checkpoints are that network's
-(`sts_bridge.search_torch`), whatever the Ironclad's default is.
 """
 
 from __future__ import annotations
@@ -31,6 +34,8 @@ from pathlib import Path
 FILE = Path(__file__).resolve().parent / "networks.json"
 # The env's play caps (`sts_env.vec_env`'s docs): top-level keys of the env config, 0 or absent: off.
 PLAY_CAPS = ("invincible_turn_plays", "turn_card_plays")
+# The searches of the trainer's own code (``launch --search NAME``; `sts_bridge.search_torch`): the same player, each its recipe.
+SEARCHES = ("full", "lite")
 
 
 @dataclass(frozen=True)
@@ -51,6 +56,7 @@ class Network:
     v_sha256: str | None = None
     v_note: str | None = None
     caps: dict[str, int] | None = None
+    search: dict | None = None
     wins: str | None = None
     about: str | None = None
 
@@ -61,16 +67,11 @@ class Networks:
 
     entries: dict[str, Network]
     default: dict[str, str]
-    search_full: str
 
     def of_class(self, character: str) -> Network | None:
         """The class's default entry, or None: no network plays it yet."""
         name = self.default.get(character)
         return None if name is None else self.entries[name]
-
-    def full(self) -> Network:
-        """The entry ``--search full`` plays."""
-        return self.entries[self.search_full]
 
     def of(self, model: str | Path, root: Path) -> Network | None:
         """The entry whose export ``model`` is, or None: the same files as the entry's under ``root`` (links followed), or
@@ -112,7 +113,7 @@ def with_caps(env_config: dict, caps: dict[str, int] | None) -> dict:
 
 def parse(table: dict) -> Networks:
     """The table of ``networks.json``'s object. ValueError naming what is wrong: an unknown key or cap, a class's default of
-    another class, a name that is no entry, a V without a W, a full search that is not the Ironclad's."""
+    another class, a name that is no entry, a V without a W, a search without its files or recipes."""
     fields = {f.name for f in dataclasses.fields(Network)} - {"name"}
     entries = {}
     for name, e in table["networks"].items():
@@ -124,6 +125,10 @@ def parse(table: dict) -> Networks:
         caps = e.get("caps", {})
         if not isinstance(caps, dict) or not all(k in PLAY_CAPS and type(n) is int and n > 0 for k, n in caps.items()):
             raise ValueError(f"networks.json: {name}: caps {caps}: positive numbers for {', '.join(PLAY_CAPS)}")
+        search = e.get("search")
+        if search is not None and not (all(isinstance(search.get(k), str) for k in ("ckpt", "w"))
+                                       and all(set(search.get(k) or ()) == set(SEARCHES) for k in ("recipes", "time"))):
+            raise ValueError(f"networks.json: {name}: search needs ckpt, w, and recipes and time for each of {', '.join(SEARCHES)}")
         entries[name] = Network(name=name, **e)
     default = dict(table["default"])
     for character, name in default.items():
@@ -132,10 +137,7 @@ def parse(table: dict) -> Networks:
                 "no entry" if name not in entries else f"the {entries[name].character}'s"))
     if "ironclad" not in default:
         raise ValueError("networks.json: no default for the ironclad")
-    full = table["search_full"]
-    if full not in entries or entries[full].character != "ironclad":
-        raise ValueError(f"networks.json: search_full {full!r} is no entry of the Ironclad's")
-    return Networks(entries, default, full)
+    return Networks(entries, default)
 
 
 def load(path: str | Path = FILE) -> Networks:

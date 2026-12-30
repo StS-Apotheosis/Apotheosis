@@ -365,7 +365,7 @@ def between_bosses(turn, kind, mask, act, floor, room, ascension, map_code: int,
     Act 3's boss room on floor 50 (`BOSS_GATE_FLOOR`; the second boss stands on 51) at ascension 20. Every argument is the row's own
     public column. No map selection screen (`map_select` says no), yet a row a separate W is trained at (`fastgen` keeps every
     MAP row): where one values the search's lines, they close here too (`sts_train.search`'s module docs "Between the two
-    bosses"). ``turn`` .. ``ascension`` ``[...]``, ``mask`` ``[..., A]``."""
+    bosses"), and a combat round's label lines (`sts_train.pi.labels` ``--between-bosses 1``). ``turn`` .. ``ascension`` ``[...]``, ``mask`` ``[..., A]``."""
     here = (turn == 0) & (kind == map_code) & (act == 3) & (floor == BOSS_GATE_FLOOR) & (room == boss_code) & (ascension >= 20)
     return here & (mask[..., CONFIRM] != 0) & ~(mask[..., CHOOSE_OPTION_BASE:CONFIRM] != 0).any(-1)
 

@@ -16,8 +16,9 @@ import javassist.CtMethod;
  * (the Secret Portal gate) is routed through PortalGatePatch.gate, exactly one edit; and SoulsReport's three
  * reflected fields exist in the game jar with their types; and version 20's shared classes' (selfsts.canon.Dumpable,
  * Extras) reflected fields and the effect classes Dumpable names ({@link #canon}); and version 24's RewardCancelPatch
- * against ChoiceScreenUtils ({@link #rewardCancel}). Usage: java
- * AnchorCheck GAME_JAR PATCH_CLASSES COMMUNICATION_MOD_JAR. Exit 1 on any failure.
+ * against ChoiceScreenUtils ({@link #rewardCancel}); and version 27's ControlClicks: InputHelper.updateFirst's two reads of
+ * the mouse buttons routed through ControlClicks.button, exactly two edits. Usage: java
+ * AnchorCheck GAME_JAR PATCH_CLASSES COMMUNICATION_MOD_JAR [DIR: InputHelper as patched goes there]. Exit 1 on any failure.
  */
 public class AnchorCheck {
   static int[] locate(String cls, CtMethod m) throws Exception {
@@ -37,7 +38,7 @@ public class AnchorCheck {
 
   public static void main(String[] a) throws Exception {
     ClassPool pool = new ClassPool(true);
-    for (String jar : a) {
+    for (String jar : Arrays.copyOf(a, 3)) {
       pool.appendClassPath(jar);
     }
     CtClass ce = pool.get("communicationmod.CommandExecutor");
@@ -62,6 +63,32 @@ public class AnchorCheck {
     boolean portal = gate.edits == 1;
     System.out.println("portal gate: getShrine's playtime reads routed through PortalGatePatch.gate: " + gate.edits
         + (portal ? "" : " (expected 1)"));
+    CtMethod mouse = pool.get("com.megacrit.cardcrawl.helpers.input.InputHelper").getDeclaredMethod("updateFirst");
+    selfsts.bridge.ControlClicks.Editor buttons = new selfsts.bridge.ControlClicks.Editor();
+    mouse.instrument(buttons);
+    boolean clicks = buttons.edits == 2;
+    System.out.println("control panel: updateFirst's reads of the mouse buttons routed through ControlClicks.button: " + buttons.edits
+        + (clicks ? "" : " (expected 2)"));
+    if (a.length > 3) {
+      // The patched class, for ControlCheck to run without the game: its last read, of the Escape key, needs the game's
+      // key set, which reads the player's files as it loads, and is answered "no" there.
+      mouse.instrument(new javassist.expr.ExprEditor() {
+        @Override
+        public void edit(javassist.expr.FieldAccess f) throws javassist.CannotCompileException {
+          if (f.getClassName().endsWith(".InputActionSet")) {
+            f.replace("$_ = null;");
+          }
+        }
+
+        @Override
+        public void edit(javassist.expr.MethodCall m) throws javassist.CannotCompileException {
+          if (m.getClassName().endsWith(".InputAction")) {
+            m.replace("$_ = false;");
+          }
+        }
+      });
+      mouse.getDeclaringClass().writeFile(a[3]);
+    }
     // SoulsReport's reflection: the three private fields it reads, with their types, in this game jar.
     String[][] fields = {
       {"com.megacrit.cardcrawl.cards.SoulGroup", "souls", "java.util.ArrayList"},
@@ -130,7 +157,7 @@ public class AnchorCheck {
     System.out.println("deck panel: " + (intents ? "AbstractMonster's four intent-drawing methods and intentAngle found" : "FAILED"));
     boolean canon = canon(pool, a[0]);
     boolean cancel = rewardCancel(pool);
-    System.exit(ok && portal && souls && tip && intents && canon && cancel ? 0 : 1);
+    System.exit(ok && portal && clicks && souls && tip && intents && canon && cancel ? 0 : 1);
   }
 
   /**

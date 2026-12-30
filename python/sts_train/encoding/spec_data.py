@@ -209,7 +209,7 @@ feat("PLAYER", "potion_slots", "scalars.potion_slots", "NUM", "C")
 feat("PLAYER", "hp_lost_combat", "scalars.hp_lost_this_combat", "NUM", "Q")
 feat("PLAYER", "dmg_taken_combat", "scalars.damage_taken_this_combat", "NUM", "Q")
 feat("PLAYER", "incoming", "derived: sum over monsters of intent_dmg x intent_hits", "NUM", "Q", "summary hint; 0 under Runic Dome")
-feat("PLAYER", "incoming_net", "derived: max(incoming - block, 0)", "NUM", "Q", "summary hint")
+feat("PLAYER", "incoming_net", "derived: max(incoming - block - frost, 0)", "NUM", "Q", "summary hint; frost: the block the Frost orbs give at the turn's end, before the monsters act (ORB_HINTS)")
 
 # ---- MONSTER (one token per row with monster_id != 0) ---------------------------------------
 feat("MONSTER", "monster_id", "monsters.monster_id", "ID", ("E_monster", 128))
@@ -296,7 +296,7 @@ feat("ACTION", "card content", "layout.src_row (cards)", "ID", ("C(r)", 0), "PLA
 feat("ACTION", "potion content", "layout.src_row (potions)", "ID", ("E_potion + potency", 0), "USE_POTION and DISCARD_POTION")
 feat("ACTION", "targeted", "layout.tgt_row", "FLAG", None, "set when the action names a monster row; the row itself is the creature relation's job")
 feat("ACTION", "hover_dmg", "hand_dmg[h, t]", "NUM", "Q", "PLAY with a target: damage per hit against it, as the UI shows on hover")
-feat("ACTION", "target_left", "derived: max(hp_t + block_t - hits x hand_dmg[h, t], 0)", "NUM", "Q", "summary hint: what the target keeps")
+feat("ACTION", "target_left", "derived: max(hp_t + block_t - hits x hand_dmg[h, t], 0)", "NUM", "Q", "summary hint: what the target keeps; Barrage's hits are the orbs out (ORB_HINTS)")
 feat("ACTION", "lethal", "derived: target_left = 0", "FLAG", None, "summary hint")
 feat("ACTION", "sel_purpose", "scalars.select_purpose", "CAT", ("E_purpose", 16), "SELECT_CARD and CONFIRM")
 feat("ACTION", "sel_loc", "cards.loc of the row", "CAT", ("E_loc", 16), "SELECT_CARD: where the card is")
@@ -325,6 +325,14 @@ feat("ORB", "orb_id", "orbs.orb_id", "ID", ("E_orb", 8), "Lightning, Frost, Dark
 feat("ORB", "slot", "derived: the orbs row + 1", "NUM", "C", "1 = the orb evoked next (row 0); the tokens are a set, so the order is a feature")
 feat("ORB", "passive", "orbs.passive", "NUM", "Q", "the passive amount as displayed, after Focus: damage, block or energy (the identity says which)")
 feat("ORB", "evoke", "orbs.evoke", "NUM", "Q", "the evoke amount as displayed (Dark's grown damage is here)")
+
+# What the summary hints read of the orbs (2026-12-29, the user): `incoming_net` takes off the block the Frost orbs give at
+# the turn's end (`Featurizer.frost_block`), and Barrage hits once per orb out in `target_left` and `lethal`. By id name:
+# the vocabulary each is looked up in. Without an orb slot both hints are what they were, so no network of a class without
+# orbs reads another number. FROST_PASSIVE is a new Frost's passive before Focus (J:orbs/Frost.java basePassiveAmount).
+ORB_HINTS = {"frost": ("orb", "Frost"), "empty": ("orb", "Empty"), "cables": ("relic", "Cables"),
+             "frozen_core": ("relic", "FrozenCore"), "focus": ("power", "Focus"), "barrage": ("card", "Barrage")}
+FROST_PASSIVE = 2
 
 # ---- Draft 17 (the INTENT tokens: schema 2.1's `intents` table and four scalars; the spec stage 3 builds to,
 # docs/research/2026-12-11-runic-dome/intents-table-spec.md section 2; the chapter's handoff
@@ -358,8 +366,8 @@ INCOMING_SCALARS = ("incoming_exp", "incoming_max", "incoming_next_exp", "incomi
 # token), and trained like them. **A network migrated from before the tokens holds -30 on every head**
 # (`sts_train.migrate_intents.UNREAD`): an INTENT key's weight is then e^-30 of any other's, below float32's resolution, so
 # its tokens are built and no other token reads one, which keeps the function it was trained to. Training moves such a head
-# by no useful amount (a key of no weight passes no gradient). The trunks of xxxxxx and of the Silent hold trained values (a
-# few units around 0); pi3c10 and its critics, the judge `fw_xxxxxx` and xxxxxx's W tower, which no fit trained since, hold -30.
+# by no useful amount (a key of no weight passes no gradient). The trunks of rd9 and of the Silent hold trained values (a
+# few units around 0); pi3c10 and its critics, the judge `fw_rd9` and rd9's W tower, which no fit trained since, hold -30.
 # How the attention kernels know an INTENT token: its source id (the relation ids of spec §2.5 are what every attention
 # path already carries per token). The id follows every source row's (`SOURCE_BASE`: the map's rows end at 239) and no
 # action carries it, so it relates the token to nothing (``beta_src`` and ``beta_sib`` need an action on at least one

@@ -108,9 +108,18 @@ public class RngStatePatch {
    * ({@link #campfire}: at a rest site, the options' names in the game's language, for the panels' labels; public
    * issue #17; 2026-12-22). 26 the network's hints hidden and shown by a key ({@link Advisor#hintsShown}: {@code
    * hints} in {@code selfsts}, T, {@code -Dselfsts.hints=off}), and CommunicationMod's {@code click} at a first-time tip
-   * presses its button ({@link TipPatch}: in a window of any shape, so also in full screen; 2026-12-24).
+   * presses its button ({@link TipPatch}: in a window of any shape, so also in full screen; 2026-12-24). 27 the control
+   * panel ({@link ControlPanel}: the bridge's options as checkboxes and sliders at the top right, H hides it; {@link
+   * ControlClicks}: a press on it is kept from the game), with {@code macro_delay} (the pace out of combat: {@code
+   * delay} is then a fight's), {@code search} (whether the agent may search, where the run can) and {@code panels} (which
+   * panels are shown) in {@code selfsts}; the deck panel hidden until asked for (2026-12-29). (28: the watch, on a branch
+   * of its own.) 29 the control panel nearly transparent until the cursor is on it, and the panels' own words in Chinese
+   * where the game is ({@link Words}; drawing only; 2026-12-29). 30 the network's hints while it plays too, as long as a
+   * delay holds its moves, and their key whoever plays ({@link Advisor}; 2026-12-30). 31 {@code
+   * animation_speed} in {@code selfsts}, how fast the fights go, and its slider in the control panel ({@link AnimationSpeed}; 2026-12-30);
+   * and a resumed run of any class ({@link ContinuePress}: the Ironclad's alone before).
    */
-  public static final int VERSION = 26;
+  public static final int VERSION = 31;
 
   public static java.util.HashMap<String, Object> Postfix(java.util.HashMap<String, Object> __result) {
     // The recovery's side value shop_seen: the shop screen is looked for at every message built, as at every
@@ -167,6 +176,15 @@ public class RngStatePatch {
     if (delay >= 0.0F) {
       mod.put("delay", (double) delay);  // the autoplay's delay (version 22: Advisor's [ and ] keys)
     }
+    float macro = Advisor.macroDelay;
+    if (macro >= 0.0F) {
+      mod.put("macro_delay", (double) macro);  // its delay out of combat (version 27: the control panel's slider)
+    }
+    mod.put("animation_speed", (double) AnimationSpeed.now());  // (version 31: the control panel's slider)
+    if (Advisor.canSearch()) {
+      mod.put("search", Advisor.searchOn);
+    }
+    mod.put("panels", Advisor.panels());
     mod.put("idle", Advisor.idle());
     mod.put("played", Advisor.played());
     String shown = Advisor.shown();

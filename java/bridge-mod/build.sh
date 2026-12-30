@@ -52,7 +52,7 @@
 #   agent's first payload (`delay`: launch --delay), stepped by `[` (slower) and `]` (faster) along 0, 0.25, 0.5, 1, 2 s,
 #   shown in the advisor panel's title and reported as `selfsts.delay`. The agent waits; the mod only says.
 # - ContinuePress (version 23, 2026-12-09): under -Dselfsts.continue=on, the main menu's Continue pressed once on the
-#   Ironclad's save (the button's own effect: a resumed run, python/sts_bridge/launch.py --resume, whose save launch puts
+#   save in place, any class's since version 31 (the button's own effect: a resumed run, python/sts_bridge/launch.py --resume, whose save launch puts
 #   in the game folder's saves/). The version is also written into the jar (selfsts/bridge/VERSION, from
 #   RngStatePatch.VERSION) so that the launcher refuses an older jar before the game starts (gamedir.mod_version).
 # - RewardCancelPatch (version 24, 2026-12-14): at a reward screen whose overlay cancel button shows (Orrery's and
@@ -68,6 +68,17 @@
 # - TipPatch (version 26): CommunicationMod's `click Left X Y` at a first-time tip (Calling Bell's) presses the tip's
 #   button, wherever it is (launch --fullscreen) and whatever the cursor does (on macOS the click never pressed it).
 #   AnchorCheck checks the patched method and the field it reads.
+# - ControlPanel and ControlClicks (version 27, 2026-12-29): the control panel: who plays, the search, the hints, the log and
+#   the deck panel as checkboxes, the pace in fights and out of them as sliders, at the top right (the key H hides it), where
+#   the agent's payload asks for it (`controls`). A press on it is kept from the game: InputHelper.updateFirst's two reads of
+#   the mouse buttons go through ControlClicks.button (AnchorCheck counts them; check/ControlCheck.java runs the patched
+#   method). `selfsts.macro_delay`, `selfsts.search` and `selfsts.panels` report it. The deck panel starts hidden since then.
+#   `java ControlCheck render OUT.png [key=value ...]` draws it without the game.
+# - Version 29 (2026-12-29): the control panel at rest is nearly transparent and lights up under the cursor; Words: the
+#   panels' own words in simplified and traditional Chinese where the game runs in it (launch --language zhs).
+# - Version 30 (2026-12-30): the network's hints on the cards while it plays too (as long as a delay holds its moves), T for both.
+# - AnimationSpeed (version 31, 2026-12-30): how fast the fights go, everything in them together: LwjglGraphics.getDeltaTime times
+#   the control panel's third slider; the playtime and everything outside a fight by the real clock.
 # - The launcher (2026-12-02): `selfsts.launch.Launch` (src/selfsts/launch), in a jar of its own, SelfStsLaunch.jar
 #   (installed as ext-tools/lib/SelfStsLaunch.jar): it points ModTheSpire at the game's jar and the mods' folder where
 #   they are and calls its Loader, so the bridge links nothing (python/sts_bridge/launch.py jvm_command). Not a mod and
@@ -132,13 +143,15 @@ echo "installed $launch_jar"
 # (Every source of the tree, as the oracle's build collects them, read as UTF-8: the sources hold "§".)
 find "$root/java/canon/src" -name '*.java' | sort > "$out/canon-sources.txt"
 javac --release 8 -encoding UTF-8 -nowarn -cp "$sts_jar" -d "$out/classes" @"$out/canon-sources.txt"
-javac --release 8 -nowarn -cp "$cp:$out/classes" -d "$out/classes" "$here"/src/selfsts/bridge/*.java
+javac --release 8 -encoding UTF-8 -nowarn -cp "$cp:$out/classes" -d "$out/classes" "$here"/src/selfsts/bridge/*.java
 # The facing patch's anchors against this CommunicationMod.jar (as ModTheSpire would run them).
 javac -nowarn -cp "$cp:$out/classes" -d "$out/check" "$here/check/AnchorCheck.java"
-java -cp "$cp:$out/classes:$out/check" AnchorCheck "$sts_jar" "$out/classes" "$commod_jar"
+java -cp "$cp:$out/classes:$out/check" AnchorCheck "$sts_jar" "$out/classes" "$commod_jar" "$out/patched"
 # The HUD overlay's channel (its listener and parser; the drawing needs the game).
-javac -nowarn -cp "$cp:$out/classes" -d "$out/check" "$here/check/HudCheck.java" "$here/check/DeckCheck.java"
+javac -encoding UTF-8 -nowarn -cp "$cp:$out/classes" -d "$out/check" "$here/check/HudCheck.java" "$here/check/DeckCheck.java" "$here/check/ControlCheck.java"
 java -cp "$cp:$out/classes:$out/check" HudCheck
+# The control panel, its clicks through the game's own InputHelper as ControlClicks patches it (AnchorCheck wrote it).
+java -cp "$out/patched:$cp:$out/classes:$out/check" ControlCheck
 cp "$here/ModTheSpire.json" "$out/classes/"
 # The mod's version where the launcher reads it (python/sts_bridge/gamedir.py mod_version; a resumed run needs 23).
 version="$(sed -n 's/^  public static final int VERSION = \([0-9][0-9]*\);$/\1/p' "$here/src/selfsts/bridge/RngStatePatch.java")"

@@ -755,6 +755,10 @@ class StaticRunner:
         self.aux_units: dict[str, int] = {}
         self.reset()
 
+    def padded_rows(self, n: int) -> int:
+        """The rows a graphed pass of ``n`` samples is padded to (`bucket`; the bridge's runner has fewer sizes)."""
+        return bucket(n, MIN_BATCH)
+
     def reset(self) -> None:
         """Drops every graph and buffer (the agent moved, or its trunk was recompiled)."""
         self._table_plan = None
@@ -1064,7 +1068,7 @@ class StaticRunner:
                 # One graphed pass: the distinct rows gathered straight into the graph's input
                 # buffers and every row's outputs gathered from the graph's (speed track C3).
                 U = distinct[0]
-                rows_run = bucket(U, MIN_BATCH)
+                rows_run = self.padded_rows(U)
                 total_run = distinct[2] + (rows_run - U) * len(agent.featurizer.fixed_types)
                 logits, value, _ = self._replay(obs, U, rows_run, total_run, distinct[3], stack=stack, gather=(sel, inv))
                 agent.last_lengths, agent.last_counts = lengths, counts
@@ -1146,7 +1150,7 @@ class StaticRunner:
             cap = jagged.round_total(total)
             logits, value = agent.forward_jagged(obs, totals, cap, stack=stack, max_docs=B + cap - total, w_tiles=w_tiles)
             return logits, value, (False, B, cap, sum(totals.values()))
-        rows = bucket(B, MIN_BATCH)
+        rows = self.padded_rows(B)
         total += (rows - B) * len(agent.featurizer.fixed_types)  # the empty samples' tokens
         logits, value, _ = self._replay(obs, B, rows, total, totals, stack=stack)
         agent.last_lengths = lengths
@@ -1254,7 +1258,7 @@ class StaticRunner:
         `split`."""
         agent = self.agent
         if graphs_ok and 0 < B <= self.graph_batch:
-            rows = bucket(B, MIN_BATCH)
+            rows = self.padded_rows(B)
             total += (rows - B) * len(agent.featurizer.fixed_types)
             # The stack is explicit, so routing reads no turns. The graph inputs are the only copy of these rows.
             inp = self._fill(obs, B, rows, sel)
@@ -1344,7 +1348,7 @@ class StaticRunner:
             if prof is not None:
                 prof.end_pass(ev, B, total, (False, B, cap, sum(totals.values())))
             return out
-        rows = bucket(B, MIN_BATCH)
+        rows = self.padded_rows(B)
         logits, value, ad = self._replay(obs, B, rows, total + (rows - B) * len(agent.featurizer.fixed_types), totals, stack=stack,
                                          adv=adv)
         if prof is not None:
@@ -1415,7 +1419,7 @@ class StaticRunner:
         for mod in (agent.trunk_m or agent.trunk, agent.w_tower):
             if mod is not None and any(b.drop and b.training for b in mod.blocks):
                 return False  # a dropout must consume its random draws
-        rows = bucket(n_m, MIN_BATCH)
+        rows = self.padded_rows(n_m)
         tokens = total - t_c + (rows - n_m) * len(agent.featurizer.fixed_types)
         counts = {k: combine_width(k, v, caps_c[k], int.__sub__) for k, v in totals.items()}
         key, _, _ = self._graph_key(obs, rows, tokens, counts, "macro")
