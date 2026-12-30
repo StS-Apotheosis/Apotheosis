@@ -22,6 +22,7 @@ import com.megacrit.cardcrawl.events.AbstractImageEvent;
 import com.megacrit.cardcrawl.helpers.FontHelper;
 import com.megacrit.cardcrawl.helpers.Hitbox;
 import com.megacrit.cardcrawl.helpers.ImageMaster;
+import com.megacrit.cardcrawl.helpers.input.InputHelper;
 import com.megacrit.cardcrawl.monsters.AbstractMonster;
 import com.megacrit.cardcrawl.rooms.AbstractRoom;
 import java.net.DatagramPacket;
@@ -41,7 +42,7 @@ import java.util.List;
  * <p><b>Render-only.</b> A BaseMod {@link RenderSubscriber} draws the panel after the dungeon and
  * before the tips: it reads {@code Settings}, the fonts and, in combat, the monsters' intent hitboxes
  * (to step out of their way), and writes nothing of the game's; it draws no random number and handles
- * no input. The channel is a daemon thread receiving UDP datagrams on 127.0.0.1 at the port of the
+ * no input but the mouse on the control panel (below). The channel is a daemon thread receiving UDP datagrams on 127.0.0.1 at the port of the
  * JVM's system property {@code selfsts.hud.port} (no property, no thread and no panel: the bridge
  * plays as before). It keeps only the latest well-formed payload; a malformed datagram is counted
  * and dropped. The panel greys after {@link #STALE_NANOS} without a datagram (the agent sends one
@@ -77,6 +78,12 @@ import java.util.List;
  * that (each takes the top when the one above is not drawn: over a full screen the log panel is not). The right
  * column: the HUD's text panel (off unless the launch asks for it), then the deck panel where it is a column. The
  * deck panel as a band takes the room between the log panel and the window's right edge (or the HUD's panel).
+ *
+ * <p><b>The control panel</b> (version 27; {@link ControlPanel}, the user, 2026-12-29) heads the right column, the deck
+ * panel (since then hidden until asked for) below it, its band left of it. It never steps aside for an intent: a control
+ * that slides away under the mouse is worse. It is nearly
+ * transparent at rest and lights up while the mouse is on it, fainter still over an intent (the user, 2026-12-29). Its mouse
+ * comes from {@link ControlClicks}, for the place it was last drawn at ({@link #overControls}).
  */
 @SpireInitializer
 public class HudOverlay implements RenderSubscriber {
@@ -340,6 +347,7 @@ public class HudOverlay implements RenderSubscriber {
    */
   @Override
   public void receiveRender(SpriteBatch sb) {
+    controls = null;  // (set again where it is drawn: what is not on the screen takes no click)
     if (broken) {
       return;
     }
@@ -542,8 +550,21 @@ public class HudOverlay implements RenderSubscriber {
   private void render(SpriteBatch sb) {
     List<Line> lines = latest;
     List<Line> advLines = Advisor.panel();
-    if ((lines == null && latestW == null && advLines == null) || CardCrawlGame.mode != CardCrawlGame.GameMode.GAMEPLAY
-        || AbstractDungeon.player == null || CardCrawlGame.dungeon == null) {
+    boolean live = Advisor.live();
+    if ((lines == null && latestW == null && !live) || CardCrawlGame.mode != CardCrawlGame.GameMode.GAMEPLAY
+        || AbstractDungeon.player == null) {
+      return;
+    }
+    float s = Settings.scale;
+    // Below the top bar and the relic row (their bottom at HEIGHT - 138 * scale), about 15% down.
+    float top = Math.min(Settings.HEIGHT * 0.85F, Settings.HEIGHT - 160.0F * s);
+    if (CardCrawlGame.dungeon == null) {
+      // The title screen between two acts: the control panel alone.
+      if (live) {
+        makeFonts();
+        rightBoxes.clear();
+        drawControls(sb, headFont != null ? headFont : FontHelper.tipHeaderFont, bodyFont != null ? bodyFont : FontHelper.tipBodyFont, top);
+      }
       return;
     }
     long now = System.nanoTime();
@@ -554,7 +575,7 @@ public class HudOverlay implements RenderSubscriber {
       hudWidth.width = 0.0F;  // the next run's panel starts at its own width
       hudWidth.narrowing = false;
     }
-    if (age > HIDE_NANOS && wAge > HIDE_NANOS && advLines == null) {
+    if (age > HIDE_NANOS && wAge > HIDE_NANOS && !live) {
       return;
     }
     makeFonts();
@@ -573,11 +594,8 @@ public class HudOverlay implements RenderSubscriber {
     if (log != null) {
       renderLog(sb, log, header, text);
     }
-    float s = Settings.scale;
-    // Below the top bar and the relic row (their bottom at HEIGHT - 138 * scale), about 15% down. On the left, under
-    // the log panel (or at the top where it is not drawn): the win-probability panel, the advisor's below it. On the
-    // right: the HUD's text panel, the deck panel's column below it.
-    float top = Math.min(Settings.HEIGHT * 0.85F, Settings.HEIGHT - 160.0F * s);
+    // On the left, under the log panel (or at the top where it is not drawn): the win-probability panel, the advisor's
+    // below it. On the right: the HUD's text panel, the control panel, the deck panel's column below it.
     float leftAnchor = logBox == null ? top : logBox.y - 20.0F * s;
     if (wAge <= HIDE_NANOS) {
       leftAnchor = renderW(sb, wp, wAge > STALE_NANOS, leftAnchor, header, text) - 20.0F * s;
@@ -590,6 +608,7 @@ public class HudOverlay implements RenderSubscriber {
     if (age <= HIDE_NANOS) {
       anchor = renderLines(sb, lines, age > STALE_NANOS, anchor, header, text, hudWidth, now, false) - 20.0F * s;
     }
+    anchor = drawControls(sb, header, text, anchor);
     // The deck panel last: it takes the room the others leave.
     deckDrawn = 0;
     DeckPanel.Style deck = Advisor.deck();
@@ -602,6 +621,178 @@ public class HudOverlay implements RenderSubscriber {
         e.printStackTrace();
       }
     }
+  }
+
+  /** The control panel as drawn in the last frame, or null: not drawn, and then nothing is a press on it. Game thread. */
+  private static ControlPanel.Layout controls;
+  /** The slider the mouse holds, as it stood when it was taken (a screen may hide the panel meanwhile), or null. */
+  private static ControlPanel.Item dragged;
+  private static boolean controlsBroken;
+
+  static boolean controlsDrawn() {
+    return controls != null;
+  }
+
+  static void controlsGone() {
+    controls = null;
+  }
+
+  /** The control panel off for the rest of the run (said once): the keys stay. */
+  static void controlsOff(String why) {
+    controls = null;
+    dragged = null;
+    if (!controlsBroken) {
+      controlsBroken = true;
+      System.err.println("selfsts hud: the control panel is off after " + why);
+    }
+  }
+
+  /** The slider the mouse held is let go where it is (its release was never seen). */
+  static void controlsLetGo() {
+    dragged = null;
+  }
+
+  /** Whether the mouse at ({@code x}, {@code y}) is on the control panel. */
+  static boolean overControls(int x, int y) {
+    return controls != null && controls.over(x, y);
+  }
+
+  /**
+   * The mouse while the control panel holds the left button ({@link ControlClicks}): at the press a box flips its flag and
+   * a slider is taken; a taken slider follows the mouse from stop to stop until the button is up.
+   */
+  static void controlsMouse(int x, int y, boolean began, boolean ended) {
+    if (began) {
+      ControlPanel.Item hit = controls == null ? null : ControlPanel.at(controls, x, y);
+      dragged = hit != null && hit.live && hit.slider ? hit : null;
+      if (hit != null && hit.live && !hit.slider) {
+        Advisor.toggle(hit.id);
+      }
+    }
+    if (dragged != null) {
+      if (ControlPanel.follows(dragged, y, Settings.scale)) {
+        Advisor.slide(dragged.id, ControlPanel.stopAt(dragged, x));
+      }
+      if (ended) {
+        dragged = null;
+      }
+    }
+  }
+
+  /**
+   * The control panel where its options ask for it, on every screen of a run (the user, 2026-12-29: "always visible"). Its
+   * corner is clear of the settings' buttons, and of the shop's wares and a list's cards but for the outer edge of the
+   * rightmost one; it covers the upper part of the map's legend and the top of a long list's scroll bar (the wheel scrolls all
+   * the same; its key hides it). Returns the top left for what stands below it.
+   */
+  private float drawControls(SpriteBatch sb, BitmapFont header, BitmapFont text, float anchor) {
+    ControlPanel.State st = Advisor.controls();
+    if (st == null || controlsBroken || ControlClicks.broken()) {
+      return anchor;
+    }
+    try {
+      return renderControls(sb, st, header, text, anchor) - 20.0F * Settings.scale;
+    } catch (Throwable e) {
+      controlsOff(String.valueOf(e));  // (the control panel alone)
+      e.printStackTrace();
+      return anchor;
+    }
+  }
+
+  /** How far the control panel is lit ({@link ControlPanel#light}), and when that was last reckoned. */
+  private static float controlsLit;
+  private static long controlsLitAt;
+
+  /** The control panel ({@link ControlPanel#layout}) at the window's right edge, its top at {@code anchor}; its bottom. */
+  private float renderControls(SpriteBatch sb, ControlPanel.State st, BitmapFont header, BitmapFont body, float anchor) {
+    float s = Settings.scale;
+    final BitmapFont font = deckFont(body, ControlPanel.TEXT);
+    final BitmapFont bold = font == body ? header : deckHeadFont(header, ControlPanel.TEXT);
+    float k = s * FONT_SCALE * (font == body ? 1.0F : ControlPanel.TEXT);
+    ControlPanel.Layout l = ControlPanel.layout(st, Settings.WIDTH - 24.0F * s, anchor, s, k, Advisor.DELAYS,
+        (t, b) -> FontHelper.getWidth(b ? bold : font, t, 1.0F));
+    rightBoxes.add(new DeckPanel.Box(l.x, l.y, l.w, l.h));
+    boolean over = dragged != null || l.over(InputHelper.mX, InputHelper.mY);
+    boolean intent = coversIntent(l);
+    long now = System.nanoTime();
+    controlsLit = ControlPanel.light(controlsLit, over, (now - controlsLitAt) / 1.0e9F);
+    controlsLitAt = now;
+    float alpha = ControlPanel.box(controlsLit, intent);
+    float edge = Math.min(32.0F * s, l.h / 2.0F);
+    sb.setColor(0.0F, 0.0F, 0.0F, alpha * 0.5F);
+    drawBox(sb, l.x + 9.0F * s, l.y - 14.0F * s, l.w, l.h, edge);
+    sb.setColor(1.0F, 1.0F, 1.0F, alpha);
+    drawBox(sb, l.x, l.y, l.w, l.h, edge);
+    float a = ControlPanel.ink(controlsLit, intent);
+    for (ControlPanel.Item i : l.items) {
+      float ia = i.dim ? 0.4F * a : a;
+      if (i.slider) {
+        // The options screen's own slider (J:screens/options/Slider.java): its line with a stop at each end and one in
+        // the middle; the other stops of the ladder as small squares between them.
+        float th = 24.0F * k;
+        float over9 = 9.0F * (i.x1 - i.x0) / 232.0F;  // (its end stops' middles stand 9 in from a 250-wide image's ends)
+        sb.setColor(1.0F, 1.0F, 1.0F, ia);
+        sb.draw(ImageMaster.OPTION_SLIDER_BG, i.x0 - over9, i.cy - th / 2.0F, i.x1 - i.x0 + 2.0F * over9, th);
+        float d = 5.0F * k;
+        sb.setColor(0.62F, 0.58F, 0.45F, ia);
+        for (int n = 1; n < i.stops.length - 1; n++) {
+          float x = i.x0 + n * (i.x1 - i.x0) / (i.stops.length - 1);
+          sb.draw(ImageMaster.WHITE_SQUARE_IMG, x - d / 2.0F, i.cy - d / 2.0F, d, d);
+        }
+        if (i.live) {
+          float kn = 40.0F * k;
+          sb.setColor(1.0F, 1.0F, 1.0F, ia);
+          sb.draw(ImageMaster.OPTION_SLIDER, i.knob - kn / 2.0F, i.cy - kn / 2.0F, kn, kn);
+        }
+      } else {
+        sb.setColor(1.0F, 1.0F, 1.0F, ia);
+        sb.draw(ImageMaster.OPTION_TOGGLE, i.cx - i.side / 2.0F, i.cy - i.side / 2.0F, i.side, i.side);
+        if (i.on) {
+          sb.draw(ImageMaster.OPTION_TOGGLE_ON, i.cx - i.side / 2.0F, i.cy - i.side / 2.0F, i.side, i.side);
+        }
+      }
+    }
+    for (ControlPanel.Text t : l.texts) {
+      BitmapFont f = t.bold ? bold : font;
+      BitmapFont.BitmapFontData data = f.getData();
+      float fx = data.scaleX;
+      float fy = data.scaleY;
+      scratch.set(color(t.color));
+      scratch.a = a;
+      try {
+        if (t.squeeze < 1.0F) {
+          data.setScale(fx * t.squeeze, fy);
+        }
+        if (t.right) {
+          FontHelper.renderFontRightTopAligned(sb, f, t.text, t.x, t.y, scratch);
+        } else {
+          FontHelper.renderFontLeftTopAligned(sb, f, t.text, t.x, t.y, scratch);
+        }
+      } finally {
+        data.setScale(fx, fy);
+      }
+    }
+    controls = l;
+    return l.y;
+  }
+
+  /** Whether the control panel stands over a live monster's intent (its 128-pixel image's art and the damage beside it). */
+  private static boolean coversIntent(ControlPanel.Layout l) {
+    if (AbstractDungeon.isScreenUp && AbstractDungeon.screen != AbstractDungeon.CurrentScreen.HAND_SELECT) {
+      return false;  // (the monsters are behind the screen)
+    }
+    AbstractRoom room = CardCrawlGame.dungeon == null || AbstractDungeon.getCurrMapNode() == null ? null : AbstractDungeon.getCurrRoom();
+    if (room == null || room.phase != AbstractRoom.RoomPhase.COMBAT || room.monsters == null) {
+      return false;
+    }
+    float r = 46.0F * Settings.scale;
+    for (AbstractMonster m : room.monsters.monsters) {
+      if (m != null && !m.isDeadOrEscaped() && m.intentHb != null && m.intentHb.cX + r > l.x && m.intentHb.cX - r < l.x + l.w
+          && m.intentHb.cY + r > l.y && m.intentHb.cY - r < l.y + l.h) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -720,9 +911,9 @@ public class HudOverlay implements RenderSubscriber {
     if (lp.drawn.isEmpty()) {
       return;
     }
-    String hint = "   " + Advisor.logKeyName + ": hide";
+    String hint = "   " + Advisor.logKeyName + Words.now().hide;
     float titleW = lp.title == null ? 0.0F
-        : FontHelper.getWidth(header, drawable(header, lp.title), 1.0F) + FontHelper.getWidth(text, hint, 1.0F);
+        : FontHelper.getWidth(header, drawable(header, Words.now().title(lp.title)), 1.0F) + FontHelper.getWidth(text, hint, 1.0F);
     float winCol = lp.winW > 0.0F ? gap + lp.winW + lp.winGap + lp.changeW : 0.0F;
     float w = 2.0F * padX + Math.max(titleW, lp.floorW + gap + lp.roomW + gap + lp.textW + winCol);
     float h = 16.0F * k + titleH + lp.drawn.size() * lineH + 12.0F * k;
@@ -739,7 +930,7 @@ public class HudOverlay implements RenderSubscriber {
     float ty = top - 16.0F * k;
     if (lp.title != null) {
       scratch.set(Settings.GOLD_COLOR);
-      String title = drawable(header, lp.title);
+      String title = drawable(header, Words.now().title(lp.title));
       FontHelper.renderFontLeftTopAligned(sb, header, title, x + padX, ty, scratch);
       scratch.set(DIM);
       FontHelper.renderFontLeftTopAligned(sb, text, hint, x + padX + FontHelper.getWidth(header, title, 1.0F), ty, scratch);
@@ -1108,12 +1299,25 @@ public class HudOverlay implements RenderSubscriber {
     float a = stale ? 0.7F : 1.0F;
     scratch.set(stale ? DIM : Settings.CREAM_COLOR);
     scratch.a = a;
-    String lab = wp.label + " ";
+    String lab = Words.now().title(wp.label) + " ";
     float rowTop = l.midY + 0.5F * header.getCapHeight();  // the value centred on the row's middle
-    FontHelper.renderFontLeftTopAligned(sb, header, lab, l.textX, rowTop, scratch);
-    scratch.set(stale ? DIM : Settings.GOLD_COLOR);
-    scratch.a = a;
-    FontHelper.renderFontLeftTopAligned(sb, header, wp.text, l.textX + FontHelper.getWidth(header, lab, 1.0F), rowTop, scratch);
+    // (Drawn narrower where the label in another language would run into the chart.)
+    BitmapFont.BitmapFontData face = header.getData();
+    float fx = face.scaleX;
+    float fy = face.scaleY;
+    float room = (WPanel.TEXT_W + 6.0F) * k;
+    float whole = FontHelper.getWidth(header, lab, 1.0F) + FontHelper.getWidth(header, wp.text, 1.0F);
+    try {
+      if (whole > room) {
+        face.setScale(fx * room / whole, fy);
+      }
+      FontHelper.renderFontLeftTopAligned(sb, header, lab, l.textX, rowTop, scratch);
+      scratch.set(stale ? DIM : Settings.GOLD_COLOR);
+      scratch.a = a;
+      FontHelper.renderFontLeftTopAligned(sb, header, wp.text, l.textX + FontHelper.getWidth(header, lab, 1.0F), rowTop, scratch);  // (at the scale set above)
+    } finally {
+      face.setScale(fx, fy);
+    }
     // The range's labels, right-aligned at the label column's right edge, centred on the chart's top and bottom.
     scratch.set(DIM);
     scratch.a = a;

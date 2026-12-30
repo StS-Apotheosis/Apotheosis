@@ -66,6 +66,7 @@ import marshal
 from pathlib import Path
 
 from sts_bridge import recover
+from sts_bridge.networks import SEARCHES
 from sts_bridge.compare import EVENT_ID, PLAYER_CLASS, compare, grid_cards, last_card_type
 from sts_bridge.translate import Translator, Unsupported, _match_position, offered
 
@@ -632,7 +633,8 @@ class FakeGame:
                  autoplay: bool = True, start_as: str | None = None, canon_delay: int = 0, canon_width: int = 1280,
                  canon_corrupt: bool = False, canon_error: str | None = None, canon_edit=None, canon_drop: int = 0,
                  canon_skew: bool = False, canon_form: str | None = None, delay: float | None = None,
-                 loaded: tuple | None = None, continue_after: int = 2, ui_race=None, hints: bool = True):
+                 loaded: tuple | None = None, continue_after: int = 2, ui_race=None, hints: bool = True,
+                 macro_delay: float | None = None, search: bool | None = None, panels: dict | None = None):
         self.parsed: tuple[str, bytes] = ("", b"")  # `state`: the text last parsed and its value's bytes
         self.content, self.stop, self.tip, self.beyond_events = content, stop, tip, beyond_events
         self.final_act, self.facing_patch, self.portal_open = final_act, facing_patch, portal_open
@@ -659,6 +661,10 @@ class FakeGame:
         self.human, self.autoplay = human, autoplay
         self.delay = delay  # the bridge mod's ``selfsts.delay`` (version 22: the [ and ] keys' autoplay delay), or None
         self.hints = hints  # the bridge mod's ``selfsts.hints`` (version 26: the T key; a test's human may flip it)
+        # The bridge mod's version 27 (the control panel): its delay out of combat and its search box (None: not reported),
+        # and which panels it shows; a test's human may move them.
+        self.macro_delay, self.search = macro_delay, search
+        self.panels = dict(panels) if panels is not None else {"log": True, "deck": False, "controls": True}
         self.idle = True  # the bridge mod's ``selfsts.idle`` (a test's human may clear it for a message)
         self.surplus: list[dict] = []  # messages that arrive before the next command's reply
         self.late: dict | None = None  # a state the next command's reply comes behind (a human's ``"surplus"``)
@@ -739,10 +745,11 @@ class FakeGame:
 
     def drain(self, msg: dict | None = None) -> dict | None:
         """`agent.Link.drain`: the newest message already here, or ``msg``. The human is asked first (the command
-        ``"drain"``): a click answered here is one whose state the game reported by itself."""
-        if self.human is not None and self.ep is not None and self.tip_phase is None and self.ep.kind != "TERMINAL":
+        ``"drain"``; not while the network plays, where no click of theirs is taken): a click answered here is one whose
+        state the game reported by itself."""
+        if self.human is not None and not self.autoplay and self.ep is not None and self.tip_phase is None and self.ep.kind != "TERMINAL":
             act = self.human(self, "drain")
-            if act and act != "toggle" and not self.autoplay:
+            if act and act != "toggle":
                 self._clicks(act)
                 self.surplus.append(self._out(self.current()))
         if self.surplus:
@@ -964,6 +971,9 @@ class FakeGame:
             mod["played"] = {"n": len(self.played), "last": self.played[-12:]}  # the cards used (its `Advisor.played`)
             if self.mod >= 22 and self.delay is not None:
                 mod["delay"] = self.delay  # the autoplay's delay the mod reports (its `Advisor.delay`)
+            if self.mod >= 27:
+                mod.update({k: v for k, v in (("macro_delay", self.macro_delay), ("search", self.search)) if v is not None})
+                mod["panels"] = dict(self.panels)
             if self.mod >= 14 and self.ep.kind == "COMBAT_REWARD":
                 # The bridge mod's reward cards (its `RngStatePatch.rewardCards`): what each card reward holds.
                 mod["reward_cards"] = [_cards(eng, r["cards"]) if r["type"] == "CARD" else None
@@ -1408,7 +1418,7 @@ def _one(job: tuple) -> dict:
     from sts_bridge.networks import with_caps
     from sts_bridge.shadow import Shadow
 
-    model, asc, seed, stop, max_decisions, max_seconds, final_act, seek, search, policy, character, e2e, banned = job
+    model, asc, seed, stop, max_decisions, max_seconds, final_act, seek, search, policy, character, e2e, banned, delay = job
     # A rehearsal under the RNG Fix mod's seeding (sts_bridge.rngfix: an engine with the mode, and
     # ``SELF_STS_RNG_FIX=1`` in this command's environment): the fake game and the shadow both seed as the mod does.
     rng_fix = rngfix.apply()
@@ -1416,7 +1426,7 @@ def _one(job: tuple) -> dict:
            "ascension": asc, "seed": seed, "stop": stop, **({"final_act": True} if final_act else {}),
            **({"rng_fix": True} if rng_fix else {})}
     if e2e:
-        return {**row, **_end_to_end(model, policy, character, asc, seed, stop, final_act, max_seconds, banned)}
+        return {**row, **_end_to_end(model, policy, character, asc, seed, stop, final_act, max_seconds, banned, search, delay)}
     if policy == "net":
         net = Net.load(model)
         meta = json.loads(model_files(model)[0].read_text())
@@ -1439,11 +1449,11 @@ def _one(job: tuple) -> dict:
 
         sh = Shadow(seed, asc, env_base, stop, final_act)
         choose = greedy
-        if search is not None and search.get("search") == "full":
-            # The full-strength search by the trainer's own code (`sts_bridge.search_torch`; torch: this interpreter's).
+        if search is not None and search.get("torch"):
+            # The search by the trainer's own code (`sts_bridge.search_torch`; torch: this interpreter's).
             from sts_bridge.search_torch import from_job
 
-            player = from_job({**search["full"], "search_seed": search.get("seed", 0)}, sh.cfg)
+            player = from_job(_torch_job(model, search), sh.cfg)
             choose = player
         elif search is not None:
             from sts_bridge.search import Player, configure
@@ -1466,10 +1476,24 @@ def _one(job: tuple) -> dict:
             player.close()
 
 
+def _torch_job(model: str, search: dict) -> dict:
+    """The job keys of ``--search full`` or ``lite`` for the network at ``model`` (`search_torch.torch_job`; launch's flags)."""
+    from sts_bridge import networks
+    from sts_bridge.gamedir import repo_root
+    from sts_bridge.search_torch import torch_job
+
+    net = networks.load().of(model, repo_root())
+    if net is None or net.search is None:
+        raise SystemExit(f"fake_game: {model} has no search of its own (networks.json)")
+    return {**torch_job(repo_root(), net, search["search"], *search["torch"]), "search_seed": search.get("seed", 0),
+            "search_trace": search.get("trace"), "search_plain": search.get("plain")}
+
+
 def _end_to_end(model, policy: str, character: str, asc: int, seed: int, stop: str, final_act: bool,
-                max_seconds: float, banned: list[str] | None = None) -> dict:
+                max_seconds: float, banned: list[str] | None = None, search: dict | None = None, delay: float | None = None) -> dict:
     """One run through `agent.run_shadow` against `FakeGame` (the bridge mod's version 18; module docs'
-    ``--end-to-end``): the agent's result, the commands' count and the first (the main menu's ``start``)."""
+    ``--end-to-end``): the agent's result, the commands' count and the first (the main menu's ``start``). ``search``: ``--search
+    full`` or ``lite``. ``delay``: launch's ``--delay``, with the advisor and its hints on, as launch plays by default (the mod's version 30)."""
     import tempfile
     import traceback
 
@@ -1491,12 +1515,17 @@ def _end_to_end(model, policy: str, character: str, asc: int, seed: int, stop: s
             job["final_act"] = True
         if banned:
             job["ban"] = banned
-        game = FakeGame(stop=stop, final_act=final_act, mod=18, portal_open=True)
+        if search is not None:
+            job.update(_torch_job(model, search))
+        if delay is not None:
+            job.update(advisor=True, delay=delay, macro_delay=delay)
+        game = FakeGame(stop=stop, final_act=final_act, portal_open=True,
+                        **({"mod": 18} if delay is None else {"mod": 30, "delay": delay, "macro_delay": delay, "search": search is not None}))
         try:
             r = run_shadow(job, game)
         except Exception:
             return {"ok": False, "error": traceback.format_exc()[-2000:], "commands": len(game.sent)}
-    keep = ("outcome", "floor", "act", "hp", "decisions", "inputs", "why", "class", "character")
+    keep = ("outcome", "floor", "act", "hp", "decisions", "inputs", "why", "class", "character", "search", "advisor", "heart_killed")
     return {"ok": bool(r.get("ok")), **{k: r[k] for k in keep if k in r}, "commands": len(game.sent),
             "start": game.sent[0] if game.sent else None, "ethereal": 0, "exhume": 0}
 
@@ -1529,12 +1558,15 @@ def main(argv: list[str] | None = None) -> int:
                          "HEART_KILLED")
     ap.add_argument("--act3-only", action="store_true", help="the final act off (default: heart runs, as launch)")
     ap.add_argument("--seek-keys", action="store_true", help="heart runs: head for the three keys (module docs)")
-    ap.add_argument("--search-recipe", default=None, help="--search full: the recipe (launch's flag)")
-    ap.add_argument("--search-torch-dir", default=None, help="--search full: the torch checkpoints' directory (launch's flag)")
-    ap.add_argument("--search-device", default="auto", help="--search full: auto (cuda, else mps, else cpu) or a torch device")
-    ap.add_argument("--search-trace", default=None, help="--search full: a file of one JSON line per decision as it is taken")
+    ap.add_argument("--delay", type=float, default=None,
+                    help="--end-to-end: launch's --delay in seconds, in fights and out of them, with the advisor and its hints on")
+    ap.add_argument("--search-recipe", default=None, help="--search full, lite: the recipe (launch's flag)")
+    ap.add_argument("--search-torch-dir", default=None, help="--search full, lite: the torch checkpoints' directory (launch's flag)")
+    ap.add_argument("--search-device", default="auto", help="--search full, lite: auto (cuda, else mps, else cpu) or a torch device")
+    ap.add_argument("--search-plain", action=argparse.BooleanOptionalAction, default=None, help="--search full, lite: launch's flag")
+    ap.add_argument("--search-trace", default=None, help="--search full, lite: a file of one JSON line per decision as it is taken")
     ap.add_argument("--ban", default="", help="banned cards (launch's flag: sts_bridge.ban)")
-    ap.add_argument("--search", default="off", choices=["off", "combat", "all", "default", "full"],
+    ap.add_argument("--search", default="off", choices=["off", "combat", "all", "default", *SEARCHES],
                     help="the play-time search (sts_bridge.search; default off here; default: the network's own trained setting)")
     ap.add_argument("--search-k", type=int, default=None)
     ap.add_argument("--search-beta", type=float, default=None)
@@ -1548,8 +1580,10 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--policy net needs one or more MODEL_DIRs")
     if args.policy != "net" and (args.models or args.search != "off"):
         ap.error(f"--policy {args.policy} plays no network: leave out MODEL_DIR and --search")
-    if args.end_to_end and (args.record or args.search != "off" or args.seek_keys):
-        ap.error("--end-to-end plays the agent's own loop: no --record, --search or --seek-keys")
+    if args.end_to_end and (args.record or args.search not in ("off", *SEARCHES) or args.seek_keys):
+        ap.error("--end-to-end plays the agent's own loop: no --record or --seek-keys, and --search full or lite alone")
+    if args.delay is not None and not args.end_to_end:
+        ap.error("--delay is the agent's own loop's: with --end-to-end")
     if args.policy == "net" and args.character:
         from sts_bridge.net import export_character
 
@@ -1562,12 +1596,10 @@ def main(argv: list[str] | None = None) -> int:
         search = {"search": None if args.search == "default" else args.search, "k": args.search_k, "beta": args.search_beta,
                   "macro_beta": args.search_macro_beta, "max_plies": args.search_max_plies,
                   "macro_max_plies": args.search_macro_max_plies, "procs": args.search_procs, "seed": args.search_seed}
-        if args.search == "full":  # (run this module with the interpreter that has torch: launch's --search-python)
-            from sts_bridge.gamedir import repo_root
-            from sts_bridge.search_torch import full_job
-
-            search["full"] = {**full_job(repo_root(), args.search_torch_dir, args.search_recipe, args.search_device),
-                              "search_trace": args.search_trace}
+        if args.search in SEARCHES:  # (run this module with the interpreter that has torch: launch's --search-python)
+            search.update(torch=(args.search_torch_dir, args.search_recipe, args.search_device), trace=args.search_trace, plain=args.search_plain)
+            for m in args.models:
+                _torch_job(m, search)  # (what is missing is said before a game)
             if args.max_seconds is None:
                 args.max_seconds = 24 * 3600.0
     if args.max_seconds is None:
@@ -1589,7 +1621,7 @@ def main(argv: list[str] | None = None) -> int:
     stop = "act_end" if args.act else "none"
     character = args.character or "ironclad"
     jobs = [(m, int(a), int(rng.integers(0, 1 << 63)), stop, args.max_decisions, args.max_seconds, final_act,
-             args.seek_keys, search, args.policy, character, args.end_to_end, banned)
+             args.seek_keys, search, args.policy, character, args.end_to_end, banned, args.delay)
             for m in (args.models if args.policy == "net" else [None]) for a in args.ascension.split(",") for _ in range(args.n)]
     rows = []
     with ProcessPoolExecutor(args.procs) as ex:

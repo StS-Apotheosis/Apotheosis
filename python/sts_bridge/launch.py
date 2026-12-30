@@ -22,9 +22,9 @@ One game launch per run: the profile is rewritten before every launch (``gamedir
 or a prefix ``PREFIX.{json,npz}``; a relative path is the caller's cwd's) is resolved to an absolute
 path before the game starts, since the agent runs in the game's directory (`net.resolve_model`); by
 default the class's entry of the table ``networks.json`` (`sts_bridge.networks`; a new default: notes/operations.md "A new
-default"). The Ironclad's, pi3c10, plays greedily: only its policy was fit, so the bridge refuses its search by name
-(`search.UNTRAINED_CRITICS`) and the launch line says so; the Silent's plays greedily too (her trained search is unported). A
-missing export fails at once, the default's naming the ``rclone copy`` that fetches it.
+default"). The Ironclad's, rd9, plays greedily: only its policy was fit, so the bridge refuses its search by name
+(`search.UNTRAINED_CRITICS`) and the launch line says so; the Silent's plays greedily too (her trained search is unported). ``--search full`` and ``--search lite`` (`sts_bridge.search_torch`)
+play the entry's own torch checkpoints. A missing export fails at once, the default's naming the ``rclone copy`` that fetches it.
 
 **The win-probability display** (`sts_bridge.wtrack`; ``--w-model``): at each map selection screen the agent
 evaluates a W fit's network (P(the run kills the Heart) under the play it was fit to: the table's ``w`` beside the
@@ -102,8 +102,9 @@ the reply took: ``--recover-check-polls N`` gives it more than the five of the d
 Neow's choice) in its folder's ``saves/`` (``floor03_enter_monster.autosave``, ``floor03_after_fight_monster.autosave``, ...,
 and ``index.json``: each copy's floor, act, kind, room, HP and gold; a resumed run's folder starts with the saves
 before its join, copied from the run it resumed: `inherited_checkpoints`). ``--resume RUN_DIR --floor N [--after-fight]``
-plays on from such a copy, ``--resume-save FILE`` from any save file of the game (an Ironclad's standard run): launch
-puts the save where the game reads it (``saves/IRONCLAD.autosave``, after the folder's wipe), the bridge mod presses the
+plays on from such a copy, ``--resume-save FILE`` from any save file of the game (a standard run of the Ironclad's or the
+Silent's: `saves.resumable`; the save's class picks the network, and ``--character`` or ``--model`` of another is refused): launch
+puts the save where the game reads it (``saves/IRONCLAD.autosave``, ``saves/THE_SILENT.autosave``, after the folder's wipe), the bridge mod presses the
 main menu's Continue once (``-Dselfsts.continue=on``), and the agent joins the loaded run (the job's ``attach``: the
 shadow adopts the game's state through the recovery's wire, `agent._play`'s docs), then plays or advises as ever. The
 seed, the ascension and the final act are the save's (``--seed``, ``--ascension``, ``--act1``, ``--act3-only``,
@@ -141,6 +142,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import signal
 import socket
 import subprocess
@@ -156,13 +158,16 @@ from . import ban, gamedir, networks, rngfix, seeds
 TIMEOUT = {"act": 600.0, "run": 10800.0}
 # The default --timeout under --advise (a human plays at their own pace).
 ADVISE_TIMEOUT = 43200.0
-# The default --timeout under --search full (one A20 heart run took ~67 min of search on an M1 Max's GPU; the CPU is slower).
+# The default --timeout under --search full and lite (one A20 heart run took ~67 min of search on an M1 Max's GPU; the CPU is slower).
 SEARCH_FULL_TIMEOUT = 86400.0
 # The default --idle-timeout (`IdleWatch`): no engine input for this long and the game is closed (the user, 2026-12-24: a
-# stream's loop starts the next run only once the game is gone). A decision takes well under a second without the search; the
-# full search's slowest in a whole run on an M1 Max was 87 s; on a CPU it is several times slower, how much was not measured.
+# stream's loop starts the next run only once the game is gone). A decision takes well under a second without the search. With it
+# the Silent's hardest take long (2026-12-30): in 512 of her lite runs with the race the longest was 1.34M simulated moves, 2 minutes on an RTX
+# 4070, 17 on an M1 Max, 24 on a GTX 1660 Super with the plain passes, and over an hour on an M1 with a quarter of the Max's GPU, where
+# one lite run in fifty has a decision over 30 minutes. So the longer limit wherever the search is not on an NVIDIA card's fast
+# passes (`idle_limit`).
 # The longest wait by design, Secret Portal's gate without the mod's `portal_open` (above), is about 5 minutes.
-IDLE_TIMEOUT = {"greedy": 600.0, "search": 1800.0, "search_cpu": 7200.0}
+IDLE_TIMEOUT = {"greedy": 600.0, "search": 1800.0, "search_slow": 7200.0}
 
 # The advisor's style file, relative to the checkout's root (optional; `sts_bridge.advisor`): read again whenever it
 # changes, so the marks' look can be tuned while the game runs.
@@ -187,10 +192,9 @@ def fetch_line(r2: str, path: Path) -> str:
     return f"it ships with the release at {path}: clone or download the release again (README.md)"
 
 
-def model_path(spec: str | None, cwd: Path | None = None, character: str = "ironclad", full: bool = False) -> str:
+def model_path(spec: str | None, cwd: Path | None = None, character: str = "ironclad") -> str:
     """``--model`` as the absolute path the job carries (`net.resolve_model`; the default
-    ``character``'s entry of `NETWORKS` in this checkout; ``full``: the one ``--search full`` plays). Raises SystemExit with
-    what to do when it is missing or the class has none, and
+    ``character``'s entry of `NETWORKS` in this checkout). Raises SystemExit with what to do when it is missing or the class has none, and
     on a W fit's export (``w_fit``: the display's network, ``--w-model``)."""
     from .net import model_files, resolve_model
 
@@ -211,7 +215,7 @@ def model_path(spec: str | None, cwd: Path | None = None, character: str = "iron
             raise SystemExit(f"--model {spec}: {what} (agent.json's w_fit: its W is a win probability, its policy "
                              f"heads were never fit): pass it as {opt}")
         return str(path)
-    net = NETWORKS.full() if full else NETWORKS.of_class(character)
+    net = NETWORKS.of_class(character)
     if net is None:
         raise SystemExit(f"no network plays the {character} yet (networks: {', '.join(sorted(NETWORKS.default))}); pass --model")
     path = gamedir.repo_root() / net.model
@@ -333,7 +337,7 @@ def search_spec(value: str) -> str:
 
     if not value.strip():
         raise argparse.ArgumentTypeError("an empty --search: off, combat, all or a --search-kinds value")
-    if value not in ("off", "full"):  # (full: the trainer's own search, `search_torch`)
+    if value not in ("off", *networks.SEARCHES):  # (full, lite: the trainer's own search, `search_torch`)
         try:
             parse_kinds(value, list(KIND_NAMES))
         except ValueError as e:
@@ -349,27 +353,24 @@ def search_job(model: str, args) -> dict:
     from .net import model_files
     from .search import configure, unsearchable
 
-    if args.search == "full":
-        # The full-strength search by the trainer's own code (`search_torch`): the recipe and the torch checkpoints, the
-        # interpreter that has torch (`agent_command`'s ``python``); the numpy search's knobs do not apply.
-        from .search_torch import full_job, torch_python
+    if args.search in networks.SEARCHES:
+        # The search by the trainer's own code (`search_torch`): the network's torch checkpoints and recipe (its entry's ``search``),
+        # the interpreter that has torch (`agent_command`'s ``python``); the numpy search's knobs do not apply. The shadow reads
+        # the export, so an export without such an entry would pair a network with another's checkpoints.
+        from .search_torch import torch_job, torch_python
 
         root = gamedir.repo_root()
-        out = {**full_job(root, args.search_torch_dir, args.search_recipe, args.search_device), "search_seed": args.search_seed,
+        net = NETWORKS.of(model, root)
+        if net is None or net.search is None:
+            have = ", ".join(f"{n.name} (the {n.character})" for n in NETWORKS.entries.values() if n.search)
+            raise ValueError(f"--search {args.search} plays a network's own torch checkpoints, and {Path(model).name} has none "
+                             f"(networks.json): {have or 'no network'} can; drop --model for the default network")
+        out = {**torch_job(root, net, args.search, args.search_torch_dir, args.search_recipe, args.search_device), "search_seed": args.search_seed,
                "search_python": str(Path(args.search_python).absolute() if args.search_python else root / torch_python()),
-               "search_ahead": not getattr(args, "no_search_ahead", False)}
-        # The search plays its own torch checkpoints (`networks.Networks.search_full`'s): the shadow reads --model's export,
-        # so another --model would pair a network with the observations of another.
-        if getattr(args, "model", None):
-            from .net import resolve_model
-
-            full = NETWORKS.full()
-            paired = gamedir.repo_root() / full.model
-            if not paired.exists() or os.path.realpath(resolve_model(args.model)) != os.path.realpath(resolve_model(paired)):
-                raise ValueError(f"--search full plays the network {full.name}'s own checkpoints ({full.model}): drop --model "
-                                 f"{args.model}")
+               "search_ahead": not getattr(args, "no_search_ahead", False),
+               **({} if getattr(args, "search_plain", None) is None else {"search_plain": args.search_plain})}
         if not Path(out["search_python"]).exists():
-            raise ValueError(f"--search full runs the agent with an interpreter that has torch, and {out['search_python']} is not "
+            raise ValueError(f"--search {args.search} runs the agent with an interpreter that has torch, and {out['search_python']} is not "
                              "there: `UV_PROJECT_ENVIRONMENT=.venv-torch uv sync --group bridge-torch` in the checkout (its own "
                              "environment: the main .venv stays torch-free), or --search-python PATH")
         return out
@@ -398,9 +399,9 @@ def search_job(model: str, args) -> dict:
 
 def search_line(search: dict) -> str:
     """The launch line's words on the search."""
-    if search.get("search") == "full":
-        return (f", search full (the trainer's own search in torch on {search.get('search_device')}: recipe "
-                f"{search.get('search_recipe')}; slow: seconds to minutes a decision)")
+    if search.get("search") in networks.SEARCHES:
+        return (f", search {search['search']} (the trainer's own search in torch on {search.get('search_device')}: recipe "
+                f"{search.get('search_recipe')}; {search.get('search_time')})")
     if search.get("search") == "off":
         return ", search off" + (f" (its trained search cannot run in the bridge: {search['search_refused']})"
                                  if search.get("search_refused") else "")
@@ -468,7 +469,7 @@ def agent_command(job: Path, python: str | None = None) -> str:
     Rosetta) and a translated process's children prefer x86_64, while the agent's Python and the engine's native
     module are arm64: there it starts through ``/usr/bin/arch -arm64``; elsewhere (an Intel Mac, Linux, Windows) as
     it is."""
-    # (``python``: --search full's interpreter, with torch)
+    # (``python``: the interpreter with torch of --search full and lite)
     agent = f"{command_path(python or sys.executable)} -m sts_bridge.agent {command_path(job)}"
     if sys.platform == "darwin" and platform.machine() == "arm64":
         return f"/usr/bin/arch -arm64 {agent}"
@@ -477,13 +478,13 @@ def agent_command(job: Path, python: str | None = None) -> str:
 
 # The line `search_torch.check` ends with when the search is ready (anything else is a failed check: an interpreter
 # whose own sts_bridge has no check would exit 0 and say nothing).
-SEARCH_READY = "search full: ready"
+SEARCH_READY = tuple(f"search {name}: ready" for name in networks.SEARCHES)
 
 
 def agent_env(game: Path, root: Path, rng_fix: bool, environ: dict | None = None) -> dict:
     """The environment the game runs in, and so the agent it starts: `gamedir.game_env`, the RNG Fix mode's variable
     (`rngfix.ask`: the resolved flag, `resolve_rng_fix`, is the launch's whole word on it) and this checkout's ``python/`` first on ``PYTHONPATH``
-    (the agent's code is the checkout's, whichever interpreter runs it). The full search's check runs in it too."""
+    (the agent's code is the checkout's, whichever interpreter runs it). The search's check (`search_check`) runs in it too."""
     env = gamedir.game_env(game, environ)
     rngfix.ask(env, rng_fix)
     env["PYTHONPATH"] = str(root / "python") + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
@@ -491,9 +492,9 @@ def agent_env(game: Path, root: Path, rng_fix: bool, environ: dict | None = None
 
 
 def search_check(job: Path, python: str | None, env: dict | None = None, timeout: float = 900.0) -> tuple[bool, str]:
-    """``--search full``'s check before the game starts: `search_torch.check` run by the search's interpreter (``python``,
+    """The check of ``--search full`` and ``--search lite`` before the game starts: `search_torch.check` run by the search's interpreter (``python``,
     the one with torch; None: this one) on the agent's job file, in the agent's environment (``env``: `agent_env`).
-    (True, the line to show: `SEARCH_READY`'s) or (False, why: the error's text, its traceback's tail)."""
+    (True, the line to show: one of `SEARCH_READY`'s) or (False, why: the error's text, its traceback's tail)."""
     try:
         r = subprocess.run([python or sys.executable, "-m", "sts_bridge.search_torch", "--check", str(job)],
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, env=env)
@@ -563,7 +564,8 @@ LAUNCH_CLASS = "selfsts.launch.Launch"
 
 
 def jvm_command(files: gamedir.GameFiles, game: Path, overlay_port: int | None, open_portal: bool = False,
-                autoplay: bool = True, rng_fix: bool = False, continue_save: bool = False, hints: bool = True) -> list[str]:
+                autoplay: bool = True, rng_fix: bool = False, continue_save: bool = False, hints: bool = True,
+                panels: dict | None = None, animation_speed: float = 1.0) -> list[str]:
     """The game's JVM command: the game's own Java by its path, ModTheSpire's jar and the launcher's on the class path,
     and the launcher (`LAUNCH_CLASS`) told where the game's jar and the game folder's ``mods/`` are: it sets
     ModTheSpire's ``Loader.STS_JAR`` and ``Loader.MOD_DIR`` and calls ``Loader.main`` with the arguments after
@@ -571,7 +573,9 @@ def jvm_command(files: gamedir.GameFiles, game: Path, overlay_port: int | None, 
     folder (`gamedir`). The profile's home redirected (`gamedir`), the overlay's port when a panel needs it, Secret Portal's
     gate open (``open_portal``: the bridge mod's `PortalGatePatch`, version 8), and the run starting with the
     human playing (``autoplay`` off: the bridge mod's `Advisor`, version 13; ``--advise``), the network's hints hidden
-    (``hints`` off: `Advisor`, version 26; ``--no-hints``), and the main menu's
+    (``hints`` off: `Advisor`, version 26; ``--no-hints``), the log and the deck panel as the last run left them (``panels``: ``log`` and
+    ``deck``, each shown or not where it is named, the mod's own default elsewhere; version 27), how fast the fights go
+    (``animation_speed``: `AnimationSpeed`, version 31; ``--animation-speed``), and the main menu's
     Continue pressed once (``continue_save``: `CONTINUE_PROPERTY`, the bridge mod's `ContinuePress`, version 23; a
     resumed run, whose save launch put in the game folder's ``saves/``). Every path by `jvm_path`
     (ValueError where Windows' Java cannot read one; the paths exist by then: `gamedir.prepare` ran). On Windows also
@@ -589,6 +593,8 @@ def jvm_command(files: gamedir.GameFiles, game: Path, overlay_port: int | None, 
         *(["-Dselfsts.portal=open"] if open_portal else []),
         *([] if autoplay else ["-Dselfsts.autoplay=off"]),
         *([] if hints else ["-Dselfsts.hints=off"]),
+        *(f"-Dselfsts.{k}={'on' if shown else 'off'}" for k, shown in (panels or {}).items()),
+        *([f"-Dselfsts.animation.speed={animation_speed}"] if animation_speed != 1.0 else []),
         *([CONTINUE_PROPERTY] if continue_save else []),
         "-cp",
         f"{jvm_path(files.modthespire)}{os.pathsep}{jvm_path(files.launcher)}",
@@ -618,6 +624,8 @@ def with_canon_fields(cmd: list[str], path: Path) -> list[str]:
 # The bridge mod's first version that presses the main menu's Continue under ``-Dselfsts.continue=on`` (its
 # ``ContinuePress``): a resumed run (``--resume``, ``--resume-save``) needs it.
 RESUME_MOD_VERSION = 23
+# The same for a class other than the Ironclad: before it the mod looked for the Ironclad's save alone.
+RESUME_ANY_MOD_VERSION = 31
 # The JVM property that has the bridge mod press Continue once at the main menu (a resumed run).
 CONTINUE_PROPERTY = "-Dselfsts.continue=on"
 
@@ -655,9 +663,9 @@ def picked(ap: argparse.ArgumentParser, args: argparse.Namespace) -> argparse.Na
     """``--resume`` with no RUN_DIR: the run and the save chosen in the terminal (`sts_bridge.picker.choose`), parsed
     into ``args`` as the command line's own ``--resume RUN_DIR --floor N [--after-fight]`` or ``--resume-save FILE``
     would be (so every rule of theirs holds: `resume_refusal`, `resolve_rng_fix`); Neow's row of a run with no save at
-    floor 0 is a new run of its seed (``--seed SEED --ascension A``, ``--act3-only``, ``--rng-fix`` and ``--ban`` as the
-    run played), where ``--rng-fix``, ``--no-rng-fix`` or ``--ban`` on the command line still wins, as over a resumed
-    run's record.
+    floor 0 is a new run of its seed (``--seed SEED --ascension A``, ``--character``, ``--act3-only``, ``--rng-fix`` and
+    ``--ban`` as the run played), where ``--character``, ``--rng-fix``, ``--no-rng-fix`` or ``--ban`` on the command line
+    still wins, as over a resumed run's record (a resume's ``--character`` must be the save's: `main`).
     Exits 0 when the player quits the lists, 2 when there is nothing to resume."""
     if args.floor is not None or args.after_fight:
         ap.error("--floor and --after-fight go with --resume RUN_DIR (--resume alone lists the runs to choose from)")
@@ -679,8 +687,10 @@ def picked(ap: argparse.ArgumentParser, args: argparse.Namespace) -> argparse.Na
         print("[launch] no save chosen: nothing launched", flush=True)
         raise SystemExit(0)
     print(f"[launch] chosen: {picker.command_line(picker.shown(chosen))}", flush=True)
-    given, banned, args.resume = args.rng_fix, args.ban, None
+    given, banned, character, args.resume = args.rng_fix, args.ban, args.character, None
     args = ap.parse_args(chosen, namespace=args)
+    if character is not None:
+        args.character = character
     if given is not None:
         args.rng_fix = given
     if banned is not None:
@@ -909,11 +919,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                              "holds a copy of the game's save at each floor): --floor N picks the save at that floor's "
                              "room entry, with --after-fight the one after its fight (the reward screen). The seed, the "
                              "ascension and the final act are the save's. RUN_DIR may also be a run's folder of the Run "
-                             "Resumer mod's saves (runresumer/IRONCLAD/<the run's timestamp>/ in the game's folder: room "
-                             "entries only). Needs the bridge mod's version 23")
+                             "Resumer mod's saves (runresumer/IRONCLAD/<the run's timestamp>/ in the game's folder, "
+                             "THE_SILENT/ for the Silent: room entries only). The character is the save's. Needs the bridge "
+                             "mod's version 23 (a Silent run: 31)")
     resume.add_argument("--resume-save", default=None, metavar="FILE",
-                        help="play on from any save file of the game (saves/IRONCLAD.autosave, or a copy of one, such as Run "
-                             "Resumer's per-floor copies): the run as the save left it. Needs the bridge mod's version 23")
+                        help="play on from any save file of the game (saves/IRONCLAD.autosave, saves/THE_SILENT.autosave, or a "
+                             "copy of one, such as Run Resumer's per-floor copies): the run as the save left it, with its "
+                             "character. Needs the bridge mod's version 23 (a Silent run: 31)")
     ap.add_argument("--floor", type=int, default=None, help="with --resume: the floor to play on from")
     ap.add_argument("--after-fight", action="store_true",
                     help="with --resume: the save after the floor's fight (its reward screen), not the one at its entry")
@@ -932,7 +944,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--idle-timeout", type=float, default=None, metavar="SECONDS",
                     help="close the game when nothing has been played for this long, a frozen game say, however long the run "
                          f"has been (default {IDLE_TIMEOUT['greedy']:.0f}; {IDLE_TIMEOUT['search']:.0f} with a --search, "
-                         f"{IDLE_TIMEOUT['search_cpu']:.0f} where --search full runs on the CPU; 0: never). Off while you play "
+                         f"{IDLE_TIMEOUT['search_slow']:.0f} where --search full or lite runs on a Mac, the CPU or a GTX card; 0: never). Off while you play "
                          "(P, --advise); with --keep-open the launch ends and the game stays")
     ap.add_argument("--keep-open", action="store_true", help="leave the game running after the result")
     ap.add_argument("--verbose-game-log", action="store_true",
@@ -951,15 +963,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                          "either way and stops the run at the first difference")
     ap.add_argument("--pause", type=float, default=0.0,
                     help="seconds to hold card choice screens and potion uses on screen (for watching)")
-    ap.add_argument("--delay", type=float, default=0.0, metavar="SECONDS",
-                    help="while the network plays, at least this many seconds between its actions (for watching; "
-                         "default 0: as fast as the game takes them). In the game window [ and ] make it slower and "
-                         "faster (0, 0.25, 0.5, 1, 2 s; the bridge mod's version 22). Your own moves are never delayed; "
-                         f"a slowed-down run gets the --advise timeout ({ADVISE_TIMEOUT:.0f} s)")
-    ap.add_argument("--macro-delay", type=float, default=0.0, metavar="SECONDS",
+    ap.add_argument("--delay", type=float, default=None, metavar="SECONDS",
+                    help="while the network plays, at least this many seconds between its actions in a fight, and each of its "
+                         "decisions out of combat up that long, unless --macro-delay sets those (for watching; default: what the "
+                         "control panel was left at in the last run, 0 at first: as fast as the game takes them). In the game "
+                         "window the control panel's sliders set both (0, 0.25, 0.5, 1, 2 s; the bridge mod's version 27), and [ "
+                         "and ] the fights'. Your own moves are never delayed; a slowed-down run gets the --advise timeout "
+                         f"({ADVISE_TIMEOUT:.0f} s)")
+    ap.add_argument("--macro-delay", type=float, default=None, metavar="SECONDS",
                     help="while the network plays, each of its decisions out of combat (a reward, the map, an event, a shop, a "
-                         "campfire) stays up at least this long before it acts (for watching and recording; default 0). It "
-                         "slows no fight; with --delay too, the longer wait of the two applies out of combat")
+                         "campfire) stays up at least this long before it acts (for watching and recording; default: --delay's "
+                         "where that is given, else what the control panel was left at). It slows no fight")
     ap.add_argument("--window", type=window_spec, default=None, metavar="WxH",
                     help="the game window's size, 16:9 (e.g. 1600x900); it is remembered: later launches keep it, as they "
                          "keep a 16:9 size chosen in the game's own settings; 'default' goes back to the pinned "
@@ -967,6 +981,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--fullscreen", action="store_true",
                     help="the game in full screen, at the screen's own size, for this launch (the window's size is kept for "
                          "the next one); quit the game or let the run end to leave it")
+    ap.add_argument("--language", type=str.lower, choices=gamedir.LANGUAGES, default="eng",
+                    help="the game's language: eng, zhs (simplified Chinese) or zht (traditional Chinese); the panels in the "
+                         "game window follow it. The bot plays the same in each")
     ap.add_argument("--fps", type=int, default=None,
                     help="the game's frame cap (vsync off); 10 matches the engine's tick (default: the profile's 60)")
     ap.add_argument("--summary", action=argparse.BooleanOptionalAction, default=True,
@@ -975,6 +992,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                     help="open Secret Portal's 800 s playtime gate in the game, as the simulator assumes (the bridge "
                          "mod's version 8; no hold on the Act-3 map); --no-open-portal keeps the game's gate and "
                          "the hold")
+    ap.add_argument("--animation-speed", type=float, default=None, metavar="SPEED",
+                    help="how fast the fights go, everything in them together: 1 is the game's own pace, 1.5 half as fast again, at "
+                         f"most {gamedir.ANIMATION_SPEED_MAX:g}. Maps, rewards and shops keep their pace. The control panel's slider "
+                         "moves it in the game, to 2 at most. Default: where the slider was left, 1 at first")
     ap.add_argument("--rng-fix", action=argparse.BooleanOptionalAction, default=None,
                     help="play with the RNG Fix mod (game.json's \"rngfix\": its rngFix.jar): the game loads it, and "
                          "the shadow engine seeds its random streams as the mod does (sts_engine::rng::fix). Off by "
@@ -990,9 +1011,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                     help="with --policy net: the play-time search (sts_bridge.search: the trainer's lookahead with the numpy "
                          "network on copies of the shadow's env): combat (the four in-combat decision kinds), all (every "
                          "kind but MATCH_GAME: Match and Keep is never searched, and naming it is refused), off, or any "
-                         "--search-kinds value (kind names, -KIND removing one: all,-SHOP); or full: the full-strength "
-                         "search by the trainer's own code in torch (sts_bridge.search_torch; --search-recipe, "
-                         "--search-torch-dir, --search-python, --search-device; slow). "
+                         "--search-kinds value (kind names, -KIND removing one: all,-SHOP); or full, the full-strength "
+                         "search by the trainer's own code in torch, or lite, the same search made cheaper (sts_bridge.search_torch; "
+                         "--search-recipe, --search-torch-dir, --search-python, --search-device; the launch line says what a run costs). "
                          "Default: the network's own trained setting (its run's --search-kinds when it "
                          "trained with the search, else off)")
     ap.add_argument("--search-k", type=int, default=None,
@@ -1017,19 +1038,23 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                          "choices are the same, only the time differs)")
     ap.add_argument("--search-seed", type=int, default=0, help="the search's determinization seed (default 0)")
     ap.add_argument("--search-recipe", default=None,
-                    help="--search full: the recipe's search settings as JSON (critic_rows --search-kw's keys; default "
-                         "models/torch/recipe_full.json; its networks are --search-torch-dir's files, a V the file it names)")
+                    help="--search full, lite: the recipe's search settings as JSON (critic_rows --search-kw's keys; default "
+                         "the network's own in models/torch; its W is --search-torch-dir's file, a V the file it names)")
     ap.add_argument("--search-torch-dir", default=None,
-                    help="--search full: the directory of the torch checkpoints pi3c10.pt and Wp3c10.pt (default "
+                    help="--search full, lite: the directory of the network's two torch checkpoints (default "
                          "models/torch)")
     ap.add_argument("--search-python", default=None,
-                    help="--search full: the interpreter the agent runs with, one that has torch (default .venv-torch/bin/python "
+                    help="--search full, lite: the interpreter the agent runs with, one that has torch (default .venv-torch/bin/python "
                          "in the checkout, .venv-torch\\Scripts\\python.exe on Windows: its own environment, never the "
                          "main .venv)")
     ap.add_argument("--no-search-ahead", action="store_true",
-                    help="--search full: start each decision's search only once the game has reached it (default: while the game "
+                    help="--search full, lite: start each decision's search only once the game has reached it (default: while the game "
                          "still plays out the move before it; the moves are the same)")
-    ap.add_argument("--search-device", default="auto", help="--search full: auto (cuda, else mps, else cpu), or a torch device")
+    ap.add_argument("--search-plain", action=argparse.BooleanOptionalAction, default=None,
+                    help="--search full, lite on an NVIDIA card: the plain float32 passes in place of the fast ones (recorded CUDA graphs in "
+                         "half precision), some two to three times slower: for a driver the fast ones do not work with (the search falls back "
+                         "by itself where they fail). Default: fast on RTX cards, plain on the GTX 16 series; --no-search-plain: fast there too")
+    ap.add_argument("--search-device", default="auto", help="--search full, lite: auto (cuda, else mps, else cpu), or a torch device")
     ap.add_argument("--predict", action=argparse.BooleanOptionalAction, default=None,
                     help="the simulator's prediction of the run before the game starts, compared with the real run at "
                          "its end (default: off; it plays the whole run in the simulator first, and with the search it "
@@ -1059,7 +1084,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                     help="start the run with you playing (the advisor's key, P, gives it to the network); raises the "
                          f"default --timeout to {ADVISE_TIMEOUT:.0f} s")
     ap.add_argument("--hints", action=argparse.BooleanOptionalAction, default=True,
-                    help="while you play, show what the network would do (its marks and the panel's lines); --no-hints starts "
+                    help="show what the network would do on the cards, while you play and before its own moves; --no-hints starts "
                          "without them, so only the win probability is left (no spoilers: try --advise --no-hints). The T key "
                          "in the game window hides and shows them")
     ap.add_argument("--recover", action=argparse.BooleanOptionalAction, default=None,
@@ -1115,7 +1140,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ap.error("--recover-check-polls takes a count of polls (1 or more)")
     if args.timeout is None:
         args.timeout = ADVISE_TIMEOUT if args.advise else TIMEOUT["act" if args.act1 else "run"]
-        if args.search == "full":  # (a search run lasts hours on a slow device: fake_game's cap for it, 24 h)
+        if args.search in networks.SEARCHES:  # (a search run lasts hours on a slow device: fake_game's cap for it, 24 h)
             args.timeout = max(args.timeout, SEARCH_FULL_TIMEOUT)
     if args.idle_timeout is not None and not args.idle_timeout >= 0:
         ap.error("--idle-timeout takes a number of seconds (0: never)")
@@ -1134,7 +1159,8 @@ def idle_limit(given: float | None, job: dict, ready: str = "") -> float:
         return IDLE_TIMEOUT["greedy"]
     if job.get("predict"):
         return 0.0
-    return IDLE_TIMEOUT["search_cpu" if job["search"] == "full" and " on cpu " in ready else "search"]
+    slow = re.search(r" on (cpu|mps)\b|plain float32 passes", ready)  # (a device's number too, mps:0; `TorchPlayer.passes`)
+    return IDLE_TIMEOUT["search_slow" if job["search"] in networks.SEARCHES and slow else "search"]
 
 
 class IdleWatch:
@@ -1167,12 +1193,20 @@ class IdleWatch:
         return 0 < self.limit < self.idle
 
 
+def delays(delay: float | None, macro: float | None, kept: dict) -> tuple[float, float]:
+    """The run's two delays (a fight's, out of combat) from ``--delay``, ``--macro-delay`` (None: not given) and what the control
+    panel was left at (`gamedir.kept_controls`): ``--delay`` alone sets both, as before there were two."""
+    if macro is None:
+        macro = delay if delay is not None else kept.get("macro_delay", 0.0)
+    return delay if delay is not None else kept.get("delay", 0.0), macro
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     if args.rng_fix_recorded:
         print(f"[launch] the RNG Fix mod on: the run resumed played with it (its job.json); {RNG_FIX_OPT_OUT}", flush=True)
     # The RNG Fix mod (sts_bridge.rngfix: play only): no game starts on an engine that cannot follow it. (This
-    # interpreter's engine: the agent's own, another environment's under --search full, stops by itself and says so
+    # interpreter's engine: the agent's own, another environment's under --search full or lite, stops by itself and says so
     # in its result.)
     if args.rng_fix and not rngfix.compiled():
         what = "the RNG Fix mod (the resumed run's record)" if args.rng_fix_recorded else "--rng-fix"
@@ -1181,21 +1215,49 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     from .advisor import MAX_DELAY
 
-    if not 0.0 <= args.macro_delay <= MAX_DELAY:  # (NaN too)
-        print(f"[launch] --macro-delay {args.macro_delay}: seconds from 0 to {MAX_DELAY:g}", flush=True)
+    # What the player set in the game window in the last runs (`gamedir.CONTROLS_KEPT`), where the command line says nothing.
+    try:
+        kept_file = gamedir.game_files(gamedir.repo_root()).game_dir / gamedir.CONTROLS_KEPT
+        kept = gamedir.kept_controls(kept_file) if args.advisor and args.mode == "shadow" else {}  # (no panel: as before it)
+    except SystemExit:  # (no game files: said below, where they are needed)
+        kept_file, kept = None, {}
+    args.delay, args.macro_delay = delays(args.delay, args.macro_delay, kept)
+    if args.animation_speed is None:
+        args.animation_speed = kept.get("animation_speed", 1.0)
+    if not 1.0 <= args.animation_speed <= gamedir.ANIMATION_SPEED_MAX:  # (NaN too)
+        print(f"[launch] --animation-speed {args.animation_speed}: from 1 to {gamedir.ANIMATION_SPEED_MAX:g}", flush=True)
         return 2
     if not 0.0 <= args.delay <= MAX_DELAY:  # (NaN too)
         print(f"[launch] --delay {args.delay}: seconds from 0 to {MAX_DELAY:g}", flush=True)
         return 2
+    if not 0.0 <= args.macro_delay <= MAX_DELAY:  # (NaN too)
+        print(f"[launch] --macro-delay {args.macro_delay}: seconds from 0 to {MAX_DELAY:g}", flush=True)
+        return 2
     resume = None
     if args.resume or args.resume_save:
-        # A resumed run (`resume_save`): the seed, the ascension and the final act are its save's.
+        # A resumed run (`resume_save`): the seed, the ascension, the final act and the class are its save's.
+        from . import saves
+
         try:
             resume = resume_save(args)
         except (ValueError, OSError) as e:
             print(f"[launch] cannot resume: {e}", flush=True)
             return 2
         facts = resume["facts"]
+        played = saves.CLASSES[facts["class"]]
+        if args.character not in (None, played):
+            print(f"[launch] cannot resume: --character {args.character}, and the save is the {played}'s run (drop "
+                  "--character: a resumed run plays its save's)", flush=True)
+            return 2
+        args.character = played
+        if facts["room"] == "VictoryRoom" and not args.advise:
+            # The game's state holds nothing of that room's dialog (the Spire Heart's four clicks): said before the game starts.
+            how = (f"whose dialog the bot cannot read. Nothing is chosen there: resume from the next floor ({facts['floor'] + 1}, "
+                   "Act 4) instead, or add --advise and click through it yourself") if facts["door"] else (
+                   "where this run ends: it goes on to Act 4 only with the three keys"
+                   f"{'' if facts['final_act'] else ', and it was played without the final act'}. Resume from an earlier floor")
+            print(f"[launch] cannot resume: the save stands in the room after the Act 3 boss, {how}", flush=True)
+            return 2
         # (A save at floor 0 opens at Neow's dialog, which the engine's reader takes at both of its save points. An event
         # room's save is not refused either: a `?` room's roll is redone on load and may come out a fight or a shop, or an
         # event whose dialog the reader takes; one it does not take ends an autoplay run at the attach, `agent`'s
@@ -1213,11 +1275,7 @@ def main(argv: list[str] | None = None) -> int:
         from .net import export_character
 
         try:
-            full = args.search == "full"
-            if full and args.character not in (None, NETWORKS.full().character):
-                raise SystemExit(f"--search full plays the {NETWORKS.full().character} alone (its checkpoints are "
-                                 f"{NETWORKS.full().name}'s): the {args.character} plays without it")
-            model = model_path(args.model, character=args.character or "ironclad", full=full)
+            model = model_path(args.model, character=args.character or "ironclad")
         except SystemExit as e:
             print(f"[launch] {e}", flush=True)
             return 2
@@ -1226,6 +1284,10 @@ def main(argv: list[str] | None = None) -> int:
         except (OSError, ValueError) as e:
             print(f"[launch] --model {args.model or model}: cannot read its agent.json ({e})", flush=True)
             return 2
+        if resume is not None and args.character != character:
+            print(f"[launch] cannot resume: the save is the {args.character}'s run, and the network {Path(model).name} plays "
+                  f"the {character} (its agent.json's env_config.sts.character)", flush=True)
+            return 2
         if args.character not in (None, character):
             print(f"[launch] --character {args.character}: the network {Path(model).name} plays the {character} (its "
                   "agent.json's env_config.sts.character)", flush=True)
@@ -1233,10 +1295,6 @@ def main(argv: list[str] | None = None) -> int:
     else:  # not loaded: as given, absolute
         model = str(Path(args.model).absolute()) if args.model else str(gamedir.repo_root() / DEFAULT_MODEL)
         character = args.character or "ironclad"
-    if resume is not None and character != "ironclad":
-        print(f"[launch] cannot resume: the run would play the {character}, and resumed runs are the Ironclad's "
-              "(the save's class, the bridge mod's Continue)", flush=True)
-        return 2
     if args.policy == "net" and final_act and args.mode == "shadow":
         from .net import heart_run_refusal
 
@@ -1297,7 +1355,8 @@ def main(argv: list[str] | None = None) -> int:
         "fps": args.fps or 60,
         "pause": args.pause,
         "delay": args.delay,
-        **({"macro_delay": args.macro_delay} if args.macro_delay else {}),  # (left out at 0, as before)
+        "macro_delay": args.macro_delay,
+        **({"animation_speed": args.animation_speed} if args.animation_speed != 1.0 else {}),  # (a record: the game's timing alone)
         "actions": _actions(args.actions),
         "out": str(out),
     }
@@ -1350,6 +1409,8 @@ def main(argv: list[str] | None = None) -> int:
         job["advisor"] = True  # sts_bridge.advisor; left out under --no-advisor, the bridge as before
         job["advisor_port"] = port
         job["advisor_style"] = str(root / ADVISOR_STYLE)
+        if kept_file is not None:
+            job["controls_file"] = str(kept_file)  # (`advisor.Kept`: what the player sets in the game window)
     if w_model:
         job["w_model"] = w_model  # sts_bridge.wtrack (--w-model, or the default display's)
         job["w_port"] = port
@@ -1395,14 +1456,15 @@ def main(argv: list[str] | None = None) -> int:
     game = files.game_dir
     mod_jar = files.bridge_mod if os.environ.get("SELFSTS_MOD_JAR") else None
     if resume is not None:
-        # The jar the game will load (`gamedir.prepare` copies it in): a version older than 23 never presses Continue,
-        # and the run would wait at the main menu.
+        # The jar the game will load (`gamedir.prepare` copies it in): a version older than 23 (another class's save: 31)
+        # never presses Continue, and the run would wait at the main menu.
         got = gamedir.mod_version(mod_jar or files.bridge_mod)
-        if got is None or got < RESUME_MOD_VERSION:
+        need = RESUME_MOD_VERSION if character == "ironclad" else RESUME_ANY_MOD_VERSION
+        if got is None or got < need:
             print(f"[launch] cannot resume: the bridge mod {mod_jar or files.bridge_mod} is "
-                  f"{'older than version ' + str(RESUME_MOD_VERSION) if got is None else f'version {got}'}; a resumed run "
-                  f"needs version {RESUME_MOD_VERSION} (it presses the main menu's Continue): rebuild it with "
-                  "java/bridge-mod/build.sh", flush=True)
+                  f"{'older than version ' + str(RESUME_MOD_VERSION) if got is None else f'version {got}'}; a resumed run"
+                  f"{'' if character == 'ironclad' else f' of the {character}'} needs version {need} (it presses the main "
+                  "menu's Continue): rebuild it with java/bridge-mod/build.sh", flush=True)
             return 2
     if args.fullscreen or (advisor and not args.hints):
         # (An older jar would show the hints it was asked to hide, and cannot press a first-time tip's button on a screen
@@ -1415,20 +1477,20 @@ def main(argv: list[str] | None = None) -> int:
                   f"mod, and {mod_jar or files.bridge_mod} is {'an older one' if got is None else f'version {got}'}: rebuild it "
                   "with java/bridge-mod/build.sh", flush=True)
             return 2
-    agent_python = job.get("search_python")  # (--search full: the interpreter that has torch; None: this one)
+    agent_python = job.get("search_python")  # (--search full, lite: the interpreter that has torch; None: this one)
     spaced = spaced_path(agent_python or sys.executable, out / "job.json")
     if spaced:
         print(f"[launch] {spaced_message(spaced)}", flush=True)
         return 2
     agent = agent_command(out / "job.json", agent_python)
     ready = ""
-    if job.get("search") == "full":
-        # The full search built before the game starts, as the agent will build it (`search_torch.check`, in the search's
+    if (name := job.get("search")) in networks.SEARCHES:
+        # The search built before the game starts, as the agent will build it (`search_torch.check`, in the search's
         # own interpreter): a setup that cannot run it stops here, never a run that plays on without it.
-        print("[launch] --search full: checking the search (torch, the device, its networks) ...", flush=True)
+        print(f"[launch] --search {name}: checking the search (torch, the device, its networks) ...", flush=True)
         ok, line = search_check(out / "job.json", agent_python, env=agent_env(game, root, args.rng_fix))
         if not ok:
-            print(f"[launch] --search full cannot run, so the game does not start:\n{line}", flush=True)
+            print(f"[launch] --search {name} cannot run, so the game does not start:\n{line}", flush=True)
             return 2
         print(f"[launch] {line}", flush=True)
         ready = line
@@ -1437,11 +1499,11 @@ def main(argv: list[str] | None = None) -> int:
     sized = gamedir.prepare(game, files, agent, check_jar=args.check_jar, fps=args.fps, final_act=final_act,
                             mod_jar=mod_jar, window=pinned if args.window == "default" else args.window,
                             verbose=args.verbose_game_log, rng_fix=args.rng_fix,
-                            screen_shake=args.turn_on_screen_shake, **({"fullscreen": True} if args.fullscreen else {}))
+                            screen_shake=args.turn_on_screen_shake, **({"fullscreen": True} if args.fullscreen else {}),
+                            **({"language": args.language} if args.language != "eng" else {}))
     if resume is not None:
-        from . import saves
-
-        saves.place(resume["raw"], game)  # (after `prepare` emptied saves/: the name the game reads, slot 0)
+        # (After `prepare` emptied saves/: the name the game reads for the save's class, slot 0.)
+        saves.place(resume["raw"], game, resume["facts"]["class"])
 
     # The resolved flag (`resolve_rng_fix`: the flag, else a resumed run's record) is this launch's whole word on the RNG Fix mod: the bridge's variable goes into the game's environment
     # (and so the agent's and its workers') with the flag, and one left in the shell is removed without it. Only the
@@ -1449,7 +1511,9 @@ def main(argv: list[str] | None = None) -> int:
     env = agent_env(game, root, args.rng_fix)
     try:
         cmd = jvm_command(files, game, port, args.open_portal, autoplay=not args.advise, rng_fix=args.rng_fix,
-                          **({"continue_save": True} if resume is not None else {}), **({} if args.hints else {"hints": False}))
+                          **({"continue_save": True} if resume is not None else {}), **({} if args.hints else {"hints": False}),
+                          panels={k: kept[k] for k in ("log", "deck") if k in kept} if advisor else None,
+                          **({"animation_speed": args.animation_speed} if args.animation_speed != 1.0 else {}))
         if canon:
             cmd = with_canon_fields(cmd, out / CANON_FIELDS)
     except ValueError as e:
@@ -1474,9 +1538,10 @@ def main(argv: list[str] | None = None) -> int:
           f"{f' and from {Path(v_model).name} at each turn of a fight' if v_model else ''}"
           f"{f' ({v_note})' if v_note else ''}"
           f"{search_line(search) if search else ''}"
-          f"{', the advisor on (keys in the game window: P you play / the network plays, T its hints while you play, L the last rooms, C the deck)' if advisor else ''}"
+          f"{', the advisor on (keys in the game window: P you play / the network plays, T its hints, L the last rooms, C the deck, H the controls)' if advisor else ''}"
           f"{', starting with you playing' if args.advise else ''}"
           f"{', the hints hidden' if advisor and not args.hints else ''}"
+          f"{f', a pace of {args.delay:g} s in fights and {args.macro_delay:g} s out of them' if args.delay or args.macro_delay else ''}"
           f"{', full screen' if args.fullscreen else ''}"
           f"{', the recovery after losing track on' + (' under autoplay too' if recovery == 'always' else '') if recovery else ''}"
           f"{f', the mod state checked every {args.recover_check} decisions' if args.recover_check else ''}"

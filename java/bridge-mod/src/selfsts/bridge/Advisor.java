@@ -94,14 +94,28 @@ import java.util.List;
  * (faster), shown in the panel's title and reported on every message as {@code selfsts.delay} once adopted. The mod
  * only says: the agent waits.
  *
- * <p><b>The hints</b> (version 26): {@link #hintsShown}, whether the network's recommendation is drawn while the human
- * plays: its marks and its lines in the panel (a payload's {@code hint} says that its lines are one). A fourth key
- * ({@code -Dselfsts.hints.key}, default {@code T}, read while the human plays) hides and shows them, {@code
+ * <p><b>The hints</b> (version 26): {@link #hintsShown}, whether the network's recommendation is drawn: while the
+ * human plays, its marks and its lines in the panel (a payload's {@code hint} says that its lines are one). A fourth key
+ * ({@code -Dselfsts.hints.key}, default {@code T}) hides and shows them, {@code
  * -Dselfsts.hints=off} starts a run without them, and every message says it ({@code selfsts.hints}: the agent then
  * leaves the network's choice out of the log panel's rows too). The win probability stays: it is another panel.
+ * Since version 30 the key works whoever plays: while the network plays at a pace the agent sends its choice and its
+ * probabilities ahead of each command (a payload with {@code auto} and marks, no lines), drawn by the same rules until the
+ * command moves the game; a payload of the one who does not play is never drawn.
  *
- * <p><b>Render- and input-only.</b> Nothing of the game's is written: the hotkey flips this class's flag, the
- * drawing reads hitboxes and card positions. A failure turns the advisor's drawing off for the run.
+ * <p><b>The control panel</b> (version 27; {@link ControlPanel}): the same flags as checkboxes and sliders in the game
+ * window, where the payload's {@code controls} asks for it; a fifth key ({@code -Dselfsts.controls.key}, default {@code
+ * H}) hides and shows it. With it come {@link #macroDelay}, the pace of the decisions out of combat (adopted from the
+ * payload's {@code macro_delay}, moved by the panel's slider alone, reported as {@code selfsts.macro_delay}: {@link
+ * #delay} is then a fight's), and {@link #searchOn}, whether the agent may search ({@code selfsts.search}). The panel
+ * says who plays and names the keys, so this class's own panel no longer does and is not drawn while the network plays;
+ * with the panel hidden by its key the human's title names the keys as before. The deck panel starts hidden since then
+ * ({@code -Dselfsts.deck=on} shows it from the start, {@code -Dselfsts.log=off} and {@code -Dselfsts.controls=off} hide
+ * the others: the log and the deck panel as the last run left them, python/sts_bridge/gamedir.py's CONTROLS_KEPT; the control
+ * panel itself is shown at every start, the user, 2026-12-29).
+ *
+ * <p><b>Render- and input-only.</b> Nothing of the game's is written: the hotkeys and the control panel flip this class's
+ * flags, the drawing reads hitboxes and card positions. A failure turns the advisor's drawing off for the run.
  */
 public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber {
   public static final String AUTOPLAY_PROPERTY = "selfsts.autoplay";
@@ -118,12 +132,20 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
   public static final String LOG_KEY_PROPERTY = "selfsts.log.key";
   private static int logKey = Input.Keys.L;
   static String logKeyName = "L";
-  static volatile boolean logShown = true;
+  public static final String LOG_PROPERTY = "selfsts.log";
+  static volatile boolean logShown = !"off".equalsIgnoreCase(System.getProperty(LOG_PROPERTY, "on"));
   /** The deck panel's key ({@link DeckPanel}; {@code -Dselfsts.deck.key}, default {@code C}) and whether it is shown. */
   public static final String DECK_KEY_PROPERTY = "selfsts.deck.key";
   private static int deckKey = Input.Keys.C;
   static String deckKeyName = "C";
-  static volatile boolean deckShown = true;
+  public static final String DECK_PROPERTY = "selfsts.deck";
+  static volatile boolean deckShown = "on".equalsIgnoreCase(System.getProperty(DECK_PROPERTY, "off"));
+  /** The control panel's key ({@link ControlPanel}; {@code -Dselfsts.controls.key}, default {@code H}) and whether it is shown. */
+  public static final String CONTROLS_PROPERTY = "selfsts.controls";
+  public static final String CONTROLS_KEY_PROPERTY = "selfsts.controls.key";
+  private static int controlsKey = Input.Keys.H;
+  static String controlsKeyName = "H";
+  public static volatile boolean controlsShown = !"off".equalsIgnoreCase(System.getProperty(CONTROLS_PROPERTY, "on"));
   /** The hints' key ({@code -Dselfsts.hints.key}, default {@code T}) and whether they are drawn (class docs). */
   public static final String HINTS_PROPERTY = "selfsts.hints";
   public static final String HINTS_KEY_PROPERTY = "selfsts.hints.key";
@@ -136,6 +158,10 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
   static final float MAX_DELAY = 60.0F;
   /** The autoplay's delay in seconds: the agent's from its first payload, then the keys'; negative until adopted. */
   public static volatile float delay = -1.0F;
+  /** The pace of the network's decisions out of combat, in seconds (version 27: {@link #delay} is then a fight's); negative until adopted. */
+  public static volatile float macroDelay = -1.0F;
+  /** Whether the agent may search (version 27; the control panel's box, where the payload says the run can). */
+  public static volatile boolean searchOn = true;
   private static final int slowerKey = Input.Keys.LEFT_BRACKET;
   private static final int fasterKey = Input.Keys.RIGHT_BRACKET;
 
@@ -165,6 +191,8 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     LogPanel log;
     /** How to draw the deck panel ({@link DeckPanel}; version 15), or null: none. */
     DeckPanel.Style deck;
+    /** What the control panel says of the run ({@link ControlPanel}; version 27), or null: no panel. */
+    ControlPanel.Setup controls;
     final Color color = new Color(0.36F, 1.0F, 0.48F, 1.0F);
     final Color alt = new Color(0.36F, 1.0F, 0.48F, 1.0F);
     /** The colour of the win rate if an option is taken (the marks' second label, the panel's {@code win} segments). */
@@ -245,12 +273,101 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
         System.err.println("selfsts advisor: unknown key " + k + ", using T");
       }
     }
+    k = System.getProperty(CONTROLS_KEY_PROPERTY);
+    if (k != null && !k.trim().isEmpty()) {
+      int code = Input.Keys.valueOf(k.trim());
+      if (code > 0) {
+        controlsKey = code;
+        controlsKeyName = k.trim();
+      } else {
+        System.err.println("selfsts advisor: unknown key " + k + ", using H");
+      }
+    }
   }
 
   /** How to draw the deck panel (the latest payload's {@code deck}), or null: none sent, hidden by its key, or no agent. */
   static DeckPanel.Style deck() {
     Payload p = latest;
     return p == null || !deckShown || !live() ? null : p.deck;
+  }
+
+  /** Whether an agent that knows the control panel feeds the overlay: the panel then names the keys, shown or not. */
+  static boolean hasControls() {
+    Payload p = latest;
+    return p != null && p.controls != null && live();
+  }
+
+  /** What the control panel shows at this frame, or null: none asked for, hidden by its key, or no agent. */
+  static ControlPanel.State controls() {
+    Payload p = latest;
+    if (p == null || p.controls == null || !controlsShown || !live()) {
+      return null;
+    }
+    ControlPanel.State st = new ControlPanel.State();
+    st.autoplay = autoplay;
+    st.search = searchOn;
+    st.hints = hintsShown;
+    st.log = logShown;
+    st.deck = deckShown;
+    st.combat = delay;
+    st.macro = macroDelay;
+    st.speed = AnimationSpeed.now();
+    st.setup = p.controls;
+    st.advisorKey = keyName;
+    st.hintsKey = hintsKeyName;
+    st.logKey = logKeyName;
+    st.deckKey = deckKeyName;
+    st.controlsKey = controlsKeyName;
+    st.words = Words.now();
+    return st;
+  }
+
+  /** A press on one of the control panel's boxes: the flag its key flips (the hints whoever plays: set ahead of taking over). */
+  public static void toggle(ControlPanel.Id id) {
+    switch (id) {
+      case ADVISOR:
+        autoplay = !autoplay;
+        return;
+      case SEARCH:
+        searchOn = !searchOn;
+        return;
+      case HINTS:
+        hintsShown = !hintsShown;
+        return;
+      case LOG:
+        logShown = !logShown;
+        return;
+      case DECK:
+        deckShown = !deckShown;
+        return;
+      default:
+    }
+  }
+
+  /** One of the control panel's sliders at {@code stop} (one of {@link #DELAYS}, in seconds; of {@link AnimationSpeed#STOPS}). */
+  public static void slide(ControlPanel.Id id, float stop) {
+    if (id == ControlPanel.Id.COMBAT) {
+      delay = stop;
+    } else if (id == ControlPanel.Id.MACRO) {
+      macroDelay = stop;
+    } else if (id == ControlPanel.Id.SPEED) {
+      AnimationSpeed.set(stop);
+    }
+  }
+
+  /** {@code selfsts.panels} (version 27): which panels are shown, for the agent to remember between launches. */
+  static java.util.Map<String, Object> panels() {
+    java.util.LinkedHashMap<String, Object> m = new java.util.LinkedHashMap<>();
+    m.put("log", logShown);
+    m.put("deck", deckShown);
+    m.put("controls", controlsShown);
+    return m;
+  }
+
+  /** Whether the run can search and the control panel can switch it ({@code selfsts.search} is reported then alone). */
+  static boolean canSearch() {
+    Payload p = latest;
+    return p != null && p.controls != null && p.controls.search;
   }
 
   /** The log panel to draw (the latest payload's {@code log}), or null: none sent, hidden by its key, or no agent. */
@@ -296,7 +413,8 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     b.append(" | lines=").append(p.lines == null ? 0 : p.lines.size()).append(" color=").append(p.color.toString())
         .append(" labels=").append(p.labels).append(wins ? " win=" + p.win.toString() : "").append(p.lost ? " lost" : "").append(p.hint ? " hint" : "")
         .append(p.log == null ? "" : " log=" + p.log.rows.size())
-        .append(p.deck == null ? "" : " deck[" + p.deck.describe() + "]");
+        .append(p.deck == null ? "" : " deck[" + p.deck.describe() + "]")
+        .append(p.controls == null ? "" : " controls[" + p.controls.describe() + "]");
     return b.toString();
   }
 
@@ -354,6 +472,9 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
       if (o.has("deck")) {
         p.deck = DeckPanel.Style.parse(o.get("deck"));
       }
+      if (o.has("controls")) {
+        p.controls = ControlPanel.Setup.parse(o.get("controls"));
+      }
       if (o.has("style")) {
         JsonObject s = o.getAsJsonObject("style");
         if (s.has("color")) {
@@ -379,21 +500,27 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
           p.topLabel = s.get("top_label").getAsBoolean();
         }
       }
-      if (delay < 0.0F && o.has("delay") && o.get("delay").isJsonPrimitive()) {
-        try {
-          float d = o.get("delay").getAsFloat();
-          if (d >= 0.0F && d <= MAX_DELAY) {  // (NaN fails both)
-            delay = d;
-          }
-        } catch (RuntimeException notANumber) {
-          // (a delay that is no number costs the payload its delay alone)
-        }
+      if (delay < 0.0F) {
+        delay = seconds(o, "delay");
+      }
+      if (macroDelay < 0.0F) {
+        macroDelay = seconds(o, "macro_delay");
       }
       latest = p;
       receivedAt = System.nanoTime();
       return true;
     } catch (Exception ex) {
       return false;
+    }
+  }
+
+  /** A payload's delay {@code key} in seconds, or -1: none, or no number in range (it costs the payload that delay alone). */
+  private static float seconds(JsonObject o, String key) {
+    try {
+      float d = o.has(key) && o.get(key).isJsonPrimitive() ? o.get(key).getAsFloat() : -1.0F;
+      return d >= 0.0F && d <= MAX_DELAY ? d : -1.0F;  // (NaN fails both)
+    } catch (RuntimeException notANumber) {
+      return -1.0F;
     }
   }
 
@@ -442,13 +569,14 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
 
   /** A delay as the panel shows it: {@code 0 s}, {@code 0.25 s}, {@code 1 s}. */
   public static String delayText(float d) {
-    return (d == (float) Math.rint(d) ? String.valueOf((int) d) : String.valueOf(d)) + " s";
+    return Words.ENGLISH.seconds(d);
   }
 
   /**
    * The advisor panel's lines: the mode (this class's own flag, so the key answers at once), then the agent's lines
    * while its payload is of the same mode; once the agent has lost track, its lines alone. Null when no agent feeds
-   * the advisor.
+   * the advisor. Beside the control panel (class docs), which says who plays and names the keys: null while the network
+   * plays with nothing to say, and a title without keys while that panel is shown.
    */
   static List<HudOverlay.Line> panel() {
     Payload p = latest;
@@ -458,19 +586,26 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     if (p.lost && p.lines != null) {
       return p.lines;  // (the key still flips the flag, but nothing plays: the panel must not say autoplay)
     }
+    boolean controls = p.controls != null;
+    if (controls && autoplay && (p.lines == null || !p.auto)) {
+      return null;
+    }
     List<HudOverlay.Line> out = new ArrayList<>();
     HudOverlay.Line title = new HudOverlay.Line();
-    title.texts.add(autoplay ? "Autoplay" : "You play");
+    Words w = Words.now();
+    title.texts.add(autoplay ? w.autoplay : w.youPlay);
     title.colors.add(autoplay ? "title" : "adv");
-    title.texts.add("   " + keyName + (autoplay ? ": take over" : ": autoplay"));
-    title.colors.add("dim");
-    if (!autoplay) {
-      title.texts.add("   " + hintsKeyName + (hintsShown ? ": hide hints" : ": show hints"));
+    if (!controls || !controlsShown) {
+      title.texts.add("   " + keyName + (autoplay ? w.takeOver : w.toAutoplay));
       title.colors.add("dim");
+      if (!autoplay) {
+        title.texts.add("   " + hintsKeyName + (hintsShown ? w.hideHints : w.showHints));
+        title.colors.add("dim");
+      }
     }
     float d = delay;
-    if (autoplay && d >= 0.0F) {  // (the network's pace: said while it plays; with the hints' key the line would not fit)
-      title.texts.add("   [ ]: delay " + delayText(d));
+    if (!controls && autoplay && d >= 0.0F) {  // (the network's pace: said while it plays; with the hints' key the line would not fit)
+      title.texts.add("   [ ]: " + w.delay + " " + w.seconds(d));
       title.colors.add("dim");
     }
     out.add(title);
@@ -522,12 +657,15 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     selfsts.canon.Extras.observe(); // the recovery's side value shop_seen: every frame, whatever the advisor's state
     spots.clear();
     cardSpots.clear();
+    boolean inRun = CardCrawlGame.mode == CardCrawlGame.GameMode.GAMEPLAY && AbstractDungeon.player != null
+        && CardCrawlGame.dungeon != null && AbstractDungeon.currMapNode != null;
+    if (!inRun || !live()) {
+      HudOverlay.controlsGone(); // (no run on the screen, or nobody listening: the control panel takes no click)
+    }
     if (broken) {
       return;
     }
     try {
-      boolean inRun = CardCrawlGame.mode == CardCrawlGame.GameMode.GAMEPLAY && AbstractDungeon.player != null
-          && CardCrawlGame.dungeon != null && AbstractDungeon.currMapNode != null;
       if (inRun && live() && Gdx.input.isKeyJustPressed(key)) {
         autoplay = !autoplay;
       }
@@ -537,8 +675,13 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
       if (inRun && live() && Gdx.input.isKeyJustPressed(deckKey)) {
         deckShown = !deckShown;
       }
-      if (inRun && live() && !autoplay && Gdx.input.isKeyJustPressed(hintsKey)) {
+      if (inRun && live() && Gdx.input.isKeyJustPressed(hintsKey)) {
         hintsShown = !hintsShown;
+      }
+      boolean between = CardCrawlGame.mode == CardCrawlGame.GameMode.GAMEPLAY && AbstractDungeon.player != null
+          && CardCrawlGame.dungeon == null;  // (the title screen between two acts, where the panel is drawn too)
+      if ((inRun || between) && hasControls() && Gdx.input.isKeyJustPressed(controlsKey)) {
+        controlsShown = !controlsShown;
       }
       if (inRun && live() && delay >= 0.0F && Gdx.input.isKeyJustPressed(slowerKey)) {
         delay = slower(delay);
@@ -547,7 +690,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
         delay = faster(delay);
       }
       Payload p = latest;
-      if (!inRun || p == null || !live() || p.marks.isEmpty() || p.auto || autoplay) {
+      if (!inRun || p == null || !live() || p.marks.isEmpty()) {
         visible = false;
         return;
       }
@@ -562,7 +705,8 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
         visible = false;
         return;
       }
-      if (!hintsShown) {  // (after the reference is taken: hints shown again are held to the state they were made for)
+      // (After the reference is taken: hints shown again, by their key or by who plays, are held to the state they were made for.)
+      if (!hintsShown || p.auto != autoplay) {
         visible = false;
         return;
       }
@@ -590,7 +734,8 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
       return null;
     }
     return "seq=" + p.seq + " visible=" + visible + " spots=" + spots.size() + " cards=" + cardSpots.size()
-        + " log=" + HudOverlay.logDrawn + " deck=" + HudOverlay.deckDrawn + (broken ? " broken" : "");
+        + " log=" + HudOverlay.logDrawn + " deck=" + HudOverlay.deckDrawn
+        + " controls=" + (HudOverlay.controlsDrawn() ? 1 : 0) + (broken ? " broken" : "");
   }
 
   /**

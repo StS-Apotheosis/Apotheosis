@@ -20,8 +20,8 @@ the W path, exported by the same command as a W fit, ``agent.json``'s ``w_fit.ro
 same probability, P(the run kills the Heart) under one network's greedy play, **inside a fight**. Its target is one
 number a fight, shared by all its turns: 0 when the run dies there, 1 when the Heart dies, else W at the next map
 selection screen (the mean over 4 re-determinized continuations from the fight's last decision), so it speaks W's
-language and, beside the W it was fit to, the series is one quantity. **The default since 2026-11-20** is
-``vp_c10_1795162871``, pi3c10's own (vp_c7 resumed on pi3c10's games, its targets W(p3c10): the W beside it); from
+language and, beside the W it was fit to, the series is one quantity. **The default since 1.8.0** is
+``vp_rd9_o_1797683045``, rd9's own (its targets fw_rd9's); from 2026-11-20 ``vp_c10_1795162871``, pi3c10's own (vp_c7 resumed on pi3c10's games, its targets W(p3c10): the W beside it); from
 2026-11-18 ``vp_c7_1794985723``, pi3c7w's own (vp_pol resumed on pi3c7w's games, its targets W(p3c6)). Beside a
 W of another network's play it is not quite one quantity: the pair of pi3c6's W and pi3's vp_pol (the default for part
 of 2026-11-18) dipped about 1.3 points at each Act-1 fight's first turn; under vp_c7 Acts 1-2 are level (two fake-game
@@ -108,6 +108,13 @@ def pct(p: float) -> str:
     return f"{100.0 * p:.1f}%"
 
 
+def short(text: str) -> str:
+    """`pct`'s text for the panel beside its chart: ``100%`` for ``100.0%``, which is wider than its room (the mod's
+    `HudOverlay.renderW`: 118 units, of which ``Win 100.0%`` takes 120 to 125 and ``Win 97.3%`` under 110) and would be
+    drawn squeezed, its edges ragged (the user, 2026-12-30)."""
+    return "100%" if text == "100.0%" else text
+
+
 def yrange(ps, min_span: float = MIN_SPAN) -> tuple[float, float]:
     """The chart's y-range for the probabilities ``ps`` (module docs): ``(lo, hi)`` with ``hi - lo`` at least ``min_span``
     (widened about the middle of the series' own range), inside [0, 1]."""
@@ -167,14 +174,14 @@ def payload(points: list[dict], seq: int) -> dict:
     """The datagram's JSON object for the series ``points`` (`WTrack.points`; as sent: `thin`): ``w.p`` the probabilities
     in order (4 decimals), ``w.act`` each point's act (the overlay marks where it changes), ``w.lo``/``w.hi`` the y-range
     (`yrange`) and ``w.lo_text``/``w.hi_text`` its labels (whole percents, outward: ``lo``'s floor and ``hi``'s ceiling,
-    so they bracket the line), ``w.text`` the latest value (`pct`), ``w.label``."""
+    so they bracket the line), ``w.text`` the latest value (`pct`, `short`), ``w.label``."""
     points = thin(points)
     ps = [float(q["p"]) for q in points]
     lo, hi = yrange(ps)
     return {"v": PAYLOAD_VERSION, "seq": seq, "w": {
         "p": [round(p, 4) for p in ps], "act": [int(q["act"]) for q in points], "lo": round(lo, 4), "hi": round(hi, 4),
         # (rounded to 1e-6 first: 100 * 0.87 is 86.99999999999999)
-        "lo_text": f"{math.floor(round(100 * lo, 6))}%", "hi_text": f"{math.ceil(round(100 * hi, 6))}%", "text": pct(ps[-1]),
+        "lo_text": f"{math.floor(round(100 * lo, 6))}%", "hi_text": f"{math.ceil(round(100 * hi, 6))}%", "text": short(pct(ps[-1])),
         "label": LABEL}}
 
 

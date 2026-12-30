@@ -72,6 +72,7 @@ from .networks import PLAY_CAPS
 from .recover import decision_index, input_index  # noqa: F401 - the run's indexes across adoptions (re-exported)
 
 _MASK64 = (1 << 64) - 1
+KIND, FLOOR, MAP = 0, 3, 6  # scalars' decision kind and floor, and the kind MAP's code (frozen: crates/sts-env/src/schema.rs)
 
 
 # The env's episode of each place the shadow stops (the engine's protocol names).
@@ -208,7 +209,11 @@ class Shadow:
         self.cfg = env_config(ascension, env_base, stop, final_act, free_kill)
         content = self.cfg["sts"].get("content", "exact")
         self.env = EnvEpisode(self.cfg, self.seed_u64)
-        self._obs = self.env.observation()
+        # The observation at the run's last MAP decision: what W said before the fight that follows is read there
+        # (`sts_bridge.search_torch` "The pre-fight bound"), whoever played since and whether or not anything searched. None before
+        # the first, and after an adoption that may have skipped one (`adopt`).
+        self.map_row: dict[str, np.ndarray] | None = None
+        self._look()
         self.actions: list[int] = []
         # The replica embarks as the env's class (``sts.character``, absent: the Ironclad), so a
         # Neow start of another class has its twin (`EngineEpisode`'s ``character``).
@@ -238,6 +243,12 @@ class Shadow:
         self.offset = 0
         self.inputs_offset = 0  # the engine inputs the replica had applied before the last adoption, summed (`input_index`)
         self.adoptions: list[dict] = []
+
+    def _look(self) -> None:
+        """The env's observation read anew; a MAP decision's kept as `map_row`."""
+        self._obs = self.env.observation()
+        if int(self._obs["scalars"][0][KIND]) == MAP:
+            self.map_row = {k: np.array(v) for k, v in self._obs.items()}
 
     @property
     def done(self) -> bool:
@@ -309,7 +320,7 @@ class Shadow:
             self.unmasked[len(self.actions)] = (unmasked, input)
         self.actions.append(int(action))
         if not ended:
-            self._obs = self.env.observation()
+            self._look()
 
     def take_inputs(self) -> list[str]:
         """The env's engine inputs not taken yet, in order (the replica has not applied them)."""
@@ -341,7 +352,7 @@ class Shadow:
         self.env.set_card_cost(pile, index, cost, cost_for_turn, is_cost_modified, is_cost_modified_for_turn)
         self.card_sets.append((len(self.actions), pile, index, cost, cost_for_turn, is_cost_modified,
                                is_cost_modified_for_turn))
-        self._obs = self.env.observation()
+        self._look()
 
     def adopt(self, state_json: str, extras_json: str, unsent: int = 0, hints: bool = True) -> list[str]:
         """The env and the replica become the game ``state_json`` describes (a canonical state, the real game's,
@@ -389,7 +400,14 @@ class Shadow:
         self.unseeded_overrides = []
         self.taken = 0
         if not ended:
-            self._obs = self.env.observation()
+            self._look()
+            if self.map_row is not None:
+                # (Map screens may have gone by unseen, or, back in a fight the shadow had already left, been seen too early: a fight is
+                # entered from the map of the floor before it, and no other row is its.)
+                now = self._obs["scalars"][0]
+                back = int(now[FLOOR]) - int(self.map_row["scalars"][0][FLOOR])
+                if back != 1 and (int(now[TURN]) > 0 or back != 0):
+                    self.map_row = None
         approximate |= set(more)
         self.adoptions.append({"at": self.offset, "inputs": self.inputs_offset, "approximate": sorted(approximate)})
         return sorted(approximate)
@@ -454,7 +472,7 @@ class Shadow:
         self.unseeded_overrides = list(overrides)
         self.taken = self.replica.step
         if not env.done:
-            self._obs = env.observation()
+            self._look()
         self.rebuilds += 1
 
     def env_rng(self) -> dict:

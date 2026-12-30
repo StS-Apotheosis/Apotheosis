@@ -2,73 +2,19 @@
  "format": "sts-numpy-agent",
  "format_version": 1,
  "source": {
-  "run": "pi3c10_1795090177",
-  "checkpoint": "final.pt",
-  "sha256": "daaf3c9c42d5e97c3b49753f5fbea0332f8d9262d79fe12db8b905d03d3b88fc",
-  "global_step": 15728640,
-  "git_hash": "4ad1deac5dcadfaeaff63a07d2a020e35e38cdb8",
+  "run": "fw_rd9",
+  "checkpoint": "final.agent.pt",
+  "sha256": "92862a3ea9166107d5b6a0339a6593b4ae5b6cbee0001e831fe3f94552cd8829",
+  "global_step": 360091,
+  "git_hash": "85d3479bd17f4d6c6ab34bfffffdf8e66b775185",
   "exporter": {
-   "commit": "0fff9d8c744514e7490f693774808b3f8a38957d",
+   "commit": "fe5f407b05cfc3ff34224ae2c11183bbd3abc306",
    "from": "git",
    "dirty": true,
-   "dirty_count": 4
+   "dirty_count": 5
   },
-  "exported_at": "2026-12-02T19:32:41Z",
-  "model_sha256": "70ba251f6ec19b8af3c9c1a5fb5150d00dad8df70cc677445fc939c46f168c4e",
-  "migrated_from": {
-   "script": "migrate_switch.migrate/1",
-   "sha256": "fdb4c5b8b519d589155bb65d94d813e5c41cb1bda15ad4ec711f40b158ae92f9",
-   "file": "final.pt",
-   "bytes": 55994407,
-   "format": "pi3c-kit",
-   "schema": {
-    "from": {
-     "version": [
-      1,
-      26
-     ],
-     "schema_hash": "91c39ffb8d66b3ce",
-     "static_digest": "d7ba0924b7f48600"
-    },
-    "to": {
-     "version": [
-      2,
-      0
-     ],
-     "schema_hash": "4f61020840b917f3",
-     "static_digest": "7b9c48c0aa9c2aa3"
-    }
-   },
-   "source": {
-    "commit": "1d1496d06d39aa7aa5b7e857e0ea80cc74b9f46f",
-    "dirty": false,
-    "from": "stamp"
-   },
-   "seed": 20261123,
-   "torch": "2.13.0+cu129",
-   "capability": "AVX512",
-   "dropped": [],
-   "unknown_keys": [],
-   "redrawn": {
-    "E_card": [
-     134,
-     372
-    ],
-    "E_power": [
-     79,
-     148
-    ],
-    "E_relic": [
-     152,
-     180
-    ],
-    "E_potion": [
-     34,
-     42
-    ]
-   },
-   "model_sha256": "70ba251f6ec19b8af3c9c1a5fb5150d00dad8df70cc677445fc939c46f168c4e"
-  }
+  "exported_at": "2026-12-19T10:07:56Z",
+  "model_sha256": "33606d99c87e6ce8fe8ccd19d938d07db7ba4fa75de5ca23d8f099dd1df3471e"
  },
  "model": {
   "kind": "transformer",
@@ -172,9 +118,9 @@
  "schema": {
   "version": [
    2,
-   0
+   3
   ],
-  "hash": "4f61020840b917f3",
+  "hash": "36779264876bcb1b",
   "static_digest": "7b9c48c0aa9c2aa3",
   "tables": {
    "scalars": {
@@ -249,10 +195,10 @@
      "mantra_gained": 63,
      "frost_channeled": 64,
      "lightning_channeled": 65,
-     "_reserved66": 66,
-     "_reserved67": 67,
-     "_reserved68": 68,
-     "_reserved69": 69,
+     "incoming_exp": 66,
+     "incoming_max": 67,
+     "incoming_next_exp": 68,
+     "incoming_next_max": 69,
      "_reserved70": 70,
      "_reserved71": 71,
      "_reserved72": 72,
@@ -361,7 +307,7 @@
    "powers": {
     "shape": [
      64,
-     8
+     10
     ],
     "dtype": "int16",
     "columns": {
@@ -372,7 +318,9 @@
      "just_applied": 4,
      "power_type": 5,
      "card_id": 6,
-     "card_upgrades": 7
+     "card_upgrades": 7,
+     "card_cost": 8,
+     "card_free_to_play_once": 9
     }
    },
    "potions": {
@@ -395,7 +343,7 @@
    "relics": {
     "shape": [
      48,
-     6
+     9
     ],
     "dtype": "int16",
     "columns": {
@@ -404,7 +352,10 @@
      "used_up": 2,
      "grayscale": 3,
      "aux0": 4,
-     "aux1": 5
+     "aux1": 5,
+     "need_attack": 6,
+     "need_skill": 7,
+     "need_power": 8
     }
    },
    "orbs": {
@@ -531,9 +482,9 @@
   },
   "env_version": [
    2,
-   0
+   3
   ],
-  "env_hash": "4f61020840b917f3",
+  "env_hash": "36779264876bcb1b",
   "env_static_digest": "7b9c48c0aa9c2aa3"
  },
  "featurizer": {
@@ -548,6 +499,7 @@
    "POTION",
    "ACTION",
    "ORB",
+   "INTENT",
    "OPTION",
    "MAPNODE",
    "ROOM"
@@ -563,10 +515,11 @@
    "POTION": 7,
    "ACTION": 8,
    "ORB": 9,
-   "OPTION": 10,
-   "MAPNODE": 11,
-   "ROOM": 12,
-   "S": 13
+   "INTENT": 10,
+   "OPTION": 11,
+   "MAPNODE": 12,
+   "ROOM": 13,
+   "S": 14
   },
   "type_row": {
    "GLOBAL": 1,
@@ -579,9 +532,10 @@
    "POTION": 8,
    "ACTION": 9,
    "ORB": 10,
-   "OPTION": 11,
-   "MAPNODE": 12,
-   "ROOM": 13
+   "INTENT": 11,
+   "OPTION": 12,
+   "MAPNODE": 13,
+   "ROOM": 14
   },
   "col": {
    "scalars": {
@@ -651,10 +605,10 @@
     "mantra_gained": 63,
     "frost_channeled": 64,
     "lightning_channeled": 65,
-    "_reserved66": 66,
-    "_reserved67": 67,
-    "_reserved68": 68,
-    "_reserved69": 69,
+    "incoming_exp": 66,
+    "incoming_max": 67,
+    "incoming_next_exp": 68,
+    "incoming_next_max": 69,
     "_reserved70": 70,
     "_reserved71": 71,
     "_reserved72": 72,
@@ -739,7 +693,9 @@
     "just_applied": 4,
     "power_type": 5,
     "card_id": 6,
-    "card_upgrades": 7
+    "card_upgrades": 7,
+    "card_cost": 8,
+    "card_free_to_play_once": 9
    },
    "potions": {
     "slot_exists": 0,
@@ -771,7 +727,10 @@
     "used_up": 2,
     "grayscale": 3,
     "aux0": 4,
-    "aux1": 5
+    "aux1": 5,
+    "need_attack": 6,
+    "need_skill": 7,
+    "need_power": 8
    },
    "map": {
     "symbol": 0,
@@ -871,6 +830,31 @@
     "passive": 1,
     "evoke": 2
    },
+   "intents": {
+    "move_id": 0,
+    "monster": 1,
+    "when": 2,
+    "p": 3,
+    "icon": 4,
+    "dmg": 5,
+    "hits": 6,
+    "block": 7,
+    "block_allies": 8,
+    "str": 9,
+    "weak": 10,
+    "vuln": 11,
+    "frail": 12,
+    "summon": 13,
+    "slimed": 14,
+    "burn": 15,
+    "wound": 16,
+    "dazed": 17,
+    "void": 18,
+    "split": 19,
+    "dies": 20,
+    "noop": 21,
+    "to_draw": 22
+   },
    "counts": {
     "monster": 0,
     "card": 1,
@@ -893,7 +877,7 @@
     "xfight": 18,
     "xenc": 19,
     "orb": 20,
-    "_reserved21": 21,
+    "intent": 21,
     "_reserved22": 22,
     "_reserved23": 23,
     "_reserved24": 24,
@@ -1034,6 +1018,11 @@
     "STUN": 16,
     "UNKNOWN": 17,
     "HIDDEN": 18
+   },
+   "intent_when": {
+    "NONE": 0,
+    "NOW": 1,
+    "NEXT": 2
    },
    "loc": {
     "NONE": 0,
@@ -1365,55 +1354,55 @@
      100
     ],
     "off": [
-     14,
-     46,
-     62,
-     5422,
-     5521,
-     5620,
-     70609,
-     70610,
-     70611,
-     78,
-     5719,
-     5919,
-     6119,
-     6218,
-     6317,
-     6416,
-     6515,
-     6715,
-     6915,
-     70612,
-     70613,
-     86,
-     7115,
-     70614,
-     4991,
-     35399,
-     36398,
-     36497,
-     54965,
-     55964,
-     56164,
-     5023,
-     5151,
-     56224,
-     56323,
-     67751,
-     67796,
-     5407,
-     70665,
-     70666,
-     70667,
-     70668,
-     3358,
-     4663,
-     4919,
-     4403,
-     67411,
-     67511,
-     67611
+     15,
+     47,
+     63,
+     6450,
+     6549,
+     6648,
+     82420,
+     82421,
+     82422,
+     79,
+     6747,
+     6947,
+     7147,
+     7246,
+     7345,
+     7444,
+     7543,
+     7743,
+     7943,
+     82423,
+     82424,
+     87,
+     8143,
+     82425,
+     4992,
+     36427,
+     37426,
+     37525,
+     66677,
+     67676,
+     67876,
+     6051,
+     6179,
+     67936,
+     68035,
+     79463,
+     79508,
+     6435,
+     82484,
+     82485,
+     82486,
+     82487,
+     3359,
+     4664,
+     4920,
+     4404,
+     79123,
+     79223,
+     79323
     ],
     "derived": [
      [
@@ -1492,20 +1481,20 @@
      99
     ],
     "off": [
-     7135,
-     8134,
-     9133,
-     10132,
-     10231,
-     10330,
-     10429,
-     11428,
-     4999,
-     5007,
-     70669,
-     12427,
-     13426,
-     36596
+     8163,
+     9162,
+     10161,
+     11160,
+     11259,
+     11358,
+     11457,
+     12456,
+     5000,
+     5008,
+     82488,
+     13455,
+     14454,
+     37624
     ],
     "derived": [
      [
@@ -1603,31 +1592,31 @@
      999
     ],
     "off": [
-     102,
-     14425,
-     15424,
-     16423,
-     230,
-     18421,
-     19420,
-     254,
-     1278,
-     2302,
-     20518,
-     20718,
-     21717,
-     70615,
-     70616,
-     70617,
-     70618,
-     70619,
-     70620,
-     22716,
-     22815,
-     68195,
-     69194,
-     17422,
-     19519
+     103,
+     15453,
+     16452,
+     17451,
+     231,
+     19449,
+     20448,
+     255,
+     1279,
+     2303,
+     21546,
+     21746,
+     22745,
+     82426,
+     82427,
+     82428,
+     82429,
+     82430,
+     82431,
+     23744,
+     23843,
+     80006,
+     81005,
+     18450,
+     20547
     ],
     "derived": [
      [
@@ -1805,75 +1794,75 @@
      999
     ],
     "off": [
-     3326,
-     3342,
-     22914,
-     70621,
-     70622,
-     70623,
-     70624,
-     70655,
-     3358,
-     23112,
-     23211,
-     23310,
-     70625,
-     70626,
-     70627,
-     70628,
-     70629,
-     70630,
-     70631,
-     23013,
-     57322,
-     3870,
-     4382,
-     4390,
-     4398,
-     38792,
-     39791,
-     39890,
-     40889,
-     41888,
-     42887,
-     43886,
-     44885,
-     44984,
-     45083,
-     46082,
-     47081,
-     47180,
-     47279,
-     47378,
-     48377,
-     48476,
-     49475,
-     49574,
-     50573,
-     51572,
-     51671,
-     51770,
-     51869,
-     52868,
-     52967,
-     53966,
-     70640,
-     70641,
-     70642,
-     70643,
-     70644,
-     70645,
-     70646,
-     70647,
-     70648,
-     70649,
-     70650,
-     70651,
-     70652,
-     70653,
-     70654,
-     23409,
-     24408
+     3327,
+     3343,
+     23942,
+     82432,
+     82433,
+     82434,
+     82435,
+     82473,
+     3359,
+     24140,
+     24239,
+     24338,
+     82436,
+     82437,
+     82438,
+     82439,
+     82440,
+     82441,
+     82442,
+     24041,
+     69034,
+     3871,
+     4383,
+     4391,
+     4399,
+     50504,
+     51503,
+     51602,
+     52601,
+     53600,
+     54599,
+     55598,
+     56597,
+     56696,
+     56795,
+     57794,
+     58793,
+     58892,
+     58991,
+     59090,
+     60089,
+     60188,
+     61187,
+     61286,
+     62285,
+     63284,
+     63383,
+     63482,
+     63581,
+     64580,
+     64679,
+     65678,
+     82458,
+     82459,
+     82460,
+     82461,
+     82462,
+     82463,
+     82464,
+     82465,
+     82466,
+     82467,
+     82468,
+     82469,
+     82470,
+     82471,
+     82472,
+     24437,
+     25436
     ],
     "derived": [
      [
@@ -1926,9 +1915,13 @@
      4,
      5,
      6,
-     7
+     7,
+     8,
+     9
     ],
     "lo": [
+     0,
+     0,
      0,
      0,
      0,
@@ -1948,21 +1941,25 @@
      3,
      511,
      99,
+     99,
+     1,
      1,
      999,
      999
     ],
     "off": [
-     4403,
-     25407,
-     27405,
-     70632,
-     4659,
-     3358,
-     67856,
-     4401,
-     26406,
-     28404
+     4404,
+     26435,
+     28433,
+     82443,
+     4660,
+     3359,
+     79568,
+     79667,
+     82483,
+     4402,
+     27434,
+     29432
     ],
     "derived": [
      [
@@ -1986,11 +1983,17 @@
      2,
      3,
      4,
-     5
+     5,
+     6,
+     7,
+     8
     ],
     "lo": [
      0,
      -2,
+     0,
+     0,
+     0,
      0,
      0,
      0,
@@ -2002,15 +2005,21 @@
      1,
      1,
      999,
-     999
+     999,
+     1,
+     1,
+     1
     ],
     "off": [
-     4663,
-     29405,
-     70633,
-     70634,
-     30404,
-     31403
+     4664,
+     30433,
+     82444,
+     82445,
+     31432,
+     32431,
+     82455,
+     82456,
+     82457
     ],
     "derived": []
    },
@@ -2037,11 +2046,11 @@
      1
     ],
     "off": [
-     4919,
-     32402,
-     70635,
-     70636,
-     70637
+     4920,
+     33430,
+     82446,
+     82447,
+     82448
     ],
     "derived": []
    },
@@ -2064,10 +2073,10 @@
      99
     ],
     "off": [
-     5015,
-     36794,
-     37793,
-     36695
+     5016,
+     37822,
+     38821,
+     37723
     ],
     "derived": [
      [
@@ -2381,149 +2390,149 @@
      1
     ],
     "off": [
-     3358,
-     23112,
-     23211,
-     23310,
-     70625,
-     70626,
-     70627,
-     70628,
-     70629,
-     70630,
-     70631,
-     4983,
-     3870,
-     4382,
-     4390,
-     4398,
-     38792,
-     39791,
-     39890,
-     40889,
-     41888,
-     42887,
-     43886,
-     44885,
-     44984,
-     45083,
-     46082,
-     47081,
-     47180,
-     47279,
-     47378,
-     48377,
-     48476,
-     49475,
-     49574,
-     50573,
-     51572,
-     51671,
-     51770,
-     51869,
-     52868,
-     52967,
-     53966,
-     70640,
-     70641,
-     70642,
-     70643,
-     70644,
-     70645,
-     70646,
-     70647,
-     70648,
-     70649,
-     70650,
-     70651,
-     70652,
-     70653,
-     70654,
-     23409,
-     24408,
-     4919,
-     32402,
-     70638,
-     33401,
-     34400,
-     70639,
-     62,
-     3326,
-     78,
-     5279,
-     5295,
-     5303,
-     86,
-     5151,
-     5327,
-     58321,
-     59320,
-     60319,
-     5351,
-     5375,
-     61318,
-     62317,
-     5383,
-     63316,
-     4663,
-     4919,
-     3358,
-     64315,
-     5023,
-     64414,
-     70657,
-     5391,
-     65413,
-     5399,
-     70658,
-     66412,
-     70671,
-     70672,
-     67955,
-     67971,
-     67987,
-     68003,
-     68019,
-     68035,
-     68051,
-     68067,
-     68083,
-     68099,
-     68115,
-     68131,
-     68147,
-     68163,
-     68179,
-     70674,
-     5415,
-     5419,
-     70193,
-     70209,
-     70225,
-     70241,
-     70257,
-     70273,
-     70289,
-     70305,
-     70321,
-     70337,
-     70353,
-     70369,
-     70385,
-     70401,
-     70417,
-     70433,
-     70449,
-     70465,
-     70481,
-     70497,
-     70513,
-     70529,
-     70545,
-     70561,
-     70577,
-     70593,
-     70675
+     3359,
+     24140,
+     24239,
+     24338,
+     82436,
+     82437,
+     82438,
+     82439,
+     82440,
+     82441,
+     82442,
+     4984,
+     3871,
+     4383,
+     4391,
+     4399,
+     50504,
+     51503,
+     51602,
+     52601,
+     53600,
+     54599,
+     55598,
+     56597,
+     56696,
+     56795,
+     57794,
+     58793,
+     58892,
+     58991,
+     59090,
+     60089,
+     60188,
+     61187,
+     61286,
+     62285,
+     63284,
+     63383,
+     63482,
+     63581,
+     64580,
+     64679,
+     65678,
+     82458,
+     82459,
+     82460,
+     82461,
+     82462,
+     82463,
+     82464,
+     82465,
+     82466,
+     82467,
+     82468,
+     82469,
+     82470,
+     82471,
+     82472,
+     24437,
+     25436,
+     4920,
+     33430,
+     82449,
+     34429,
+     35428,
+     82450,
+     63,
+     3327,
+     79,
+     6307,
+     6323,
+     6331,
+     87,
+     6179,
+     6355,
+     70033,
+     71032,
+     72031,
+     6379,
+     6403,
+     73030,
+     74029,
+     6411,
+     75028,
+     4664,
+     4920,
+     3359,
+     76027,
+     6051,
+     76126,
+     82475,
+     6419,
+     77125,
+     6427,
+     82476,
+     78124,
+     82490,
+     82491,
+     79766,
+     79782,
+     79798,
+     79814,
+     79830,
+     79846,
+     79862,
+     79878,
+     79894,
+     79910,
+     79926,
+     79942,
+     79958,
+     79974,
+     79990,
+     82493,
+     6443,
+     6447,
+     82004,
+     82020,
+     82036,
+     82052,
+     82068,
+     82084,
+     82100,
+     82116,
+     82132,
+     82148,
+     82164,
+     82180,
+     82196,
+     82212,
+     82228,
+     82244,
+     82260,
+     82276,
+     82292,
+     82308,
+     82324,
+     82340,
+     82356,
+     82372,
+     82388,
+     82404,
+     82494
     ],
     "derived": [
      [
@@ -2791,35 +2800,35 @@
      1
     ],
     "off": [
-     70656,
-     5279,
-     5295,
-     5303,
-     86,
-     5151,
-     5327,
-     58321,
-     59320,
-     60319,
-     5351,
-     5375,
-     61318,
-     62317,
-     5383,
-     63316,
-     4663,
-     4919,
-     3358,
-     64315,
-     5023,
-     64414,
-     70657,
-     5391,
-     65413,
-     5399,
-     70658,
-     70671,
-     70672
+     82474,
+     6307,
+     6323,
+     6331,
+     87,
+     6179,
+     6355,
+     70033,
+     71032,
+     72031,
+     6379,
+     6403,
+     73030,
+     74029,
+     6411,
+     75028,
+     4664,
+     4920,
+     3359,
+     76027,
+     6051,
+     76126,
+     82475,
+     6419,
+     77125,
+     6427,
+     82476,
+     82490,
+     82491
     ],
     "derived": [
      [
@@ -3039,53 +3048,53 @@
      16
     ],
     "off": [
-     5303,
-     86,
-     70673,
-     67955,
-     67971,
-     67987,
-     68003,
-     68019,
-     68035,
-     68051,
-     68067,
-     68083,
-     68099,
-     68115,
-     68131,
-     68147,
-     68163,
-     68179,
-     70674,
-     5415,
-     5419,
-     70193,
-     70209,
-     70225,
-     70241,
-     70257,
-     70273,
-     70289,
-     70305,
-     70321,
-     70337,
-     70353,
-     70369,
-     70385,
-     70401,
-     70417,
-     70433,
-     70449,
-     70465,
-     70481,
-     70497,
-     70513,
-     70529,
-     70545,
-     70561,
-     70577,
-     70593
+     6331,
+     87,
+     82492,
+     79766,
+     79782,
+     79798,
+     79814,
+     79830,
+     79846,
+     79862,
+     79878,
+     79894,
+     79910,
+     79926,
+     79942,
+     79958,
+     79974,
+     79990,
+     82493,
+     6443,
+     6447,
+     82004,
+     82020,
+     82036,
+     82052,
+     82068,
+     82084,
+     82100,
+     82116,
+     82132,
+     82148,
+     82164,
+     82180,
+     82196,
+     82212,
+     82228,
+     82244,
+     82260,
+     82276,
+     82292,
+     82308,
+     82324,
+     82340,
+     82356,
+     82372,
+     82388,
+     82404
     ],
     "derived": [
      [
@@ -3486,28 +3495,28 @@
     [
      0,
      127,
-     5023
+     6051
     ],
     [
      0,
      127,
-     5023
+     6051
     ],
     [
      0,
      15,
-     86
+     87
     ],
     [
      0,
      127,
-     5151
+     6179
     ]
    ],
    "monster_meta": [
     0,
     127,
-    102
+    103
    ],
    "bag_unit": 10000,
    "count_unit": 100,
@@ -3672,61 +3681,61 @@
      16
     ],
     "off": [
-     67955,
-     67971,
-     67987,
-     68003,
-     68019,
-     68035,
-     68051,
-     68067,
-     68083,
-     68099,
-     68115,
-     68131,
-     68147,
-     68163,
-     68179,
-     70674,
-     5415,
-     5419,
-     70193,
-     70209,
-     70225,
-     70241,
-     70257,
-     70273,
-     70289,
-     70305,
-     70321,
-     70337,
-     70353,
-     70369,
-     70385,
-     70401,
-     70417,
-     70433,
-     70449,
-     70465,
-     70481,
-     70497,
-     70513,
-     70529,
-     70545,
-     70561,
-     70577,
-     70593
+     79766,
+     79782,
+     79798,
+     79814,
+     79830,
+     79846,
+     79862,
+     79878,
+     79894,
+     79910,
+     79926,
+     79942,
+     79958,
+     79974,
+     79990,
+     82493,
+     6443,
+     6447,
+     82004,
+     82020,
+     82036,
+     82052,
+     82068,
+     82084,
+     82100,
+     82116,
+     82132,
+     82148,
+     82164,
+     82180,
+     82196,
+     82212,
+     82228,
+     82244,
+     82260,
+     82276,
+     82292,
+     82308,
+     82324,
+     82340,
+     82356,
+     82372,
+     82388,
+     82404
     ]
    }
   }
  },
  "tables": {
-  "rows": 70677,
+  "rows": 82496,
   "segments": [
    {
     "kind": "cat",
     "name": "E_type",
-    "rows": 13,
+    "rows": 14,
     "param": "encoder.tables.cat.E_type"
    },
    {
@@ -3890,6 +3899,18 @@
     "name": "E_orb",
     "rows": 8,
     "param": "encoder.tables.cat.E_orb"
+   },
+   {
+    "kind": "cat",
+    "name": "E_imove",
+    "rows": 1024,
+    "param": "encoder.tables.cat.E_imove"
+   },
+   {
+    "kind": "cat",
+    "name": "E_when",
+    "rows": 3,
+    "param": "encoder.tables.cat.E_when"
    },
    {
     "kind": "cat",
@@ -4449,6 +4470,142 @@
    },
    {
     "kind": "num",
+    "name": "player.incoming_exp",
+    "cls": "Q",
+    "lo": 0,
+    "hi": 999,
+    "param": "encoder.tables.num.player__incoming_exp"
+   },
+   {
+    "kind": "num",
+    "name": "player.incoming_max",
+    "cls": "Q",
+    "lo": 0,
+    "hi": 999,
+    "param": "encoder.tables.num.player__incoming_max"
+   },
+   {
+    "kind": "num",
+    "name": "player.incoming_next_exp",
+    "cls": "Q",
+    "lo": 0,
+    "hi": 999,
+    "param": "encoder.tables.num.player__incoming_next_exp"
+   },
+   {
+    "kind": "num",
+    "name": "player.incoming_next_max",
+    "cls": "Q",
+    "lo": 0,
+    "hi": 999,
+    "param": "encoder.tables.num.player__incoming_next_max"
+   },
+   {
+    "kind": "num",
+    "name": "intent.p",
+    "cls": "O",
+    "lo": 0,
+    "hi": 100,
+    "param": "encoder.tables.num.intent__p"
+   },
+   {
+    "kind": "num",
+    "name": "intent.i_block",
+    "cls": "Q",
+    "lo": 0,
+    "hi": 999,
+    "param": "encoder.tables.num.intent__i_block"
+   },
+   {
+    "kind": "num",
+    "name": "intent.i_block_allies",
+    "cls": "Q",
+    "lo": 0,
+    "hi": 999,
+    "param": "encoder.tables.num.intent__i_block_allies"
+   },
+   {
+    "kind": "num",
+    "name": "intent.i_str",
+    "cls": "S",
+    "lo": 0,
+    "hi": 999,
+    "param": "encoder.tables.num.intent__i_str"
+   },
+   {
+    "kind": "num",
+    "name": "intent.i_weak",
+    "cls": "S",
+    "lo": 0,
+    "hi": 999,
+    "param": "encoder.tables.num.intent__i_weak"
+   },
+   {
+    "kind": "num",
+    "name": "intent.i_vuln",
+    "cls": "S",
+    "lo": 0,
+    "hi": 999,
+    "param": "encoder.tables.num.intent__i_vuln"
+   },
+   {
+    "kind": "num",
+    "name": "intent.i_frail",
+    "cls": "S",
+    "lo": 0,
+    "hi": 999,
+    "param": "encoder.tables.num.intent__i_frail"
+   },
+   {
+    "kind": "num",
+    "name": "intent.i_summon",
+    "cls": "C",
+    "lo": 0,
+    "hi": 99,
+    "param": "encoder.tables.num.intent__i_summon"
+   },
+   {
+    "kind": "num",
+    "name": "intent.i_slimed",
+    "cls": "C",
+    "lo": 0,
+    "hi": 99,
+    "param": "encoder.tables.num.intent__i_slimed"
+   },
+   {
+    "kind": "num",
+    "name": "intent.i_burn",
+    "cls": "C",
+    "lo": 0,
+    "hi": 99,
+    "param": "encoder.tables.num.intent__i_burn"
+   },
+   {
+    "kind": "num",
+    "name": "intent.i_wound",
+    "cls": "C",
+    "lo": 0,
+    "hi": 99,
+    "param": "encoder.tables.num.intent__i_wound"
+   },
+   {
+    "kind": "num",
+    "name": "intent.i_dazed",
+    "cls": "C",
+    "lo": 0,
+    "hi": 99,
+    "param": "encoder.tables.num.intent__i_dazed"
+   },
+   {
+    "kind": "num",
+    "name": "intent.i_void",
+    "cls": "C",
+    "lo": 0,
+    "hi": 99,
+    "param": "encoder.tables.num.intent__i_void"
+   },
+   {
+    "kind": "num",
     "name": "effect.dmg",
     "cls": "Q",
     "lo": 0,
@@ -4838,6 +4995,14 @@
     "lo": 0,
     "hi": 99,
     "param": "encoder.tables.num.power__card_upgrades"
+   },
+   {
+    "kind": "num",
+    "name": "power.card_cost",
+    "cls": "C",
+    "lo": 0,
+    "hi": 99,
+    "param": "encoder.tables.num.power__card_cost"
    },
    {
     "kind": "num",
@@ -5340,6 +5505,41 @@
    },
    {
     "kind": "flag",
+    "name": "intent.i_split",
+    "param": "encoder.tables.flag.intent__i_split"
+   },
+   {
+    "kind": "flag",
+    "name": "intent.i_dies",
+    "param": "encoder.tables.flag.intent__i_dies"
+   },
+   {
+    "kind": "flag",
+    "name": "intent.i_noop",
+    "param": "encoder.tables.flag.intent__i_noop"
+   },
+   {
+    "kind": "flag",
+    "name": "intent.i_to_draw",
+    "param": "encoder.tables.flag.intent__i_to_draw"
+   },
+   {
+    "kind": "flag",
+    "name": "relic.need_attack",
+    "param": "encoder.tables.flag.relic__need_attack"
+   },
+   {
+    "kind": "flag",
+    "name": "relic.need_skill",
+    "param": "encoder.tables.flag.relic__need_skill"
+   },
+   {
+    "kind": "flag",
+    "name": "relic.need_power",
+    "param": "encoder.tables.flag.relic__need_power"
+   },
+   {
+    "kind": "flag",
     "name": "effect.exh_all",
     "param": "encoder.tables.flag.effect__exh_all"
    },
@@ -5465,6 +5665,11 @@
    },
    {
     "kind": "flag",
+    "name": "power.card_free_once",
+    "param": "encoder.tables.flag.power__card_free_once"
+   },
+   {
+    "kind": "flag",
     "name": "global.final_act",
     "param": "encoder.tables.flag.global__final_act"
    },
@@ -5527,6 +5732,7 @@
    "G",
    "L",
    "M",
+   "O",
    "P",
    "Q",
    "R",
@@ -5621,7 +5827,7 @@
   },
   "encoder.tables.cat.E_type": {
    "shape": [
-    13,
+    14,
     256
    ],
    "dtype": "float32"
@@ -5811,6 +6017,20 @@
   "encoder.tables.cat.E_orb": {
    "shape": [
     8,
+    256
+   ],
+   "dtype": "float32"
+  },
+  "encoder.tables.cat.E_imove": {
+   "shape": [
+    1024,
+    256
+   ],
+   "dtype": "float32"
+  },
+  "encoder.tables.cat.E_when": {
+   "shape": [
+    3,
     256
    ],
    "dtype": "float32"
@@ -6153,6 +6373,30 @@
    ],
    "dtype": "float32"
   },
+  "encoder.tables.flag.intent__i_dies": {
+   "shape": [
+    256
+   ],
+   "dtype": "float32"
+  },
+  "encoder.tables.flag.intent__i_noop": {
+   "shape": [
+    256
+   ],
+   "dtype": "float32"
+  },
+  "encoder.tables.flag.intent__i_split": {
+   "shape": [
+    256
+   ],
+   "dtype": "float32"
+  },
+  "encoder.tables.flag.intent__i_to_draw": {
+   "shape": [
+    256
+   ],
+   "dtype": "float32"
+  },
   "encoder.tables.flag.mapnode__burning": {
    "shape": [
     256
@@ -6291,6 +6535,12 @@
    ],
    "dtype": "float32"
   },
+  "encoder.tables.flag.power__card_free_once": {
+   "shape": [
+    256
+   ],
+   "dtype": "float32"
+  },
   "encoder.tables.flag.power__just_applied": {
    "shape": [
     256
@@ -6298,6 +6548,24 @@
    "dtype": "float32"
   },
   "encoder.tables.flag.relic__grayscale": {
+   "shape": [
+    256
+   ],
+   "dtype": "float32"
+  },
+  "encoder.tables.flag.relic__need_attack": {
+   "shape": [
+    256
+   ],
+   "dtype": "float32"
+  },
+  "encoder.tables.flag.relic__need_power": {
+   "shape": [
+    256
+   ],
+   "dtype": "float32"
+  },
+  "encoder.tables.flag.relic__need_skill": {
    "shape": [
     256
    ],
@@ -6742,6 +7010,125 @@
    ],
    "dtype": "float32"
   },
+  "encoder.tables.num.player__incoming_exp": {
+   "shape": [
+    256,
+    32
+   ],
+   "dtype": "float32"
+  },
+  "encoder.tables.num.player__incoming_max": {
+   "shape": [
+    256,
+    32
+   ],
+   "dtype": "float32"
+  },
+  "encoder.tables.num.player__incoming_next_exp": {
+   "shape": [
+    256,
+    32
+   ],
+   "dtype": "float32"
+  },
+  "encoder.tables.num.player__incoming_next_max": {
+   "shape": [
+    256,
+    32
+   ],
+   "dtype": "float32"
+  },
+  "encoder.tables.num.intent__p": {
+   "shape": [
+    10,
+    256
+   ],
+   "dtype": "float32"
+  },
+  "encoder.tables.num.intent__i_block": {
+   "shape": [
+    256,
+    32
+   ],
+   "dtype": "float32"
+  },
+  "encoder.tables.num.intent__i_block_allies": {
+   "shape": [
+    256,
+    32
+   ],
+   "dtype": "float32"
+  },
+  "encoder.tables.num.intent__i_str": {
+   "shape": [
+    27,
+    256
+   ],
+   "dtype": "float32"
+  },
+  "encoder.tables.num.intent__i_weak": {
+   "shape": [
+    27,
+    256
+   ],
+   "dtype": "float32"
+  },
+  "encoder.tables.num.intent__i_vuln": {
+   "shape": [
+    27,
+    256
+   ],
+   "dtype": "float32"
+  },
+  "encoder.tables.num.intent__i_frail": {
+   "shape": [
+    27,
+    256
+   ],
+   "dtype": "float32"
+  },
+  "encoder.tables.num.intent__i_summon": {
+   "shape": [
+    16,
+    256
+   ],
+   "dtype": "float32"
+  },
+  "encoder.tables.num.intent__i_slimed": {
+   "shape": [
+    16,
+    256
+   ],
+   "dtype": "float32"
+  },
+  "encoder.tables.num.intent__i_burn": {
+   "shape": [
+    16,
+    256
+   ],
+   "dtype": "float32"
+  },
+  "encoder.tables.num.intent__i_wound": {
+   "shape": [
+    16,
+    256
+   ],
+   "dtype": "float32"
+  },
+  "encoder.tables.num.intent__i_dazed": {
+   "shape": [
+    16,
+    256
+   ],
+   "dtype": "float32"
+  },
+  "encoder.tables.num.intent__i_void": {
+   "shape": [
+    16,
+    256
+   ],
+   "dtype": "float32"
+  },
   "encoder.tables.num.effect__dmg": {
    "shape": [
     256,
@@ -7079,6 +7466,13 @@
    "dtype": "float32"
   },
   "encoder.tables.num.power__card_upgrades": {
+   "shape": [
+    16,
+    256
+   ],
+   "dtype": "float32"
+  },
+  "encoder.tables.num.power__card_cost": {
    "shape": [
     16,
     256
@@ -7887,6 +8281,44 @@
    ],
    "dtype": "float32"
   },
+  "encoder.mixer.INTENT.0.weight": {
+   "shape": [
+    256
+   ],
+   "dtype": "float32"
+  },
+  "encoder.mixer.INTENT.0.bias": {
+   "shape": [
+    256
+   ],
+   "dtype": "float32"
+  },
+  "encoder.mixer.INTENT.1.weight": {
+   "shape": [
+    512,
+    256
+   ],
+   "dtype": "float32"
+  },
+  "encoder.mixer.INTENT.1.bias": {
+   "shape": [
+    512
+   ],
+   "dtype": "float32"
+  },
+  "encoder.mixer.INTENT.3.weight": {
+   "shape": [
+    256,
+    512
+   ],
+   "dtype": "float32"
+  },
+  "encoder.mixer.INTENT.3.bias": {
+   "shape": [
+    256
+   ],
+   "dtype": "float32"
+  },
   "encoder.room_bags.next_monster.weight": {
    "shape": [
     256,
@@ -7935,6 +8367,12 @@
    "dtype": "float32"
   },
   "trunk.blocks.0.beta_sib": {
+   "shape": [
+    8
+   ],
+   "dtype": "float32"
+  },
+  "trunk.blocks.0.beta_intent": {
    "shape": [
     8
    ],
@@ -8034,6 +8472,12 @@
    ],
    "dtype": "float32"
   },
+  "trunk.blocks.1.beta_intent": {
+   "shape": [
+    8
+   ],
+   "dtype": "float32"
+  },
   "trunk.blocks.1.ln1.weight": {
    "shape": [
     256
@@ -8123,6 +8567,12 @@
    "dtype": "float32"
   },
   "trunk.blocks.2.beta_sib": {
+   "shape": [
+    8
+   ],
+   "dtype": "float32"
+  },
+  "trunk.blocks.2.beta_intent": {
    "shape": [
     8
    ],
@@ -8222,6 +8672,12 @@
    ],
    "dtype": "float32"
   },
+  "trunk.blocks.3.beta_intent": {
+   "shape": [
+    8
+   ],
+   "dtype": "float32"
+  },
   "trunk.blocks.3.ln1.weight": {
    "shape": [
     256
@@ -8311,6 +8767,12 @@
    "dtype": "float32"
   },
   "trunk.blocks.4.beta_sib": {
+   "shape": [
+    8
+   ],
+   "dtype": "float32"
+  },
+  "trunk.blocks.4.beta_intent": {
    "shape": [
     8
    ],
@@ -8410,6 +8872,12 @@
    ],
    "dtype": "float32"
   },
+  "trunk.blocks.5.beta_intent": {
+   "shape": [
+    8
+   ],
+   "dtype": "float32"
+  },
   "trunk.blocks.5.ln1.weight": {
    "shape": [
     256
@@ -8504,6 +8972,12 @@
    ],
    "dtype": "float32"
   },
+  "trunk.blocks.6.beta_intent": {
+   "shape": [
+    8
+   ],
+   "dtype": "float32"
+  },
   "trunk.blocks.6.ln1.weight": {
    "shape": [
     256
@@ -8593,6 +9067,12 @@
    "dtype": "float32"
   },
   "trunk.blocks.7.beta_sib": {
+   "shape": [
+    8
+   ],
+   "dtype": "float32"
+  },
+  "trunk.blocks.7.beta_intent": {
    "shape": [
     8
    ],
@@ -8764,6 +9244,12 @@
    ],
    "dtype": "float32"
   },
+  "w_tower.blocks.0.beta_intent": {
+   "shape": [
+    8
+   ],
+   "dtype": "float32"
+  },
   "w_tower.blocks.0.ln1.weight": {
    "shape": [
     256
@@ -8853,6 +9339,12 @@
    "dtype": "float32"
   },
   "w_tower.blocks.1.beta_sib": {
+   "shape": [
+    8
+   ],
+   "dtype": "float32"
+  },
+  "w_tower.blocks.1.beta_intent": {
    "shape": [
     8
    ],
@@ -9031,6 +9523,19 @@
    ],
    "dtype": "float32"
   },
+  "encoder.tables.knots_O": {
+   "shape": [
+    11
+   ],
+   "dtype": "float32"
+  },
+  "encoder.tables.ple_O": {
+   "shape": [
+    100,
+    10
+   ],
+   "dtype": "float32"
+  },
   "encoder.tables.knots_G": {
    "shape": [
     41
@@ -9125,9 +9630,13 @@
    "final_act": true,
    "free_kill": true,
    "gold_escrow": true,
+   "match_game_auto": true,
    "auto_claim_potions": true,
    "deck_select_no_potions": true,
-   "afterstate_nodes": true
+   "afterstate_nodes": true,
+   "discard_only_for_waiting_potion": true,
+   "run_ends_at_kill": true,
+   "secret_portal_decline": true
   },
   "stall_turns": 20,
   "turn_stall_plays": 15,
@@ -9154,12 +9663,12 @@
   "depth": 1,
   "top_m": 3,
   "horizon": "turn",
-  "max_plies": 48,
+  "max_plies": 128,
   "top_m2": 0,
   "amp_leaf": true,
   "kinds": "all",
   "macro_k": 32,
-  "macro_max_plies": 24,
+  "macro_max_plies": 56,
   "macro_beta": null,
   "cap_terminal": false,
   "dedup": 2,
@@ -9183,8 +9692,8 @@
   "macro_k_max": 0,
   "macro_k_c": 2.0,
   "macro_fights": 4,
-  "macro_waypoint": false,
-  "macro_waypoint_map": false,
+  "macro_waypoint": true,
+  "macro_waypoint_map": true,
   "expand_rule": "q",
   "expand_se": "unpaired",
   "floor_refund": false,
@@ -9194,6 +9703,7 @@
   "macro_one_room": false,
   "macro_w_net": null,
   "macro_ahead": null,
+  "v_rows": "turn_start",
   "hp_scale": 80.0,
   "heart": true,
   "searched_in_training": "lookahead",
@@ -9201,44 +9711,28 @@
   "combat_turn_cost": 0.001,
   "combat_k_flip": null
  },
- "grown_from": {
+ "w_fit": {
   "checkpoint": "final.pt",
-  "sha256": "50540190b60655bae155b3337bcf88235d00def76f227553427faf49b057d535",
-  "enc": "meta=1,acts=1,final=1,paths=1,history=1,gold=1",
-  "schema": [
-   1,
-   25
-  ],
-  "grown": [
-   "encoder.tables.num.path__next_shop_min (new, zero)",
-   "encoder.tables.num.path__next_rest_min (new, zero)",
-   "encoder.tables.num.path__next_elite_min (new, zero)",
-   "encoder.tables.num.path__next_event_min (new, zero)",
-   "encoder.tables.num.path__next_elite_max (new, zero)",
-   "encoder.tables.num.path__next_rest_max (new, zero)",
-   "encoder.tables.num.path__next_shop_max (new, zero)",
-   "encoder.tables.num.path__shop_fights_min (new, zero)",
-   "encoder.tables.num.path__shop_fights_max (new, zero)",
-   "encoder.tables.num.path__campfire_fights_min (new, zero)",
-   "encoder.tables.num.path__campfire_fights_max (new, zero)",
-   "encoder.tables.num.path__early_elite_min (new, zero)",
-   "encoder.tables.num.path__early_elite_max (new, zero)",
-   "encoder.tables.num.path__early_rest_min (new, zero)",
-   "encoder.tables.num.path__early_rest_max (new, zero)",
-   "encoder.tables.num.path__late_elite_min (new, zero)",
-   "encoder.tables.num.path__late_elite_max (new, zero)",
-   "encoder.tables.num.path__late_rest_min (new, zero)",
-   "encoder.tables.num.path__late_rest_max (new, zero)",
-   "encoder.tables.num.path__elite1_rest_max (new, zero)",
-   "encoder.tables.num.path__elite2_rest_max (new, zero)",
-   "encoder.tables.num.path__elite3_rest_max (new, zero)",
-   "encoder.tables.num.path__elite1_monster_min (new, zero)",
-   "encoder.tables.num.path__elite2_monster_min (new, zero)",
-   "encoder.tables.num.path__elite3_monster_min (new, zero)",
-   "encoder.tables.num.path__rested_elite_max (new, zero)",
-   "encoder.room_root.weight (new, zero)"
-  ],
-  "seed": 0,
-  "perturb": 0.0
+  "sha256": "5fe06de9e1a93ee5716ec451cf17a029d1fd7d6768c713957e9c23a2055e67a0",
+  "step": 360091,
+  "held_bce": 0.09659670544524705,
+  "fit_args": {
+   "name": "fw_rd9",
+   "init_ckpt": null,
+   "lr": 6e-06,
+   "sel": [
+    64,
+    64,
+    64,
+    64
+   ]
+  },
+  "init": {
+   "checkpoint": "init.pt",
+   "sha256": "0f7a0da6c867d39c747772d3e991eda14d0d526d65c500e19b8c2e62891db101",
+   "global_step": 18350080
+  },
+  "rows": "map_screen",
+  "output": "the logit of P(the run kills the Heart): W, read at the W tower's VALUE output by the decision kind's head; valid at map selection screens (a MAP decision with a legal CHOOSE_OPTION; sts_train.search's module docs \"The one room close\"); the win probability is its sigmoid"
  }
 }

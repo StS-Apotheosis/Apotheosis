@@ -456,6 +456,12 @@ pub trait RelicClass: Registered {
     /// `atBattleStart()`.
     fn at_battle_start(_g: &mut Game, _i: usize) {}
 
+    /// Not Java (the state reader): the anonymous action `atBattleStart` queues, new, for the relic
+    /// at `i` (a class with one: Red Skull): a record of it names the relic's class alone.
+    fn battle_start_action(_i: usize) -> Option<crate::actions::Action> {
+        None
+    }
+
     /// `atTurnStart()`.
     fn at_turn_start(_g: &mut Game, _i: usize) {}
 
@@ -1142,6 +1148,11 @@ pub fn at_battle_start_pre_draw(g: &mut Game, i: usize) {
 /// `atBattleStart()`.
 pub fn at_battle_start(g: &mut Game, i: usize) {
     relic_dispatch!(g.player.relics[i].id => at_battle_start(g, i))
+}
+
+/// [`RelicClass::battle_start_action`] of the relic at `i`.
+pub fn battle_start_action(g: &Game, i: usize) -> Option<crate::actions::Action> {
+    relic_dispatch!(g.player.relics[i].id => battle_start_action(i))
 }
 
 /// `atTurnStart()`.

@@ -14,7 +14,8 @@ player name: never copied into a record here.
 
 **Where the game reads and writes it** (`save_name`): ``saves/[N_]CLASS.autosave`` under its working directory, ``N_``
 for the profile slot N when it is not 0 (``getPlayerSavePath``); the bridge's pinned profile is slot 0
-(data/profile/profile.json ``STSSaveSlots``), so a resumed run's save goes to ``saves/IRONCLAD.autosave``. The game
+(data/profile/profile.json ``STSSaveSlots``), so a resumed run's save goes to ``saves/IRONCLAD.autosave``, the Silent's to
+``saves/THE_SILENT.autosave`` (the only save there: Continue loads the first class's that has one). The game
 writes it at a room's entry (``SaveHelper.saveIfAppropriate(ENTER_ROOM)``), after each fight (``AbstractRoom``'s
 ``POST_COMBAT``, the reward screen open) and after Neow's choice (``POST_NEOW``); a beta build (``Settings.isBeta``)
 also writes the plain copy as ``...autosaveBETA``. Both the pinned jar and Steam's build of 2022 name it so (no
@@ -25,6 +26,7 @@ watches every name the game can write (`is_save_name`) and each one's ``.backUp`
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import json
 import re
@@ -37,6 +39,10 @@ KEY = b"key"  # SaveFileObfuscator's key
 
 # The game's classes by their save names (``PlayerClass.name()``) and the env's names for them.
 CLASSES = {"IRONCLAD": "ironclad", "THE_SILENT": "silent", "DEFECT": "defect", "WATCHER": "watcher"}
+CLASS_NAMES = {"IRONCLAD": "Ironclad", "THE_SILENT": "Silent", "DEFECT": "Defect", "WATCHER": "Watcher"}
+# The classes whose runs the bot plays on from a save: those the engine's state reader (which joins the loaded run) is
+# tested on over whole runs (crates/sts-engine/tests/it/state_load.rs).
+RESUMED = ("IRONCLAD", "THE_SILENT")
 
 # The name the game reads for a class in profile slot 0 (`save_name`): the bridge's pinned profile's slot.
 _SAVE_NAME = re.compile(r"^(?:(?P<slot>[1-9])_)?(?P<cls>IRONCLAD|THE_SILENT|DEFECT|WATCHER)\.autosave(?P<beta>BETA)?"
@@ -127,6 +133,21 @@ def character(save: dict, filename: str | None = None) -> str | None:
     return hit[0] if len(hit) == 1 else None
 
 
+@functools.lru_cache(maxsize=1)
+def resumable() -> tuple[str, ...]:
+    """The classes whose saves the bot plays on from: `RESUMED`, those a network plays (`sts_bridge.networks`: a release
+    may leave a class out)."""
+    from . import networks
+
+    played = networks.load().default
+    return tuple(c for c in RESUMED if CLASSES[c] in played)
+
+
+def whose() -> str:
+    """`resumable` in words: ``the Ironclad's and the Silent's``."""
+    return " and ".join(f"the {CLASS_NAMES[c]}'s" for c in resumable())
+
+
 def room_class(save: dict) -> str:
     """The room the save is at (``current_room``'s class name without its package)."""
     return str(save.get("current_room") or "?").rsplit(".", 1)[-1]
@@ -153,20 +174,28 @@ def facts(save: dict, filename: str | None = None) -> dict:
         "ascension": int(save.get("ascension_level") or 0) if save.get("is_ascension_mode") else 0,
         "floor": int(save.get("floor_num") or 0), "act": int(save.get("act_num") or 1),
         "level": save.get("level_name"), "final_act": bool(save.get("is_final_act_on")), "kind": kind(save),
+        # (Whether the door to Act 4 opens for the run as it stands: the three keys, the final act on.)
+        "door": all(save.get(k) for k in ("is_final_act_on", "has_ruby_key", "has_emerald_key", "has_sapphire_key")),
         "room": room_class(save), "hp": [save.get("current_health"), save.get("max_health")], "gold": save.get("gold"),
     }
 
 
 def refusal(save: dict, filename: str | None = None) -> str | None:
-    """Why the bridge cannot play on from a save (a text), or None: not the Ironclad's (the network plays the
-    Ironclad), or no standard run (a daily, a trial or seeded custom run, endless mode, custom modifiers: the engine
-    plays standard runs), or a seed of 0 (no seed string)."""
+    """Why the bridge cannot play on from a save (a text), or None: not a class's the bot resumes (`resumable`), or a file
+    name of one class on another's run (its starter relic says whose: no other class can come by it; the game would load
+    the deck into the wrong character), or no standard run (a daily, a trial or seeded custom run, endless mode, custom
+    modifiers: the engine plays standard runs), or a seed of 0 (no seed string)."""
     cls = character(save, filename)
     if cls is None:
         return ("the save does not say whose run it is (its file name is not CLASS.autosave, and neither its relics nor "
                 "its cards tell)")
-    if cls != "IRONCLAD":
-        return f"the save is {cls}'s run: the bot plays the Ironclad (its network was trained on the Ironclad alone)"
+    if cls not in resumable():
+        return f"the save is the {CLASS_NAMES[cls]}'s run: the bot resumes {whose()} runs only"
+    held = set(save.get("relics") or [])
+    owner = next((c for c, rs in _RELICS.items() if c != cls and held & set(rs)), None)
+    if owner and not held & set(_RELICS[cls]):
+        return (f"the save's name says the {CLASS_NAMES[cls]}'s run, but it holds the {CLASS_NAMES[owner]}'s starter relic: "
+                f"was the file renamed? (the {CLASS_NAMES[owner]}'s is {save_name(owner)})")
     odd = [k for k in ("is_daily", "is_trial", "is_endless_mode") if save.get(k)]
     if save.get("custom_mods") or save.get("daily_mods"):
         odd.append("custom modifiers")

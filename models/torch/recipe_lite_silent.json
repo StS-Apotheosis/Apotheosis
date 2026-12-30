@@ -1,0 +1,49 @@
+{
+ "note": "The lite search of the Silent: no search in a fight she enters above a 95% chance to win the run (the Heart's: 98%); 64 samples an option in ordinary fights, up to 256 in elite and boss fights and in Act 4; options that fall clearly behind are dropped after 32 samples, in the hard fights after 64 and 128 too; no search of a move that comes out above 99% over 16 samples; and fewer samples between fights. About 7.5 million simulated moves a run on average, half the runs under 1.6 million, very unevenly spread.",
+ "kinds": "all,-MATCH_GAME",
+ "combat_k": 64,
+ "horizon_turns": 50,
+ "max_plies": 400,
+ "macro_k": 32,
+ "macro_k_max": 0,
+ "macro_beta": 320.0,
+ "macro_prior_temp": 1.0,
+ "macro_act_temp": 1.0,
+ "macro_delta": 0.0,
+ "macro_leaf": "fight_end",
+ "macro_rollout_rooms": "all",
+ "macro_waypoint": false,
+ "macro_one_room": true,
+ "macro_one_world": true,
+ "macro_w_net": "@W@",
+ "macro_w_net_pass": "call",
+ "macro_one_pass": true,
+ "pool_ahead": 1,
+ "macro_staged": {
+  "cut": 0.00013,
+  "send_kinds": "",
+  "send_acts": 0,
+  "screen_k": 64,
+  "confirm_k": 128,
+  "confirm_beta": 1280.0
+ },
+ "beta": 320.0,
+ "combat_exit": "w",
+ "combat_charges": "none",
+ "combat_w_net": "@W@",
+ "combat_rerolls": 0,
+ "combat_prefight": {
+  "above": 0.95,
+  "heart_above": 0.98
+ },
+ "combat_hard": "k=256,turns=50,plies=400",
+ "combat_race": {
+  "at": [32, 64, 128],
+  "c": 3.0,
+  "rare": 0.1
+ },
+ "combat_sure": {
+  "above": 0.99,
+  "k": 16
+ }
+}

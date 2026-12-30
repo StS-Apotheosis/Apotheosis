@@ -3029,6 +3029,10 @@ def search_kw_refusal(kw: dict) -> str | None:
         least = min([int(kw.get("combat_k") or 1)] + ([hard["k"]] if hard else []))
         if sure["k"] > least:
             return f"--search-kw: combat_sure's k {sure['k']} (the probe's worlds) must be at most each class's K, not above {least}"
+    if kw.get("combat_prefight") is not None and not kw.get("combat_w_net"):
+        return "--search-kw: combat_prefight reads the W network at the map screen before a fight: it needs combat_w_net"
+    if kw.get("combat_race") is not None and not (kw.get("combat_w_net") and kw.get("combat_hard") and horizon == "turn"):
+        return "--search-kw: combat_race needs the win-probability mode (combat_w_net), combat_hard and the turn horizon"
     if kw.get("macro_staged") is not None:  # the staged macro search (`search`'s module docs of that name; `critic_rows --search-kw`'s key)
         from .search import names_macro_kind, parse_staged
 
@@ -3118,7 +3122,7 @@ class _Trace:
 
 def play_decisions(env_config, seeds, act, rewarder, macro_rewarder=None, num_envs=256, num_threads=None,
                    max_steps=200_000, scalars: tuple[str, ...] = (), skip_finished: bool = False,
-                   progress_every: float = 60.0, journal=None) -> dict:
+                   progress_every: float = 60.0, journal=None, queue=None) -> dict:
     """Plays one episode per seed (env ``i`` the seeds ``i, i + n, ...``) and returns every agent
     decision of them: the machinery under `value_report` and `sts_train.critic_rows`.
 
@@ -3151,6 +3155,13 @@ def play_decisions(env_config, seeds, act, rewarder, macro_rewarder=None, num_en
     the open episodes' rows, the finished episodes and the seed queues are where the recorded play left them, and the play
     goes on from there. The journal reads the play and writes files: it changes nothing that is played.
 
+    ``queue`` (a `sts_train.play_queue.PlayQueue` over ``seeds``, needs ``journal``; None, the default: env ``i``'s fixed seeds
+    above): the games are dealt one by one as envs come free, from one list that other plays draw from too, and the result
+    holds the games dealt to this play (``seeds`` in it: their list, in the order of the deals). An env whose game ended has
+    begun an episode nobody reads by the time it is dealt the next one (the engine starts one inside the step that ends a
+    game): it ends its turns there until it dies, some tens of steps, never searched, and the dealt game starts then. Each
+    step's record holds the games dealt since the last one, so a resume deals them again to the same envs.
+
     Returns ``{"rows", "episodes", "errors", "steps", "schema"}``. ``episodes`` has one entry per
     episode of a wanted seed, in the order they ended (`value_report`'s bookkeeping: an env's
     queue counts its episodes down; past it, training seeds are ignored): ``seed``, ``start`` (its
@@ -3167,14 +3178,21 @@ def play_decisions(env_config, seeds, act, rewarder, macro_rewarder=None, num_en
     n = max(1, min(num_envs, len(seeds)))
     config = dict(env_config)
     config.setdefault("illegal", "flag")
-    max_steps = max(max_steps, run_step_budget(config, -(-len(seeds) // n)))
+    max_steps = max(max_steps, run_step_budget(config, len(seeds) if queue is not None else -(-len(seeds) // n)))
     env = VecEnv(n, num_threads, seed=0, config=config)
     s = env.schema()
     wanted = {int(x) for x in seeds}
     left = []
-    for i in range(n):
-        env.set_seed_queue(i, seeds[i::n])
-        left.append(len(seeds[i::n]))
+    dealer = None
+    if queue is not None:
+        if journal is None:
+            raise ValueError("play_decisions: a queue's games are held by the play's journal: pass journal")
+        dealer = _Dealer(env, queue, journal, n)
+        left, wanted, seeds = dealer.left, dealer.seeds, np.zeros(0, dtype=np.uint64)
+    else:
+        for i in range(n):
+            env.set_seed_queue(i, seeds[i::n])
+            left.append(len(seeds[i::n]))
     ring = env.alloc_ring(2)
     env.reset(0)
     rewarder.reset(ring["monsters"][0])
@@ -3204,6 +3222,8 @@ def play_decisions(env_config, seeds, act, rewarder, macro_rewarder=None, num_en
         """The wanted games in play before ``step``'s decisions: seed -> the decisions it has taken (the seed is the one
         the env's queue handed out last, as the progress line reads it)."""
         out = {}
+        if dealer is not None:
+            return {int(dealer.seed[i]): step - int(first[i]) for i in np.flatnonzero(dealer.on)}
         for i in range(n):
             mine = seeds[i::n]
             k = len(mine) - env.seed_queue_len(i) - 1
@@ -3222,11 +3242,13 @@ def play_decisions(env_config, seeds, act, rewarder, macro_rewarder=None, num_en
                 journal.live(step, in_flight(step), act)
                 went_live = True
             if skip_finished and getattr(act, "takes_skip", False):  # the finished envs play unread games: no search for them
-                a, values = act(ring, si, skip=np.array([x == 0 for x in left], dtype=bool))
+                a, values = act(ring, si, skip=np.array([x == 0 for x in left], dtype=bool) if dealer is None else ~dealer.on)
             else:
                 a, values = act(ring, si)
+            if dealer is not None:  # (an env waiting for its dealt game to start: its unread episode ends its turns)
+                a = dealer.hurry(a, ring, si)
             if journal is not None:  # written before the env steps: a stop from here on costs nothing of this step
-                journal.record(step, a, values, ring, si, act)
+                journal.record(step, a, values, ring, si, act, **({} if dealer is None else {"deals": dealer.take()}))
         a = np.ascontiguousarray(a, dtype=np.int32)
         values = {k: np.asarray(v, dtype=np.float64) for k, v in values.items() if v is not None}
         if trace is None:
@@ -3237,7 +3259,7 @@ def play_decisions(env_config, seeds, act, rewarder, macro_rewarder=None, num_en
             trace = _Trace(n, {k: np.float64 for k in values} | fixed)
         # The window keeps the open episodes still to be read: an env whose queue is done (``left``
         # 0) plays training seeds that are never read, so its episode does not hold the window open.
-        live = [int(first[i]) for i in range(n) if left[i] > 0]
+        live = [int(first[i]) for i in range(n) if left[i] > 0 and (dealer is None or dealer.on[i])]
         if live:
             trace.fit(min(live), step)
         for k, v in values.items():
@@ -3262,7 +3284,7 @@ def play_decisions(env_config, seeds, act, rewarder, macro_rewarder=None, num_en
         for i in np.nonzero(done)[0]:
             st = ring["ep_stats"][so, i]
             seed = int(rollout.episode_seeds(st, s))
-            if seed in wanted and left[i] > 0:
+            if seed in wanted and left[i] > 0 and (dealer is None or dealer.on[i]):
                 left[i] -= 1
                 engine = bool(err[i] == code_engine)
                 cut += int(engine)
@@ -3282,13 +3304,15 @@ def play_decisions(env_config, seeds, act, rewarder, macro_rewarder=None, num_en
                 total += k
                 if journal is not None:  # the finished game's line (a replayed step's: only where the record lacks it)
                     journal.game(ep, step, int(i))
-            elif env.seed_queue_len(i) == 0:
+            elif dealer is None and env.seed_queue_len(i) == 0:
                 left[i] = 0
             first[i] = step + 1
+        if dealer is not None and done.any():
+            dealer.after(done, step, recorded)
         if progress_every > 0 and time.monotonic() - last_progress >= progress_every:
             last_progress = time.monotonic()
             playing = [i for i in range(n) if left[i] > 0]
-            line = (f"play_decisions: {len(episodes['seed'])}/{len(wanted)} episodes done, {len(playing)} envs playing, "
+            line = (f"play_decisions: {len(episodes['seed'])}/{len(wanted)} episodes done{'' if dealer is None else ' (of those dealt)'}, {len(playing)} envs playing, "
                     f"step {step + 1}, {last_progress - t_start:.0f} s")
             if playing:
                 # The running episode's decisions are its steps since it began (`first`); its seed is the one the env's
@@ -3296,7 +3320,7 @@ def play_decisions(env_config, seeds, act, rewarder, macro_rewarder=None, num_en
                 i = max(playing, key=lambda j: step + 1 - int(first[j]))
                 mine = seeds[i::n]
                 k = len(mine) - env.seed_queue_len(i) - 1
-                seed = int(mine[k]) if 0 <= k < len(mine) else "?"
+                seed = int(mine[k]) if 0 <= k < len(mine) else "?" if dealer is None else int(dealer.seed[i])
                 sc_i = ring["scalars"][so][i]
                 line += (f"; the longest running: seed {seed} act {int(sc_i[col_act])} floor {int(sc_i[col_floor])} "
                          f"{room_name(int(sc_i[col_room]))} {step + 1 - int(first[i])} decisions")
@@ -3314,7 +3338,64 @@ def play_decisions(env_config, seeds, act, rewarder, macro_rewarder=None, num_en
     out_rows = {k: np.concatenate(v) for k, v in rows.items()}
     out_eps = {k: np.asarray(v, dtype=np.uint64 if k == "seed" else bool if k in ("terminated", "truncated", "engine_error") else np.int64)
                for k, v in episodes.items()}
-    return {"rows": out_rows, "episodes": out_eps, "errors": cut, "steps": step, "schema": s}
+    return {"rows": out_rows, "episodes": out_eps, "errors": cut, "steps": step, "schema": s,
+            **({} if dealer is None else {"seeds": np.asarray(list(dealer.seeds), dtype=np.uint64)})}
+
+
+class _Dealer:
+    """`play_decisions`' games from a shared queue (its docs, ``queue``): per env the game it was dealt (``seed``), whether it
+    has one not yet finished (``left``, 1 or 0) and whether it is in play (``on``: else the env still plays an unread
+    episode); ``seeds`` the games dealt so far (a dict's keys: in the order of the deals)."""
+
+    def __init__(self, env, queue, journal, n: int):
+        self.env, self.queue, self.journal, self.n = env, queue, journal, n
+        self.left = [0] * n
+        self.seed, self.on = np.zeros(n, dtype=np.uint64), np.zeros(n, dtype=bool)
+        self.seeds: dict[int, int] = {}
+        self.idle: list[int] = list(range(n))  # the envs without a game
+        self.new: list[list[int]] = []  # the deals the journal does not hold yet
+        held = [d for step in range(journal.resume_steps) for d in journal.deals(step)]
+        queue.recover(k for _, k, _ in held)
+        self._next(0, int(journal.resume_steps))
+        self.on[:] = np.asarray(self.left) > 0  # (the first games start with the env's reset)
+
+    def _next(self, step: int, recorded: int) -> None:
+        """The games dealt before step ``step``'s record: the recorded ones on a replayed step, else the queue's to the idle envs."""
+        if step < recorded:
+            deals = self.journal.deals(step)
+        else:
+            deals = [[i, k, seed] for i, (k, seed) in zip(self.idle, self.queue.deal(len(self.idle)))] if self.idle else []
+            self.new += deals
+        for i, k, seed in deals:
+            self.env.set_seed_queue(i, [seed])
+            self.idle.remove(i)
+            self.left[i], self.seed[i], self.on[i] = 1, seed, False
+            self.seeds[int(seed)] = int(k)
+
+    def take(self) -> list[list[int]]:
+        """The deals since the last record, for this step's."""
+        new, self.new = self.new, []
+        return new
+
+    def hurry(self, a: np.ndarray, ring: dict, slot: int) -> np.ndarray:
+        """The actions with END TURN, where legal, at the envs that wait for their dealt game to start."""
+        from sts_env.layout import END_TURN
+
+        wait = (np.asarray(self.left) > 0) & ~self.on & (ring["mask"][slot][:, END_TURN] != 0)
+        return np.where(wait, np.int32(END_TURN), a) if wait.any() else a
+
+    def after(self, done: np.ndarray, step: int, recorded: int) -> None:
+        """After the env step of ``step``, whose finished games the caller has read: the envs whose dealt game has started,
+        and the next games for the envs that are free."""
+        now = self.env.episode_seeds()
+        for i in np.flatnonzero(done):
+            if self.left[i] and not self.on[i]:
+                self.on[i] = now[i] == self.seed[i]
+            elif not self.left[i]:
+                self.on[i] = False
+                if i not in self.idle:
+                    self.idle.append(int(i))
+        self._next(step + 1, recorded)
 
 
 def value_summary(play: dict, macro: bool = False, waypoint: bool = False, turn_start: bool = False, map_select: bool = False) -> dict:

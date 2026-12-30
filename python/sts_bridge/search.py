@@ -1167,6 +1167,12 @@ UNTRAINED_CRITICS = {
         "pi3c7w, pi3 after seven rounds of combat policy improvement: the policy alone was fit, its critics left as pi3's",
     "fdb4c5b8b519d589155bb65d94d813e5c41cb1bda15ad4ec711f40b158ae92f9":
         "pi3c10, pi3 after ten rounds of combat policy improvement: the policy alone was fit, its critics left as pi3's",
+    "247519ad9553e1c9629162407b39d3e2819d5c1f55f235684ae13f943b007102":
+        "rd9, the fresh lineage after its rounds of combat and macro policy improvement: the policy alone was fit, its critics frozen",
+    "aba20f59ca130fd5887811baec9ebe712bb6fa9eb36c01395d6d4d6a14ff3055":
+        "silent_i03, the Silent after three rounds of combat policy improvement: the policy alone was fit, its critics frozen",
+    "7c1f1f93870ac3f00e79a17b6e2e64312ce7513abfede2306891bc956deb08e2":
+        "silent_sbc3, the Silent after rounds of policy improvement: the policy alone was fit, its critics frozen",
 }
 
 

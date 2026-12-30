@@ -59,6 +59,19 @@ plays: the agent's marker ``paced``). Every payload carries the
 agent's ``delay``; the mod (version 22) adopts it from the first payload it accepts, then ``[`` and ``]`` in the game
 window step it along `DELAYS` (slower, faster), its title line shows it, and it reports it on every message as
 ``selfsts.delay``, which `Pace` takes over the launch's. An older mod has no keys: the launch's delay holds.
+**Since version 27 it is a fight's alone** (the user, 2026-12-29): the decisions out of combat (rewards, the map, events,
+shops, campfires) have a delay of their own (``launch --macro-delay``, the payload's ``macro_delay``, the mod's
+``selfsts.macro_delay``), each held that long from when it came up. ``--delay`` alone sets both. With the network's own hints on a
+fight's decision is held from when it came up too (below, "While the network plays").
+
+**The control panel** (the user, 2026-12-29: mostly for streaming; docs/research/2026-12-29-control-panel/HANDOFF.md; the
+mod's `ControlPanel`, version 27): the options above as checkboxes and sliders at the window's top right, ``H`` hides it.
+At rest it is nearly transparent, and it lights up while the cursor is on it (version 29).
+The payload's ``controls`` asks for it and says what the mod cannot know: whether this run can search (``launch --search
+full`` or ``lite``) and the banned cards (`controls_of`). Its search box is ``selfsts.search`` (`searching`): off, the agent plays the
+network's own moves until it is on again. ``selfsts.panels`` says which panels are shown; what the player changes is kept
+for the next launch (`Kept`; ``gamedir.CONTROLS_KEPT``), but for the control panel itself, shown at every start, and for who plays, the search
+and the hints, which follow the command line: an unattended loop never starts in a human's hands. The deck panel is hidden until asked for.
 
 **The hints** (``launch --no-hints``; the user, 2026-12-24: the win probability alone, "without spoiling the moves", as a
 chess engine's bar): the mod (version 26) draws the recommendation, its marks and the panel's lines (a payload's
@@ -68,6 +81,10 @@ each recommendation (one pass of the network: ``T`` shows it at once), but no wi
 seconds of several cores (`watch` starts them when the hints come back at the same decision), and the log panel's rows
 go without their notes of what the network would have chosen, those made before the key too (`without_notes`; back with
 the hints). The win-probability panel is as ever.
+**While the network plays** (version 30; the user, 2026-12-30) its choice and the probabilities stand on the game's UI too, ahead
+of each command, as long as a delay holds the move (`Advisor.showing`, `Pace.left`: `SHOWING_SECONDS`); at full speed
+nothing is computed or sent. A fight's delay then counts from when the decision came up (`Pace`), so fights run a little slower at the
+same slider. ``T`` and the control panel's box switch the hints whoever plays. No win rates of the options there.
 
 ``advisor.ndjson`` records each recommendation (each option's ``win`` when it arrived in time) and what the human then
 played.
@@ -172,57 +189,75 @@ DELAY_MOD_VERSION = 22
 # The bridge mod's version whose hints a key hides (``selfsts.hints``; an older one always draws them) and that presses a
 # first-time tip's button in a window of any shape (its ``TipPatch``: `agent.TIP_GOT_IT`).
 HINTS_MOD_VERSION = 26
-# The delays ``[`` and ``]`` step through, in seconds (the mod's own ladder, ``Advisor.DELAYS``: kept equal by
+# The bridge mod's version with the control panel (module docs: ``selfsts.macro_delay``, ``selfsts.search``, ``selfsts.panels``).
+CONTROLS_MOD_VERSION = 27
+# ... the one that draws the network's hints while it plays (`Advisor.showing`).
+SHOWING_MOD_VERSION = 30
+# The least time a move must still be held for its hints to be shown first: under it they would only flicker.
+SHOWING_SECONDS = 0.15
+# The delays ``[`` and ``]`` and the control panel's sliders step through, in seconds (the mod's own ladder, ``Advisor.DELAYS``: kept equal by
 # tests/test_advisor.py). The largest a launch takes (`launch`'s ``--delay``) and the mod reports.
 DELAYS = (0.0, 0.25, 0.5, 1.0, 2.0)
 MAX_DELAY = 60.0
 
 
-def mod_delay(msg: dict | None) -> float | None:
+def mod_delay(msg: dict | None, key: str = "delay") -> float | None:
     """The autoplay's delay the game reports (the bridge mod's ``selfsts.delay``, seconds: the agent's own until a key
-    moved it), or None: an older mod, or none adopted yet."""
+    moved it; ``key`` ``macro_delay``: its delay out of combat), or None: an older mod, or none adopted yet."""
     mod = ((msg or {}).get("game_state") or {}).get("selfsts") or {}
-    d = mod.get("delay")
+    d = mod.get(key)
     if isinstance(d, bool) or not isinstance(d, (int, float)) or not 0.0 <= d <= MAX_DELAY:
         return None
     return float(d)
 
 
 class Pace:
-    """The network's actions at least ``delay`` seconds apart while it autoplays (module docs): `wait` before each of its
-    commands sleeps what is left of the delay since the previous one was sent (`sent`), so the agent's own time (a
-    search's, the free-kill probe's) counts toward it; the first command waits for nothing. The delay the game reports
-    (`mod_delay`: the keys) wins over ``delay`` (the launch's) once there is one. ``macro`` (launch
-    --macro-delay): a decision out of combat also waits until that many seconds after it came up (`wait`'s ``shown``): a
-    fight paces itself by its cards' animations, a reward or a map screen is gone at once. ``clock`` and ``sleep`` are the
-    tests'."""
+    """The network's pace while it autoplays (module docs), `wait` before each of its commands. In a fight its actions go at
+    least ``delay`` seconds apart: the wait is what is left since the previous one was sent (`sent`), so the agent's own
+    time (a search's, the free-kill probe's) counts toward it, and the first waits for nothing. Out of combat (`wait`'s
+    ``shown``: when the decision came up) a decision stays up for ``macro`` seconds: a fight paces itself by its cards'
+    animations, a reward or a map screen is gone at once. The two never add up nor bound each other (the user, 2026-12-29).
+    **With the network's own hints on** (`Advisor.showing`; the user, 2026-12-30: "show every move") a fight's decision too stays
+    up for ``delay`` from when it came up (``fight``): counted from the last command, a card's animation (0.6-0.8 s) used it up.
+    What the game reports (`mod_delay`: the keys, the control panel's sliders) wins over the launch's ``delay`` and
+    ``macro`` (absent: ``delay``'s). A mod of before the control panel reports the one delay: once its keys moved it, both
+    follow it. ``clock`` and ``sleep`` are the tests'."""
 
     _sleep = staticmethod(time.sleep)  # (the default sleep, looked up at each call: a test replaces it here)
 
-    def __init__(self, delay: float = 0.0, log=None, clock=time.monotonic, sleep=None, macro: float = 0.0):
+    def __init__(self, delay: float = 0.0, log=None, clock=time.monotonic, sleep=None, macro: float | None = None):
         self.delay = float(delay)
-        self.macro = float(macro)
+        self.macro = self.delay if macro is None else float(macro)
         self.log = log or (lambda m: None)
         self.clock = clock
         self.sleep = sleep or (lambda s: Pace._sleep(s))
         self.last: float | None = None
-        self.said: float | None = None
+        self.said = (0.0, 0.0)
         self.slept = 0.0
 
-    def current(self, msg: dict | None) -> float:
-        d = mod_delay(msg)
-        return self.delay if d is None else d
+    def current(self, msg: dict | None) -> tuple[float, float]:
+        """The two delays at the game's message: a fight's, and out of combat."""
+        d, m = mod_delay(msg), mod_delay(msg, "macro_delay")
+        if m is None:
+            m = self.macro if d is None or abs(d - self.delay) < 1e-3 else d  # (the mod holds a float: 0.3 comes back 0.30000001)
+        return self.delay if d is None else d, m
 
-    def wait(self, msg: dict | None, shown: float | None = None) -> float:
+    def left(self, msg: dict | None, shown: float | None = None, fight: bool = False) -> float:
+        """What `wait` would sleep now (0 or less: nothing)."""
+        now = self.current(msg)
+        if shown is not None:
+            return now[0 if fight else 1] - (self.clock() - shown)
+        return now[0] - (self.clock() - self.last) if self.last is not None else 0.0
+
+    def wait(self, msg: dict | None, shown: float | None = None, fight: bool = False) -> float:
         """Sleeps before one of the network's commands at the game's message ``msg``; the seconds slept. ``shown``: for a
-        decision out of combat, when it came up (the clock's time): it also waits out ``macro`` from then."""
-        d = self.current(msg)
-        if d != self.said and (self.said is not None or d > 0):
-            self.log(f"autoplay delay: {d:g} s between the network's actions")
-        self.said = d
-        left = d - (self.clock() - self.last) if d > 0 and self.last is not None else 0.0
-        if shown is not None and self.macro > 0:
-            left = max(left, self.macro - (self.clock() - shown))
+        decision out of combat, when it came up (the clock's time), and for a fight's whose hints are shown (``fight``); None: in
+        a fight."""
+        now = self.current(msg)
+        if now != self.said:
+            self.log(f"autoplay delay: {now[0]:g} s between the network's actions in a fight, {now[1]:g} s at each decision out of combat")
+        self.said = now
+        left = self.left(msg, shown, fight)
         if left <= 0:
             return 0.0
         self.sleep(left)
@@ -234,6 +269,60 @@ class Pace:
         self.last = self.clock()
 
 
+def searching(msg: dict | None) -> bool:
+    """Whether the agent may search (the control panel's box, ``selfsts.search``: the bridge mod's version 27 says it in a
+    run that can; else it may)."""
+    mod = ((msg or {}).get("game_state") or {}).get("selfsts") or {}
+    return mod.get("search", True) is not False
+
+
+class Kept:
+    """What the player set in the game window, kept for the next launch (``gamedir.CONTROLS_KEPT``; module docs). The first
+    report of a run is where it started (the command line, else what was kept); only what moves away from it is written,
+    so an option of one launch does not become the next one's default. The control panel hidden with ``H`` is not kept: every
+    run starts with it shown (the user, 2026-12-29: hidden once, it had stayed hidden). ``path`` None: nothing is kept."""
+
+    def __init__(self, path: str | Path | None, log=None):
+        self.path = Path(path) if path else None
+        self.log = log or (lambda m: None)
+        self.seen: dict | None = None
+
+    def saw(self, msg: dict | None) -> None:
+        """A message of the game. Never raises: the file is a convenience."""
+        if self.path is None:
+            return
+        mod = ((msg or {}).get("game_state") or {}).get("selfsts") or {}
+        panels = mod.get("panels")
+        if not isinstance(panels, dict):
+            return
+        now = {k: v for k, v in (("delay", mod_delay(msg)), ("macro_delay", mod_delay(msg, "macro_delay"))) if v is not None}
+        if isinstance(speed := mod.get("animation_speed"), (int, float)):  # (version 31)
+            now["animation_speed"] = round(float(speed), 3)  # (the game's float32: 1.15 is 1.149999976)
+        now.update({k: v for k, v in panels.items() if k in ("log", "deck") and isinstance(v, bool)})
+        seen, self.seen = self.seen, {**(self.seen or {}), **now}
+        moved = {k: v for k, v in now.items() if seen is not None and k in seen and seen[k] != v}
+        if moved:
+            try:
+                from .gamedir import keep_controls
+
+                keep_controls(self.path, moved)
+            except OSError as e:
+                self.log(f"the control panel's settings were not kept ({type(e).__name__}: {e})")
+                self.path = None
+
+
+def controls_of(job: dict) -> dict:
+    """The payload's ``controls`` for the job (module docs): whether its search can be switched (``search``: `networks.SEARCHES`'s, built
+    before the game started), else what the box says beside it (``note``), and the banned cards' names (``ban``)."""
+    from . import ban, networks
+
+    full = job.get("search") in networks.SEARCHES
+    net = networks.load().of_class(job.get("character", "ironclad"))
+    note = "--search lite" if net is not None and net.search else "none yet"
+    names = [n for n in ban.text(ban.recorded(job)).split(",") if n]
+    return {"search": full, **({} if full else {"note": note}), **({"ban": names[:40]} if names else {})}
+
+
 def autoplay(msg: dict | None) -> bool:
     """Whether the game says the agent plays (the bridge mod's ``selfsts.autoplay``; an older mod has no key and no
     advisor: the agent plays)."""
@@ -242,8 +331,8 @@ def autoplay(msg: dict | None) -> bool:
 
 
 def hints(msg: dict | None) -> bool:
-    """Whether the game draws the network's recommendation while the human plays (the bridge mod's ``selfsts.hints``,
-    version 26; an older mod always does)."""
+    """Whether the game draws the network's hints (the bridge mod's ``selfsts.hints``, version 26: its key ``T``; since version
+    30 while the network plays too; an older mod always draws the human's)."""
     mod = ((msg or {}).get("game_state") or {}).get("selfsts") or {}
     return bool(mod.get("hints", True))
 
@@ -452,9 +541,12 @@ class Advisor:
     ``"simple"``, ``procs``), or None: no win rates."""
 
     def __init__(self, port: int | None, net=None, out: Path | None = None, log=None,
-                 style_path: str | Path | None = None, win: dict | None = None, delay: float = 0.0):
+                 style_path: str | Path | None = None, win: dict | None = None, delay: float = 0.0,
+                 macro_delay: float | None = None, controls: dict | None = None):
         self.sender = Sender(port) if port else None
         self.delay = float(delay)  # the autoplay's delay the mod adopts from the first payload (module docs)
+        self.macro_delay = self.delay if macro_delay is None else float(macro_delay)  # its delay out of combat, as the other
+        self.controls = controls  # the control panel's part of every payload (`controls_of`), or None: no panel
         self.net = net
         self.log = log or (lambda m: None)
         self.seq = 0
@@ -473,6 +565,8 @@ class Advisor:
         self.rec: dict | None = None  # the recommendation at the current decision
         self.hints = True  # whether the mod draws it (`hints`, as the last message said)
         self.win_due = False  # the hints came back on (`keyed`) and `watch` has not looked at the win rates yet
+        self.marked = False  # the payload on show holds the network's own hints (`showing`)
+        self.show_said = False  # a decision the network's own hints failed at was said (`not_shown`)
         self.log_rows: list[dict] = []  # the log panel's rows (`rooms`)
         self.followed = [0, 0]  # the human's choices that were the network's, and all of them
         # The win rates (`winif`): the workers' init, their client (started at the first recommendation), and whether
@@ -523,6 +617,9 @@ class Advisor:
         adv = self.last["adv"]
         adv["style"] = {**{k: self.style[k] for k in MOD_STYLE}, "win": self.style["win_color"]}
         adv["delay"] = self.delay  # (the mod adopts the first it accepts: the keys move it from there)
+        adv["macro_delay"] = self.macro_delay
+        if self.controls is not None:
+            adv["controls"] = self.controls
         adv.pop("deck", None)
         if self.style["deck"]:
             # How to draw the deck panel: the mod reads the cards from the game's piles itself.
@@ -580,9 +677,9 @@ class Advisor:
 
     def mode(self, auto: bool, lines: list | None = None) -> None:
         """The agent plays (``auto``) or follows the human with nothing to recommend (``lines``: why)."""
-        if self.auto == auto and lines is None and self.rec is None:
+        if self.auto == auto and lines is None and self.rec is None and not self.marked:
             return
-        self.auto, self.rec = auto, None
+        self.auto, self.rec, self.marked = auto, None, False
         self._send({"auto": auto, "marks": [], **({"lines": lines} if lines else {})})
 
     def recommend(self, sh, msg: dict, kind: str, cands: list[tuple[int, str]], command, eng=None) -> dict | None:
@@ -591,7 +688,7 @@ class Advisor:
         ones); ``command(x)``: the CommunicationMod command of engine input ``x`` (None when it has none); ``eng``: the
         replica's state or a function giving it (the shop's labels)."""
         self._style()
-        self.auto, self.hints, self.win_due = False, hints(msg), False
+        self.auto, self.hints, self.win_due, self.marked = False, hints(msg), False, False
         gs = msg.get("game_state") or {}
         try:
             rec = self._recommend(sh, gs, kind, cands, command, eng)
@@ -610,8 +707,35 @@ class Advisor:
                 self._win_start(sh, rec)
         return rec
 
+    def showing(self, sh, msg: dict, kind: str, cands: list[tuple[int, str]], command, chosen: int, eng=None) -> None:
+        """While the network plays at a pace: its choice (``chosen``: the action about to be played, a search's too) and the
+        probabilities of it and its alternatives, on the game's UI until the command moves the game (`mode` takes them
+        away). `recommend`'s arguments; no lines, no win rates, no record. Never raises: a decision it fails at has none."""
+        try:
+            self._style()
+            gs = msg.get("game_state") or {}
+            rec = self._recommend(sh, gs, kind, cands, command, eng, chosen)
+            if rec is None or not rec["marks"] or rec["mark_actions"][0] != chosen:
+                return  # (a choice with nothing to point at: its alternatives alone would mislead)
+            hand = [c.get("uuid") for c in (gs.get("combat_state") or {}).get("hand") or []]
+            self.auto, self.rec, self.marked = True, None, True
+            self._send({"auto": True, "hint": True, "screen": gs.get("screen_type") or "", "floor": gs.get("floor", -1),
+                        **({"hand": hand} if gs.get("combat_state") else {}), "marks": rec["marks"]})
+        except BaseException as e:  # noqa: BLE001 - the display must never stop the run (a Rust panic neither)
+            self.not_shown(sh, e)
+
+    def not_shown(self, sh, e: BaseException) -> None:
+        """The network's own hints failed at this decision: said once a run, and the run goes on (an interrupt goes through)."""
+        from .mirror import recoverable
+
+        if not recoverable(e):
+            raise e
+        if not self.show_said:
+            self.show_said = True
+            self.log(f"advisor: no hints for the network's move at decision {decision_index(sh)} ({type(e).__name__}: {e}); said once")
+
     def keyed(self, msg: dict) -> None:
-        """A message of the game while the human plays, whether the agent follows it or has lost track: once the hints' key
+        """A message of the game, whoever plays, whether the agent follows it or has lost track: once the hints' key
         flipped them, the payload on show goes again, its log panel's rows with or without their notes (`without_notes`)."""
         now = hints(msg)
         if now == self.hints:
@@ -721,7 +845,7 @@ class Advisor:
             lines.append(line)
         return lines
 
-    def _recommend(self, sh, gs: dict, kind: str, cands, command, eng) -> dict | None:
+    def _recommend(self, sh, gs: dict, kind: str, cands, command, eng, chosen: int | None = None) -> dict | None:
         if self.net is None or not cands:
             return None
         obs, mask = sh.observation(), sh.mask()
@@ -729,7 +853,7 @@ class Advisor:
         p = probabilities(logits, mask)
         from .net import greedy_action
 
-        top = int(greedy_action(logits))
+        top = int(greedy_action(logits)) if chosen is None else int(chosen)
         inputs = dict(cands)
         order = [top] + [int(a) for a in np.argsort(-p, kind="stable") if int(a) != top and int(a) in inputs
                          and p[a] >= float(self.style["min_p"])]
@@ -831,4 +955,4 @@ def from_job(job: dict, net, link) -> Advisor | None:
         return None
     return Advisor(job.get("advisor_port"), net=net, out=Path(job["out"]),
                    log=link.log, style_path=job.get("advisor_style"), win=win_of(job, net),
-                   delay=float(job.get("delay") or 0.0))
+                   delay=float(job.get("delay") or 0.0), macro_delay=job.get("macro_delay"), controls=controls_of(job))

@@ -13,9 +13,9 @@ import com.megacrit.cardcrawl.screens.mainMenu.MenuButton;
 /**
  * The main menu's Continue, pressed once (version 23; the user, 2026-12-09: a resumed run, python/sts_bridge/launch.py
  * {@code --resume} and {@code --resume-save}). The bridge puts the save to resume where the game reads it (its game
- * folder's {@code saves/IRONCLAD.autosave}, profile slot 0) and starts the game with the JVM property {@code
+ * folder's {@code saves/CLASS.autosave}, profile slot 0; any class's since version 31, the Ironclad's alone before) and starts the game with the JVM property {@code
  * selfsts.continue=on}; at the first frame the main menu stands with its Continue button (which the menu shows when a
- * save exists, J:screens/mainMenu/MainMenuScreen.java {@code setMainMenuButtons}) and the Ironclad's save in place,
+ * save exists, J:screens/mainMenu/MainMenuScreen.java {@code setMainMenuButtons}) and a class's save in place,
  * this presses it: the button's own effect, as its click runs it (J:screens/mainMenu/MenuButton.java {@code update}:
  * {@code buttonEffect}, whose {@code RESUME_GAME} case darkens the menu and calls {@code resumeGame}, then {@code
  * hideMenuButtons}). The game then loads the save by its normal path (CardCrawlGame's {@code loadingSave}), and the
@@ -39,7 +39,7 @@ public final class ContinuePress implements PostUpdateSubscriber {
   public static void initialize() {
     if (ON) {
       BaseMod.subscribe(new ContinuePress());
-      System.out.println("selfsts continue: on (the main menu's Continue is pressed once, on the Ironclad's save)");
+      System.out.println("selfsts continue: on (the main menu's Continue is pressed once, on the save in place)");
     }
   }
 
@@ -56,6 +56,20 @@ public final class ContinuePress implements PostUpdateSubscriber {
     return null;
   }
 
+  /**
+   * The save Continue loads: the first class's that has one, in the game's own order (J:characters/CharacterManager.java
+   * {@code loadChosenCharacter}; the launcher puts one there), or null.
+   */
+  static String save() {
+    for (AbstractPlayer p : CardCrawlGame.characterManager.getAllCharacters()) {
+      String path = SaveAndContinue.getPlayerSavePath(p.chosenClass);
+      if (Gdx.files.local(path).exists()) {
+        return path;
+      }
+    }
+    return null;
+  }
+
   @Override
   public void receivePostUpdate() {
     if (done) {
@@ -67,12 +81,12 @@ public final class ContinuePress implements PostUpdateSubscriber {
           || m.screen != MainMenuScreen.CurScreen.MAIN_MENU) {
         return;
       }
-      String path = SaveAndContinue.getPlayerSavePath(AbstractPlayer.PlayerClass.IRONCLAD);
+      String path = save();
       MenuButton resume = resumeButton(m);
-      if (resume == null || !Gdx.files.local(path).exists()) {
+      if (resume == null || path == null) {
         if (++waited == PATIENCE) {
-          System.out.println("selfsts continue: the main menu shows no Continue for the Ironclad's save (" + path
-              + (resume == null ? ": no Continue button, the game found no valid save" : ": not there") + "); nothing pressed");
+          System.out.println("selfsts continue: the main menu shows no Continue for a save (" + (path == null ? "none in saves/: not put there, or found corrupt by the game and taken away"
+              : path + ": no Continue button, the game found no valid save") + "); nothing pressed");
         }
         return;
       }

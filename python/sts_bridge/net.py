@@ -478,6 +478,9 @@ class Net:
         self.enum = f["enum"]
         self.verb = f["verb"]
         self.k = f["constants"]
+        # What the summary hints read of the orbs (`Featurizer.frost_block`, Barrage's hits; 2026-12-29). An export of before
+        # has no such block: its network was trained on the hints without them, and reads them so.
+        self.orb_hints = f.get("orb_hints")
         self.token_types = list(f["token_types"])
         self.option_features = list(f["option_features"])
         self.option_reads = [tuple(r) for r in f["option_reads"]]
@@ -752,6 +755,22 @@ class Net:
             d["o_burning"] = np.where(to_map, burning.astype(np.int64), MISSING)
         return d
 
+    def _frost_block(self, t: dict[str, np.ndarray]) -> int:
+        """The block the Frost orbs would give if the turn ended now (`Featurizer.frost_block`)."""
+        H = self.orb_hints
+        if not H:
+            return 0
+        oc, pc = self.col["orbs"], self.col["powers"]
+        oid, relic, pw = t["orbs"][:, oc["orb_id"]], t["relics"][:, self.col["relics"]["relic_id"]], t["powers"]
+        frost = np.where(oid == H["frost"], t["orbs"][:, oc["passive"]].astype(np.int64), 0)
+        empty = oid == H["empty"]
+        new = 0
+        if (relic == H["frozen_core"]).any() and empty.any():
+            focus = pw[(pw[:, pc["owner"]] == 0) & (pw[:, pc["power_id"]] == H["focus"]), pc["amount"]].astype(np.int64).sum()
+            new = max(H["frost_passive"] + int(focus), 0)
+        first = int(frost[0]) + (new if empty[0] else 0)
+        return int(frost.sum()) + new + (first if (relic == H["cables"]).any() else 0)
+
     def _action(self, t: dict[str, np.ndarray], a: np.ndarray):
         """Bags, creature and source ids of the legal actions ``a`` (`Featurizer._action`)."""
         sc, cc, mc, pc = self.col["scalars"], self.card_col, self.col["monsters"], self.col["potions"]
@@ -787,6 +806,10 @@ class Net:
         )
         if self.enc["hints"]:
             target = mon[tc]
+            if self.orb_hints:  # Barrage: one hit per orb out
+                oid = t["orbs"][:, self.col["orbs"]["orb_id"]]
+                out = int(((oid != 0) & (oid != self.orb_hints["empty"])).sum())
+                hits = np.where(x[:, cc["card_id"]] == self.orb_hints["barrage"], out, hits)
             left = np.maximum(target[:, mc["hp"]] + target[:, mc["block"]] - hits * np.maximum(hover, 0), 0)
             d.update(target_left=gate(aimed, left), lethal=(aimed & (left == 0)).astype(np.int64))
         creature = np.where(targeted, tgt + k["MONSTER_CREATURE_BASE"], 0)
@@ -905,7 +928,8 @@ class Net:
         d = {}
         if self.enc["hints"]:
             incoming = (mon[:, mc["intent_dmg"]] * mon[:, mc["intent_hits"]]).sum()
-            d = {"incoming": np.array([incoming]), "incoming_net": np.array([max(incoming - scal[sc["block"]], 0)])}
+            net = max(incoming - scal[sc["block"]] - self._frost_block(t), 0)
+            d = {"incoming": np.array([incoming]), "incoming_net": np.array([net])}
         if self.draw:  # draft 12: the next turn's numbers
             d["next_hand"] = t["next_hand"][self.draw_player_cols][None]
         orb = np.flatnonzero(t["orbs"][:, self.col["orbs"]["orb_id"]] != 0)  # draft 16: the orb slots (an empty one has Empty's id)

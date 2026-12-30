@@ -94,6 +94,10 @@ FINAL_ACT_PREFS = {"IRONCLAD_WIN": "true", "THE_SILENT_WIN": "true", "DEFECT_WIN
 # streamers' and their viewers' preference (the user, 2026-12-07). It only moves the camera
 # (J:helpers/ScreenShake.java:53, the one reader of ``Settings.SCREEN_SHAKE``): no logic reads it.
 SCREEN_SHAKE = ("STSGameplaySettings", "Screen Shake")
+# The languages ``launch --language`` starts the game in, by the game's own names (J:core/Settings.java GameLanguage): the pinned
+# profile's English, and those the bridge mod's panels speak (its `Words`). The play is the same: the bridge goes by the game's ids.
+LANGUAGE = ("STSGameplaySettings", "LANGUAGE")
+LANGUAGES = ("eng", "zhs", "zht")
 
 
 def repo_root() -> Path:
@@ -393,10 +397,12 @@ def pinned_profile(profile_dir: Path) -> dict:
     return profile
 
 
-def profile_prefs(profile: dict, final_act: bool, screen_shake: bool = False) -> dict[str, dict[str, str]]:
+def profile_prefs(profile: dict, final_act: bool, screen_shake: bool = False,
+                  language: str = "eng") -> dict[str, dict[str, str]]:
     """The pref files to write (name -> entries, as strings): the pinned profile's, with the final
     act's overlay on ``STSPlayer`` when ``final_act`` (module docs), and the game's screen shake on only with
-    ``screen_shake`` (`SCREEN_SHAKE`; the profile's pin stays on the base file, as for the final act)."""
+    ``screen_shake`` (`SCREEN_SHAKE`; the profile's pin stays on the base file, as for the final act), in ``language``
+    (`LANGUAGES`)."""
     prefs = {name: {k: str(v) for k, v in entries.items()} for name, entries in profile["prefs"].items()}
     if final_act:
         clash = {k: prefs["STSPlayer"][k] for k in FINAL_ACT_PREFS if k in prefs["STSPlayer"]}
@@ -405,6 +411,8 @@ def profile_prefs(profile: dict, final_act: bool, screen_shake: bool = False) ->
         prefs["STSPlayer"] = {**prefs["STSPlayer"], **FINAL_ACT_PREFS}
     name, key = SCREEN_SHAKE
     prefs[name] = {**prefs[name], key: "true" if screen_shake else "false"}
+    name, key = LANGUAGE
+    prefs[name] = {**prefs[name], key: language.upper()}
     return prefs
 
 
@@ -420,6 +428,39 @@ def window_ok(width: int, height: int) -> bool:
 # so the launcher need not know the screen. The window's size, which the file no longer holds then, waits in `WINDOW_KEPT`.
 FULLSCREEN_SIZE = (32000, 18000)
 WINDOW_KEPT = "window.kept"
+
+
+# What the player set in the control panel (`advisor.Kept` writes it, launch reads it at the next start): the two delays, the
+# animations' speed and which panels are shown.
+CONTROLS_KEPT = "controls.kept.json"
+# The fastest a fight goes (``launch --animation-speed``; the bridge mod's `AnimationSpeed`; its slider ends at 2).
+ANIMATION_SPEED_MAX = 5.0
+
+
+def kept_controls(path: Path) -> dict:
+    """The settings `CONTROLS_KEPT` holds: ``delay`` and ``macro_delay`` (seconds), ``animation_speed``, ``log`` and ``deck``
+    (whether each panel is shown; an older file's ``controls`` is not read: the control panel starts shown); what is missing or not of its kind is left out."""
+    try:
+        held = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(held, dict):
+        return {}
+    from .advisor import MAX_DELAY
+
+    out = {k: float(v) for k in ("delay", "macro_delay")
+           if isinstance(v := held.get(k), (int, float)) and not isinstance(v, bool) and 0.0 <= v <= MAX_DELAY}
+    if isinstance(v := held.get("animation_speed"), (int, float)) and not isinstance(v, bool) and 1.0 <= v <= ANIMATION_SPEED_MAX:
+        out["animation_speed"] = float(v)
+    return {**out, **{k: held[k] for k in ("log", "deck") if isinstance(held.get(k), bool)}}
+
+
+def keep_controls(path: Path, moved: dict) -> None:
+    """Writes ``moved`` over what `CONTROLS_KEPT` holds (whole: a reader never sees half a file)."""
+    path = Path(path)
+    part = path.with_suffix(".part")
+    part.write_text(json.dumps({**kept_controls(path), **moved}, indent=1) + "\n", encoding="utf-8")
+    part.replace(path)
 
 
 def window_size(game: Path, asked: tuple[int, int] | None, pinned: tuple[int, int]) -> tuple[tuple[int, int], str]:
@@ -443,7 +484,8 @@ def window_size(game: Path, asked: tuple[int, int] | None, pinned: tuple[int, in
 def prepare(game: Path, files: GameFiles, agent_command: str, *, check_jar: bool = True, fps: int | None = None,
             final_act: bool = False, mod_jar: Path | None = None,
             window: tuple[int, int] | None = None, verbose: bool = False,
-            rng_fix: bool = False, screen_shake: bool = False, fullscreen: bool = False) -> tuple[tuple[int, int], str]:
+            rng_fix: bool = False, screen_shake: bool = False, fullscreen: bool = False,
+            language: str = "eng") -> tuple[tuple[int, int], str]:
     """Materializes ``game`` (creating it, or reusing one marked by ``MARKER``) for one launch with ``files``
     (`game_files`: the game's jar and Java stay where they are; the three mods' jars are copied in, `copy_mods`).
     ``fps`` overrides the profile's frame cap (and turns vsync off): at 10 fps the game's frame
@@ -467,7 +509,7 @@ def prepare(game: Path, files: GameFiles, agent_command: str, *, check_jar: bool
     ``game.log``; notes/communication-mod-notes.md). ``messages.ndjson`` holds every message anyway.
 
     ``rng_fix`` (``launch --rng-fix``): the RNG Fix mod's jar (``game.json``'s ``rngfix``) is copied in beside the
-    three. ``screen_shake`` (``launch --turn-on-screen-shake``): the game's screen shake on (`SCREEN_SHAKE`: off by
+    three. ``language`` (``launch --language``): the game's language (`LANGUAGES`). ``screen_shake`` (``launch --turn-on-screen-shake``): the game's screen shake on (`SCREEN_SHAKE`: off by
     default; the game's own options screen still turns it on or off for the rest of a launch)."""
     root = repo_root()
     profile_dir = root / "data/profile"
@@ -501,7 +543,7 @@ def prepare(game: Path, files: GameFiles, agent_command: str, *, check_jar: bool
 
     for d in ("saves", "runs", *PREFS_DIRS):
         shutil.rmtree(game / d, ignore_errors=True)
-    prefs = profile_prefs(profile, final_act, screen_shake)
+    prefs = profile_prefs(profile, final_act, screen_shake, language)
     for d in PREFS_DIRS:
         (game / d).mkdir()
         for name, entries in prefs.items():

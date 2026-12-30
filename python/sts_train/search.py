@@ -676,7 +676,7 @@ seeds** (common random numbers: the reward luck of a world's rerolls is shared b
 world's own draws are shared by all). ``combat_rerolls`` 0: no redraw, the line's own world: **the line itself walks on**,
 from its own slot (it stands just past the winning action) and its own closing row (its tables copied out of the wave's block
 as it closes, `_pw_close`), so nothing is replayed, copied in the pool or simulated twice (`_own_rows`; since 2026-12-21: before,
-a plain copy of the root was replayed to the same state, 39% of the moves xxxxxx's play search simulated; the tests hold the two
+a plain copy of the root was replayed to the same state, 39% of the moves rd9's play search simulated; the tests hold the two
 equal bit for bit, `_reroll_replay`). Why rerolls at all, when a determinized world gives its
 options the same rewards: luck cancels only between two lines that both leave the fight in that world; a line that wins
 carries its world's reward luck (2-3 points of W a world at hallways and elites) against a line that goes on and is valued
@@ -748,12 +748,44 @@ q, it is flagged in ``last_unsearched`` (critic_rows records it as not searched)
 its K roots is determinized. A root at or below P, one without a valued world and one the determinizer refuses go on to the
 search **exactly as without the setting**: the same seeds (the probe reads the first k columns of the call's draw and draws
 nothing), so the same lines, q and score bit for bit where a row's pass does not depend on its batch; its greedy action's
-first k worlds are played twice. Why (runs/analysis/2026-12-21-search-design; the fight ladder of xxxxxx, 23,535 decisions, every
+first k worlds are played twice. Why (runs/analysis/2026-12-21-search-design; the fight ladder of rd9, 23,535 decisions, every
 line to the fight's end): two thirds of the fight decisions stand above 0.99 and hold four fifths of the search's plies, and
 the search's gain there is -0.04 (0.07) points a game of +9.3. k is at most every class's K. *Diagnostics:*
 ``combat_sure/roots`` (the roots probed), ``skipped``, ``lines``, ``plies``, ``p_sum`` over ``p_lines`` = ``p_mean`` (the
 probed roots' means) and ``s`` (the probe's sets' seconds); ``children``, ``plies`` and the per-class counts leave the probe
 out, ``combat_v/*`` and ``reroll/*`` hold its lines too. The bridge's torch search plays it (`critic_rows.search_kw_with`).
+
+**The pre-fight bound of the combat search** (``combat_prefight``, a dict ``{"above": X, "heart_above": Y}``; ``critic_rows
+--search-kw``'s key, play time only; None, the default, is the search above bit for bit; `parse_combat_prefight`; the user,
+2026-12-30: search only the fights in doubt before they start, "90% or below, or heart"). **IT CHANGES WHAT IS PLAYED**: in a fight
+entered at a win probability above X every decision is the policy's own, neither probed nor searched. The probability is the W
+network's (``combat_w_net``; refused without it) at the fight's pre-fight MAP row, `citer.prefight`'s: the game's last MAP decision
+before the fight (the map screen that chose the room, the one before an event that turned into a fight, the one between A20's two
+Act 3 bosses, the Heart's door); `search_policy` reads it as the play passes it (`Lookahead.observe_prefight`, which a play
+journal's record holds). The Heart's fight is searched whatever W said, unless ``heart_above`` gives it a bound of its own. A fight without a
+MAP row before it is searched. Skipped rows are flagged in ``last_unsearched``. *Diagnostics:* ``combat_prefight/skipped`` (the call's roots
+left to the policy) and ``combat_prefight/w_rows`` (the MAP rows read).
+
+**The combat search's beta by room** (``combat_beta``, a dict of any of `COMBAT_BETA_ROOMS`, ``{"elite": B, "boss": B, "act4": B}``;
+``critic_rows --search-kw``'s key, play time only; None, the default, is the search above bit for bit; `parse_combat_beta`; 2026-12-30:
+48 worlds at beta 320 play the Silent's Act 1 boss worse than her network alone, at 120 level with it). **IT CHANGES WHAT IS PLAYED**: a
+root's score ``l + beta * q``, and the prior ``l / beta`` of its race, take its fight's beta (``act4``: every fight of Act 4, whatever its
+room); any other root's is ``beta``. Without the race the lines and their worlds are the same. Refused beside the adaptive expansion, the
+second ply and the expert search, which read ``beta`` too.
+
+**The race of the combat search** (``combat_race``, a dict ``{"at": [k, ...], "c": c, "rare": r}``; ``critic_rows --search-kw``'s
+key, play time only; None, the default, is the search above bit for bit; `parse_combat_race`, `race_drops`; 2026-12-30). **IT
+CHANGES SCORES, and now and then a decision**: most of a play's time is the hard fights' K 256 worlds of *every* option, and most
+options are out of the running after a few dozen. Every searched root's options play the same first ``at[0]`` worlds (the seeds of
+the full search); there an option goes no further when its ``q + l / beta`` stands behind the leader's by more than ``c`` standard
+errors of the paired difference over the worlds (``rare / n`` added in quadrature: n equal worlds do not show that a rare
+death is not there), or when it is a copy of the leader; the others play on to ``at[1]``, and so on to their class's K. A
+root whose leader is alone stops there. *The q* of an option that finished is the mean over its worlds, the full search's own
+(up to a pass's batch); of a dropped one the leader's final mean less the distance it was dropped at, so a dropped option never
+scores above the leader it lost to. ``last_combat_k`` holds the worlds each option played (NaN past them). Each stop waits for its
+longest line, so few stops are cheaper than many. The probe of the sure roots comes before it, unchanged. Needs the
+win-probability mode (which refuses the expansion of either class to more worlds) and the search by room. *Diagnostics:* ``combat_race/lines_full`` (the lines the full search would play),
+``combat_race/dropped``, ``combat_race/stopped_roots`` (the roots left with one option) and ``combat_race/sets``.
 
 **The rollout leaf, the ply accounting and the prior temperature** (``macro_leaf``,
 ``macro_rollout_rooms``, ``macro_ceiling``, ``macro_prior_temp``, ``macro_act_temp``; ``ppo.py --search-macro-leaf``,
@@ -1980,6 +2012,9 @@ def parse_combat_hard(spec) -> dict | None:
 
 # The sure roots of the combat search (``combat_sure``; module docs of that name): the probe's worlds when the spec names none.
 COMBAT_SURE_K = 16
+# The race of the combat search (module docs of that name): the standard errors an option may stand behind the leader, and the
+# size of a difference no world has shown yet.
+COMBAT_RACE_C, COMBAT_RACE_RARE = 4.0, 0.25
 
 
 def parse_combat_sure(spec) -> dict | None:
@@ -1998,6 +2033,93 @@ def parse_combat_sure(spec) -> dict | None:
     if isinstance(k, bool) or not isinstance(k, int) or k < 1:
         raise ValueError(f"combat_sure: k (the probe's worlds) must be an integer >= 1, not {k!r}")
     return {"above": float(above), "k": int(k)}
+
+
+def parse_combat_prefight(spec) -> dict | None:
+    """``combat_prefight`` (module docs "The pre-fight bound of the combat search") from its spec: None is off (None); a dict with
+    ``above`` and optionally ``heart_above`` (None: the Heart always searched), each strictly between 0 and 1. ValueError on
+    anything else."""
+    if spec is None:
+        return None
+    if not isinstance(spec, dict) or set(spec) - {"above", "heart_above"} or "above" not in spec:
+        raise ValueError(f'combat_prefight (the pre-fight bound of the combat search) is a dict {{"above": X, "heart_above": Y}} (heart_above optional) or None, not {spec!r}')
+    out = {"above": spec["above"], "heart_above": spec.get("heart_above")}
+    for key, x in out.items():
+        if (x is not None or key == "above") and (isinstance(x, bool) or not isinstance(x, (int, float)) or not 0.0 < x < 1.0):
+            raise ValueError(f"combat_prefight: {key} (the win probability before a fight above which it is not searched) must lie strictly between 0 and 1, not {x!r}")
+    return {k: None if x is None else float(x) for k, x in out.items()}
+
+
+COMBAT_BETA_ROOMS = ("elite", "boss", "act4")  # ``combat_beta``'s keys (module docs "The combat search's beta by room"); act4 over the others
+
+
+def parse_combat_beta(spec) -> dict | None:
+    """``combat_beta`` (module docs "The combat search's beta by room") from its spec: None is off (None); a dict of one or more
+    `COMBAT_BETA_ROOMS`, each a finite number above 0, gives them in that order. ValueError on anything else."""
+    if spec is None:
+        return None
+    if not isinstance(spec, dict) or not spec or set(spec) - set(COMBAT_BETA_ROOMS):
+        raise ValueError(f"combat_beta (the combat search's beta by room) is a dict of {', '.join(COMBAT_BETA_ROOMS)} or None, not {spec!r}")
+    for key, x in spec.items():
+        if isinstance(x, bool) or not isinstance(x, (int, float)) or not 0.0 < x < float("inf"):
+            raise ValueError(f"combat_beta: {key} must be a finite number above 0, not {x!r}")
+    return {k: float(spec[k]) for k in COMBAT_BETA_ROOMS if k in spec}
+
+
+def parse_combat_race(spec) -> dict | None:
+    """``combat_race`` (module docs "The race of the combat search") from its spec: None is off (None); a dict with ``at`` (the
+    world counts at which options are dropped: integers >= 2, rising), optionally ``c`` (standard errors, `COMBAT_RACE_C`) and
+    ``rare`` (`COMBAT_RACE_RARE`) gives the three. ValueError on anything else."""
+    if spec is None:
+        return None
+    if not isinstance(spec, dict) or set(spec) - {"at", "c", "rare"} or "at" not in spec:
+        raise ValueError(f'combat_race (the race of the combat search) is a dict {{"at": [k, ...], "c": c, "rare": r}} (c and rare optional) or None, not {spec!r}')
+    at, c, rare = spec["at"], spec.get("c", COMBAT_RACE_C), spec.get("rare", COMBAT_RACE_RARE)
+    if (not isinstance(at, (list, tuple)) or not at or any(isinstance(x, bool) or not isinstance(x, int) or x < 2 for x in at)
+            or any(b <= a for a, b in zip(at, at[1:]))):
+        raise ValueError(f"combat_race: at (the world counts at which options are dropped) must be rising integers >= 2, not {at!r}")
+    for name, x in (("c", c), ("rare", rare)):
+        if isinstance(x, bool) or not isinstance(x, (int, float)) or not x >= 0:
+            raise ValueError(f"combat_race: {name} must be a number >= 0, not {x!r}")
+    return {"at": [int(x) for x in at], "c": float(c), "rare": float(rare)}
+
+
+def race_drops(q: np.ndarray, prior: np.ndarray, root: np.ndarray, live: np.ndarray, c: float, rare: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The race's rule on the live root actions' values so far ``q [P, n]`` (NaN: a line without one; ``prior [P]`` = l / beta,
+    ``root [P]`` ascending): per action whether it is out, and for these the leader it lost to (an index into P) and its mean
+    behind the leader's on the worlds both have. The leader of a root is its best live action by ``mean q + prior``. Another
+    is out when its key is behind by more than ``c`` standard errors of the paired difference, ``sqrt(var / n + (rare / n)^2)``
+    (``rare``: a difference no world has shown yet), or when it is the leader's copy (the same value in every world, and not
+    one constant). An action without a value stays."""
+    P, n = q.shape
+    out, lead, behind = np.zeros(P, dtype=bool), np.full(P, -1, dtype=np.int64), np.zeros(P)
+    ids = np.flatnonzero(live)
+    if len(ids) == 0:
+        return out, lead, behind
+    q = q.astype(np.float64)
+    ok = ~np.isnan(q)
+    m = np.where(ok.any(1), np.where(ok, q, 0.0).sum(1) / np.maximum(ok.sum(1), 1), np.nan)
+    key = m + prior
+    starts = np.flatnonzero(np.r_[True, root[ids][1:] != root[ids][:-1]])
+    for a, b in zip(starts, np.r_[starts[1:], len(ids)]):
+        i = ids[a:b]
+        i = i[~np.isnan(key[i])]
+        if len(i) < 2:
+            continue
+        top = i[key[i].argmax()]
+        o = i[i != top]
+        d = q[top] - q[o]
+        both = ok[top] & ok[o]
+        k = both.sum(1)
+        good = k >= 2
+        dm = np.where(both, d, 0.0).sum(1) / np.maximum(k, 1)
+        var = np.where(both, (d - dm[:, None]) ** 2, 0.0).sum(1) / np.maximum(k - 1, 1)
+        se = np.sqrt(var / np.maximum(k, 1) + (rare / np.maximum(k, 1)) ** 2)
+        flat = np.ptp(np.where(ok[top], q[top], m[top])) == 0.0
+        copy = np.where(both, d == 0.0, True).all(1) & (not flat)
+        gone = good & ((dm + prior[top] - prior[o] > c * se) | copy)
+        out[o[gone]], lead[o[gone]], behind[o[gone]] = True, top, dm[gone]
+    return out, lead, behind
 
 
 def format_combat_hard(hard: dict | None) -> str | None:
@@ -2583,6 +2705,27 @@ def combat_k_stats(q: np.ndarray, root: np.ndarray, offset: np.ndarray | None = 
     }
 
 
+def game_world_seeds(keys: np.ndarray, salt: int, k: int) -> np.ndarray:
+    """``k`` determinization seeds a row (uint64 ``[N, k]``, below 2^63, as the streams' draws) from the rows' keys ``[N]``
+    (`game_keys`) and a stream's ``salt`` alone (splitmix64's finalizer)."""
+    with np.errstate(over="ignore"):
+        z = keys[:, None] ^ (np.uint64(salt) * np.uint64(0xD6E8FEB86659FD93))
+        z = _mix64(z) + (np.arange(k, dtype=np.uint64) + np.uint64(1))[None, :] * np.uint64(0x9E3779B97F4A7C15)
+        return _mix64(z) & np.uint64((1 << 63) - 1)
+
+
+def game_keys(seeds: np.ndarray, t: np.ndarray) -> np.ndarray:
+    """A decision's key: its game's seed and its index in the game (uint64 ``[N]``)."""
+    with np.errstate(over="ignore"):
+        return _mix64(np.asarray(seeds, dtype=np.uint64) + _mix64(np.asarray(t, dtype=np.uint64) + np.uint64(0x9E3779B97F4A7C15)))
+
+
+def _mix64(z: np.ndarray) -> np.ndarray:
+    z = (z ^ (z >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
+    z = (z ^ (z >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
+    return z ^ (z >> np.uint64(31))
+
+
 class Lookahead:
     """One-step lookahead on ``env``'s pool for ``agent`` (module docs). ``tables`` are the
     observation tables the agent reads; the reward (``reward="combat"``, ``"act"`` or ``"run"``
@@ -2855,6 +2998,13 @@ class Lookahead:
     # The sure roots of the combat search (module docs of that name): None (every combat root searched) or `parse_combat_sure`'s
     # dict; the call's counts (``combat_sure/*``).
     combat_sure: dict | None = None
+    # The race of the combat search (module docs of that name): None (every option on all its worlds) or `parse_combat_race`'s.
+    combat_race: dict | None = None
+    # The pre-fight bound of the combat search (module docs of that name): None or `parse_combat_prefight`'s; per env W at its game's last MAP row.
+    combat_prefight: dict | None = None
+    w_pre: np.ndarray | None = None
+    # The combat search's beta by room (module docs of that name): None (``beta`` everywhere) or `parse_combat_beta`'s.
+    combat_beta: dict | None = None
     _sure_stats: dict | None = None
     g_hard: int = 8
     w_at_x0: bool = True  # the macro critic is trained at fights' first decisions (module docs "The x0-free macro critic")
@@ -2994,6 +3144,9 @@ class Lookahead:
         combat_w_net=None,
         combat_rerolls: int | None = None,
         combat_sure: dict | None = None,
+        combat_race: dict | None = None,
+        combat_prefight: dict | None = None,
+        combat_beta: dict | None = None,
         combat_exit_w_net=None,
         combat_exit_w_scale: float | None = None,
         v_rows: str = "all",
@@ -3553,6 +3706,21 @@ class Lookahead:
             self._combat_v_setup(combat_v_net, combat_w_net, combat_rerolls, held, hard, expert, macro_async, macro_beta)
         # The sure roots of the combat search (module docs of that name): a threshold on a win probability, read on worlds
         # every class's search draws.
+        self.combat_race = parse_combat_race(combat_race)
+        if self.combat_race is not None and (self.combat_w_net is None or hard is None or horizon != "turn"):
+            raise ValueError("combat_race (the race of the combat search) is built for the win-probability mode with the search by room: "
+                             "it needs combat_w_net, combat_hard and horizon 'turn'")
+        self.combat_beta = parse_combat_beta(combat_beta)
+        if self.combat_beta is not None and (combat_k_max or (hard is not None and hard["k_max"]) or depth != 1 or expert):
+            raise ValueError("combat_beta (the combat search's beta by room) is not built for the adaptive expansion (combat_k_max, "
+                             "combat_hard's k_max), a second ply or the expert search, which read beta too")
+        self.combat_prefight = parse_combat_prefight(combat_prefight)
+        if self.combat_prefight is not None:
+            if self.combat_w_net is None:
+                raise ValueError("combat_prefight (the pre-fight bound of the combat search) reads the W network at the map screen before a "
+                                 "fight: it needs combat_w_net")
+            self.w_pre = np.full(self.n, np.nan, dtype=np.float32)
+            self._w_pre_rows = 0
         self.combat_sure = parse_combat_sure(combat_sure)
         if self.combat_sure is not None:
             if self.combat_w_net is None:
@@ -3670,7 +3838,7 @@ class Lookahead:
         # host for them (`_root_logits`: an expansion on at either class of root).
         self.expand_rule, self.expand_se = str(expand_rule), str(expand_se)
         self._needs_logits = (self.combat_k_max > 0 or (self.macro_k_max > 0 and self.macro_kinds is not None)
-                              or self.combat_sure is not None)
+                              or self.combat_sure is not None or self.combat_race is not None)
         self._ml_host = self._ml_np = None
         # The last combat search with K > 1 (tests and diagnostics): the root actions' envs ``par``
         # and actions ``act`` ``[P]``, their lines' values ``q [P, W]`` (NaN where a root action has
@@ -3913,7 +4081,7 @@ class Lookahead:
                      and getattr(mod, "v_tower", None) is None)
         try:
             self._reroll = Lookahead(self.env, self.agent, self.tables, self.device, **{
-                **s, "combat_v_net": None, "combat_w_net": None, "combat_rerolls": None, "combat_sure": None,
+                **s, "combat_v_net": None, "combat_w_net": None, "combat_rerolls": None, "combat_sure": None, "combat_race": None, "combat_prefight": None, "combat_beta": None,
                 "macro_leaf": "fight_end", "macro_rollout_rooms": "all", "macro_fights": 1, "macro_one_room": True, "macro_ahead": None,
                 "macro_waypoint": False, "macro_waypoint_map": False, "macro_fork": False,
                 "macro_w_net": self.combat_w_net, "macro_w_net_pass": "call", "macro_one_pass": bool(s["macro_one_pass"]) or towerless,
@@ -4060,6 +4228,53 @@ class Lookahead:
                 self.h0, self.paid, events, done.astype(np.float64), self.rule.enemy_hp(next_monsters), stats, terminal=done
             )
         self._share_state()
+
+    @torch.no_grad()
+    def observe_prefight(self, ring: dict[str, np.ndarray], slot: int, done: np.ndarray) -> None:
+        """The pre-fight bound's tracker (module docs of that name) at the rows of ``slot``: a game's end forgets its W, a MAP row
+        reads it (``done``: the rows that start a new game)."""
+        self.w_pre[done] = np.nan
+        rows = np.flatnonzero(ring["scalars"][slot][:, self.col_kind] == self.kind_names.index("MAP"))
+        if len(rows):
+            self.w_pre[rows] = self.prefight_w({k: ring[k][slot][rows] for k in self.combat_w_net.tables})
+
+    @torch.no_grad()
+    def prefight_w(self, rows: dict[str, np.ndarray]) -> np.ndarray:
+        """W's win probability ``[R]`` at MAP rows (``rows``: its tables, ``[R, ...]``): what `observe_prefight` keeps, and the
+        bridge's player reads at its shadow's last one (`sts_bridge.search_torch`)."""
+        net = self.combat_w_net
+        z = net({k: torch.from_numpy(np.ascontiguousarray(rows[k])).to(self.device) for k in net.tables}).float().reshape(-1)
+        self._w_pre_rows += len(z)
+        return torch.sigmoid(z).cpu().numpy()
+
+    def _prefight_easy(self, scalars: np.ndarray) -> np.ndarray:
+        """Bool ``[N]``: the rows in a fight entered above its bound (a fight without a MAP row before it: NaN, above nothing)."""
+        p = self.combat_prefight
+        heart = (scalars[:, self.col_act] == HARD_ACT) & (scalars[:, self.col_room] == self.room_boss)
+        bound = np.where(heart, 1.0 if p["heart_above"] is None else p["heart_above"], p["above"])
+        with np.errstate(invalid="ignore"):
+            return (scalars[:, self.col_turn] > 0) & (self.w_pre > bound)
+
+    # -- the worlds by game (`search_policy`'s ``worlds``) ------------------------------------------------------------------
+    world_keys: np.ndarray | None = None  # per env its decision's key (`game_keys`): the call's seeds come from it, no stream drawn
+    world_salt = 0  # which of the staged search's searches draws (`Staged`): no stage's worlds are another's
+
+    def set_world_keys(self, keys: np.ndarray | None) -> None:
+        """The next call's determinization seeds from ``keys`` (`game_keys`), the staged search's later stages' too; None:
+        from the streams."""
+        if keys is not None and (self.expert is not None or self._async is not None):
+            raise ValueError("worlds by game are the play-time search's: not beside an expert search or macro_async")
+        self.world_keys = keys
+        for i, (_, la) in enumerate(self.staged.stages() if self.staged is not None else ()):
+            la.world_keys, la.world_salt = keys, i + 1
+
+    def _world_draw(self, rng: np.random.Generator, stream: int, shape) -> np.ndarray:
+        """A call's draw of ``shape`` (``N`` or ``(N, K)``) from ``rng``, or under `set_world_keys` from the rows' keys."""
+        if self.world_keys is None:
+            return rng.integers(0, 1 << 63, shape, dtype=np.uint64)
+        k = shape[1] if isinstance(shape, tuple) else 1
+        out = game_world_seeds(self.world_keys, 2 * self.world_salt + stream + 1, k)
+        return out if isinstance(shape, tuple) else out[:, 0]
 
     # -- the determinization streams' state (a play journal's resume: `sts_train.play_journal`) --------------------------
     def rng_state(self) -> dict:
@@ -7392,7 +7607,7 @@ class Lookahead:
         self._roots(v_root)  # the roots' values on their way to the host: the lines' fallback (speed track C2)
         self._root_logits_d2h(ml)  # with an expansion on, the roots' logits too: its rules' prior (`_root_logits`)
         if self.macro_kinds is None:  # no out-of-combat kind searched: the combat search alone, as before stage 3
-            if self.refused_surrogate or self.combat_sure is not None:  # (the sure roots are flagged too)
+            if self.refused_surrogate or self.combat_sure is not None or self.combat_prefight is not None:  # (the roots left to the policy are flagged too)
                 self.last_unsearched = np.zeros(self.n, dtype=bool)
             score = self._improve(ring, slot, ml, v_root, skip)
             qfull, legal = self._combat if self._combat is not None else (torch.zeros_like(ml), torch.zeros_like(ml, dtype=torch.bool))
@@ -7407,7 +7622,7 @@ class Lookahead:
         t0 = time.perf_counter()
         # K seeds per env and call, drawn whatever the roots are, so a call's seeds never depend
         # on the calls before it.
-        seeds = self.macro_rng.integers(0, 1 << 63, (self.n, self.macro_k), dtype=np.uint64)
+        seeds = self._world_draw(self.macro_rng, 0, (self.n, self.macro_k))
         mask = ring["mask"][slot]
         kinds = ring["scalars"][slot][:, self.col_kind]
         macro = np.isin(kinds, self.macro_kinds) & (mask != 0).any(1)
@@ -7694,6 +7909,13 @@ class Lookahead:
             raise RuntimeError("hard_rows needs combat_hard (the hard class's rooms)")
         return np.isin(scalars[:, self.col_room], self._hard_rooms) | (scalars[:, self.col_act] == HARD_ACT)
 
+    def combat_betas(self, scalars: np.ndarray) -> np.ndarray:
+        """Each row's beta under ``combat_beta`` (module docs "The combat search's beta by room"), float32 ``[N]``, by its own room and act."""
+        out, room = np.full(len(scalars), self.beta, dtype=np.float32), scalars[:, self.col_room]
+        for key, b in self.combat_beta.items():  # (act4 last: `COMBAT_BETA_ROOMS`)
+            out[scalars[:, self.col_act] == HARD_ACT if key == "act4" else room == self.schema.code("room_symbol", key.upper())] = b
+        return out
+
     def _partition(self, par: np.ndarray) -> list[slice]:
         """The combat children ``par`` (env-sorted) in `groups` contiguous sets by env (one set
         below `GROUP_MIN` children)."""
@@ -7790,6 +8012,66 @@ class Lookahead:
             self.last_line_close = []
         return sure
 
+    def _race_gen(self, ring, slot: int, ml: torch.Tensor, roots: np.ndarray, par: np.ndarray, act: np.ndarray, reg: np.ndarray, hrd: np.ndarray,
+                  det: np.ndarray):
+        """The race of the combat search (module docs of that name) on the root actions ``(par, act)`` (``reg``, ``hrd``: the
+        regular and the hard ones' indices; ``roots [N, W]`` their worlds' slots, ``det`` their seeds). Returns ``(q_np [k, W],
+        worlds [k], err [k, W], q_bar [k], outs)``: the lines' values (NaN past an option's worlds), the worlds each played, the
+        errored root steps, the options' q and per class its line sets' counts summed (`_lines_gen`'s keys) with their
+        seconds. A generator (`_interleave`)."""
+        hard, race = self.combat_hard, self.combat_race
+        k, W = len(par), roots.shape[1]
+        beta = self.beta if self.combat_beta is None else self.combat_betas(ring["scalars"][slot])[par].astype(np.float64)
+        prior = self._root_logits(ml)[par, act].astype(np.float64) / beta
+        K_of = np.full(k, self.combat_k, dtype=np.int64)
+        K_of[hrd] = hard["k"]
+        q = np.full((k, W), np.nan, dtype=np.float32)
+        err, n_w = np.zeros((k, W), dtype=bool), np.zeros(k, dtype=np.int64)
+        live = np.ones(k, dtype=bool)
+        totals = [dict.fromkeys(("plies", "boundary", "forced", "left", "errors", "s"), 0.0) for _ in range(2)]
+        drops: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+        n_sets, lo = 0, 0
+        for hi in [x for x in race["at"] if x < W] + [W]:
+            sets, who = [], []
+            for c, (idx, turns, plies) in enumerate(((reg, None, None), (hrd, hard["turns"], hard["plies"]))):
+                sel = idx[live[idx] & (K_of[idx] > lo)]
+                if len(sel) == 0:
+                    continue
+                top = int(min(hi, K_of[sel[0]]))
+                for g, p in (enumerate(self._partition(par[sel])) if c == 0 else ((self.g_hard, slice(0, len(sel))),)):
+                    who.append((c, sel[p], top))
+                    sets.append(self._lines_gen(ring, slot, roots, par[sel[p]], act[sel[p]], None, None, None, g, np.arange(lo, top), write=False,
+                                                turns=turns, max_plies=plies, det=det))
+            if not sets:
+                break
+            times = [0.0] * len(sets)
+            outs = yield from _interleave(sets, times, [0.0] * len(sets))
+            n_sets += len(sets)
+            for (c, i, top), o, secs in zip(who, outs, times):
+                q[i, lo:top] = o["q"].reshape(len(i), top - lo)
+                err[i, lo:top] = o["w1"]["err"].reshape(len(i), top - lo)
+                n_w[i] = top
+                for key in ("plies", "boundary", "forced", "left", "errors"):
+                    totals[c][key] += o[key]
+                totals[c]["s"] += secs
+            lo = hi
+            if hi == W:
+                break
+            out, lead, behind = race_drops(q[:, :hi], prior, par, live & (K_of > hi), race["c"], race["rare"])
+            i = np.flatnonzero(out)
+            drops.append((i, lead[i], behind[i]))
+            live &= ~out
+            left = np.bincount(par[live], minlength=self.n)
+            live &= left[par] > 1  # (a root whose leader is alone is done)
+        with np.errstate(invalid="ignore"):
+            ok = ~np.isnan(q)
+            q_bar = np.where(ok.any(1), np.where(ok, q, 0.0).sum(1, dtype=np.float64) / np.maximum(ok.sum(1), 1), np.nan)
+        for i, lead, behind in reversed(drops):  # (a leader dropped later is settled before those it beat)
+            q_bar[i] = q_bar[lead] - behind
+        self._race_stats = {"combat_race/lines_full": float(K_of.sum()), "combat_race/dropped": float(sum(len(d[0]) for d in drops)),
+                            "combat_race/stopped_roots": float(len(np.unique(par)) - len(np.unique(par[n_w == K_of]))), "combat_race/sets": float(n_sets)}
+        return q, n_w, err, q_bar, totals
+
     def _improve_gen(
         self, ring: dict[str, np.ndarray], slot: int, ml: torch.Tensor, v_root: torch.Tensor, exclude: np.ndarray | None = None,
         clear: bool = True,
@@ -7802,6 +8084,15 @@ class Lookahead:
         leaves the pool to the caller."""
         mask = ring["mask"][slot].copy()
         allowed = self.searched(ring, slot)
+        pre_stats: dict[str, float] = {}
+        if self.combat_prefight is not None:  # the pre-fight bound (module docs of that name): the policy's own play in the fights entered above it
+            easy = self._prefight_easy(ring["scalars"][slot]) & allowed & (mask != 0).any(1)
+            if exclude is not None:
+                easy &= ~exclude
+            self.last_unsearched[easy] = True
+            allowed = allowed & ~easy
+            pre_stats = {"combat_prefight/skipped": float(easy.sum()), "combat_prefight/w_rows": float(self._w_pre_rows)}
+            self._w_pre_rows = 0
         skipped = int((~allowed).sum())
         if exclude is not None:
             allowed = allowed & ~exclude
@@ -7823,7 +8114,7 @@ class Lookahead:
         par, act = np.nonzero(mask)
         k = len(par)
         if k == 0:
-            self.last = {"children": 0, "skipped_kinds": float(skipped)}
+            self.last = {"children": 0, "skipped_kinds": float(skipped), **pre_stats}
             return ml
         K, M = self.combat_k, self.combat_k_max
         # The combat search by room (module docs "The combat search by room"): the hard roots (an ELITE or a BOSS room, or Act
@@ -7838,7 +8129,7 @@ class Lookahead:
         # one draw of before, world w's derive from them by a fixed stride (`WORLD_STRIDE`; the
         # determinizer hashes its seed), so the stream advances by N whatever K or M: K 1 draws as
         # before, and the first K worlds are the same whatever M, at every call (module docs).
-        det = self.rng.integers(0, 1 << 63, self.n, dtype=np.uint64)[:, None]
+        det = self._world_draw(self.rng, 1, self.n)[:, None]
         if W > 1:
             det = (det + np.arange(W, dtype=np.uint64)[None, :] * np.uint64(WORLD_STRIDE)) & np.uint64((1 << 63) - 1)
         envs = np.flatnonzero(allowed) if skipped or exclude is not None else np.arange(self.n)
@@ -7856,7 +8147,7 @@ class Lookahead:
                 if k == 0:
                     if clear:
                         self._pool_clear()
-                    self.last = {"children": 0, "skipped_kinds": float(skipped), **self._sure_stats}
+                    self.last = {"children": 0, "skipped_kinds": float(skipped), **self._sure_stats, **pre_stats}
                     return ml
         roots = np.zeros((self.n, W), dtype=np.uint32)
         if hard_env is None:
@@ -7894,7 +8185,16 @@ class Lookahead:
         first = np.arange(K)
         times: list[float] = []
         reg = hrd = None  # the combat search by room: the regular and the hard root actions (index arrays into par)
-        if self.horizon == "turn" and hard_env is not None:
+        race = None
+        if self.combat_race is not None:  # the race (module docs of that name): the options' worlds in stages, `_race_gen`
+            hp = hard_env[par]
+            reg, hrd = np.flatnonzero(~hp), np.flatnonzero(hp)
+            race = yield from self._race_gen(ring, slot, ml, roots, par, act, reg, hrd, det)
+            (q_t,) = self._h2d(torch.float32, race[3])
+            qfull[par_t, act_t] = q_t
+            outs = [race[4][c] for c, idx in enumerate((reg, hrd)) if len(idx)]
+            times, n_reg_sets = [o["s"] for o in outs], int(len(reg) > 0)
+        elif self.horizon == "turn" and hard_env is not None:
             # The combat search by room (module docs): the regular root actions in `_partition`'s sets as before (the hard ones
             # taken out), the hard ones in one more set with their own worlds, turns and ply bound, on its own block.
             hp = hard_env[par]
@@ -7920,8 +8220,11 @@ class Lookahead:
         else:
             outs = [(yield from self._lines_gen(ring, slot, roots, par, act, par_t, act_t, qfull, 0, first))]
         counts = {key: sum(o[key] for o in outs) for key in ("plies", "boundary", "forced", "left", "errors")}
-        w1 = outs[0]["w1"]
-        if reg is None:
+        w1 = outs[0].get("w1")
+        if race is not None:
+            q_np, n_w, err_lines, _, _ = race
+            lines, err_opt = int(n_w.sum()), (err_lines | (np.arange(W)[None, :] >= n_w[:, None])).all(1)
+        elif reg is None:
             lines = k * K
             # The root actions all of whose wave-1 children errored (each such child's q is the root's own value: no searched
             # q; the improved root value leaves them out, `_root_value`). Host bookkeeping only; the lines are root-action-major.
@@ -7945,7 +8248,11 @@ class Lookahead:
             pen = free_kill_misses(fk, act.astype(np.int64))
         kstats: dict[str, float] = {}
         cls2: dict[str, tuple] = {}  # the combat search by room: per class its expansion's second set (out, seconds, lines, roots)
-        if reg is not None and W > 1:
+        if race is not None:
+            self.last_combat_k = {"par": par, "act": act, "q": q_np.astype(np.float64), "worlds": n_w, "expanded": np.zeros(k, dtype=bool), "err": err_lines}
+            kstats = {**(combat_k_stats(q_np, par, None) if (n_w >= 2).all() else {}), "combat_k/expanded_roots": 0.0, "combat_k/lines": float(lines),
+                      **self._race_stats}
+        elif reg is not None and W > 1:
             # The combat search by room: the lines' values per class into one [k, W] table (NaN past a root action's own worlds, the
             # expansion's form, so `combat_k_stats` and the rollout trace read it as they read an expanded call's), then each
             # class's variance-adaptive expansion (module docs: the regular class's combat_k_max and combat_k_c, the hard class's
@@ -8130,7 +8437,8 @@ class Lookahead:
         if clear:
             self._pool_clear()
         self._sync("combat_diag")
-        score = torch.where(legal, ml + self.beta * qfull, ml)
+        beta = self.beta if self.combat_beta is None else self._to_dev(self.combat_betas(ring["scalars"][slot]))[:, None]
+        score = torch.where(legal, ml + beta * qfull, ml)
         # Diagnostics: the improvement in q under the target against the policy, how often the
         # argmax moved, the target's entropy.
         p_old = torch.softmax(ml, -1)
@@ -8149,7 +8457,7 @@ class Lookahead:
             "at_boundary": float(boundary),
             "forced_boundary": float(forced),
             "left_combat": float(left_combat),
-            "skipped_kinds": float(skipped),
+            "skipped_kinds": float(skipped), **pre_stats,
             **kstats,  # ``combat_k/``: K worlds at combat roots (K > 1 only)
         }
         if self.col_fk is not None:  # root actions given the free-kill penalty
@@ -8199,7 +8507,7 @@ class Lookahead:
                 outs_c = list(outs_c) + ([out2] if out2 is not None else [])
                 self.last.update({
                     f"{name}/roots": float(on.sum()), f"{name}/root_actions": float(len(idx)),
-                    f"{name}/lines": float(len(idx) * (hard["k"] if name == "combat_hard" else K) + lines2),
+                    f"{name}/lines": float(len(idx) * (hard["k"] if name == "combat_hard" else K) + lines2 if race is None else n_w[idx].sum()),
                     f"{name}/plies": float(sum(o["plies"] for o in outs_c)), f"{name}/at_boundary": float(sum(o["boundary"] for o in outs_c)),
                     f"{name}/forced_boundary": float(sum(o["forced"] for o in outs_c)), f"{name}/s": float(sum(secs) + secs2),
                     f"{name}/q_gain_sum": float(gain[on].sum()), f"{name}/agree_sum": float(agree[on].sum()),
@@ -8347,7 +8655,7 @@ class Staged:
         base.macro_rng = np.random.default_rng(streams[0])
         common = {**base.settings, "macro_staged": None, "expert": None, "macro_k_kinds": None, "macro_k_max": 0,
                   # (the win-probability mode of the combat search is stage 1's alone: the later stages root no combat row)
-                  "combat_v_net": None, "combat_w_net": None, "combat_rerolls": None, "combat_sure": None,
+                  "combat_v_net": None, "combat_w_net": None, "combat_rerolls": None, "combat_sure": None, "combat_race": None, "combat_prefight": None, "combat_beta": None,
                   # (the +M close alone: the base's own close rule, its one world and its world check are stage 1's)
                   "macro_one_room": False, "macro_waypoint": False, "macro_fork": False, "macro_one_world": False,
                   "macro_world_check": False,
@@ -8416,7 +8724,7 @@ class Staged:
         """A stage's draw at a call it has no root at: `Lookahead._improve_call`'s own (N x K from its macro stream),
         dropped, so the stage's worlds at a call never depend on which calls before it had roots (a plain search draws
         at every call)."""
-        la.macro_rng.integers(0, 1 << 63, (la.n, la.macro_k), dtype=np.uint64)
+        la._world_draw(la.macro_rng, 0, (la.n, la.macro_k))
 
     @torch.no_grad()
     def run(self, ring: dict[str, np.ndarray], slot: int, ml: torch.Tensor, v_root: torch.Tensor, score: torch.Tensor) -> torch.Tensor:
@@ -9494,7 +9802,7 @@ def _line(mod):
     return fn() if fn is not None else contextlib.nullcontext()
 
 
-def search_policy(agent, tables: list[str], device, mode: str = "lookahead", pin: bool | None = None, **kw):
+def search_policy(agent, tables: list[str], device, mode: str = "lookahead", pin: bool | None = None, worlds: str = "call", **kw):
     """An evaluation policy (``eval.run_episodes``'s contract, plus ``bind(env, ring)``, which
     the runner calls after its reset, and ``search_stats()``, the search's diagnostics since the
     last bind: per call, as ``ppo.py`` logs them, with ``calls``): ``lookahead`` acts by the argmax
@@ -9509,8 +9817,14 @@ def search_policy(agent, tables: list[str], device, mode: str = "lookahead", pin
     ``last_values()`` the last call's routed values of the roots' pass (`critic_rows --root-values routed`). ``pin``
     (`Lookahead`'s: the waves' tables in pinned host memory, their passes launched without waiting and read behind an event,
     as the trainer runs the search; None, the default: on a CUDA device, the same values either way): until 2026-11-11 play
-    time ran without it, each wave waiting for its pass in blocking copies (notes/research.ideas.md "The round's wall time")."""
+    time ran without it, each wave waiting for its pass in blocking copies (notes/research.ideas.md "The round's wall time").
+    ``worlds``: "call" (the default), each call's determinization seeds from the search's streams, by env and by call; "game",
+    from the game's seed and the decision's index in it, so a game's worlds are the same on whatever env, at whatever step and
+    beside whatever other games it is played (other worlds than "call"'s: another sample of the same search)."""
     from sts_env import rollout
+
+    if worlds not in ("call", "game"):
+        raise ValueError(f"worlds must be call or game, not {worlds!r}")
 
     from .models import sample
 
@@ -9528,6 +9842,8 @@ def search_policy(agent, tables: list[str], device, mode: str = "lookahead", pin
         la = Lookahead(env, agent, tables, device, pin=pinned, **kw)
         la.reset(ring["monsters"][0])
         state.update(la=la, acc={}, calls=0)
+        if worlds == "game":
+            state.update(env=env, t=np.zeros(env.num_envs, dtype=np.uint64), fresh=True)
 
     def search_stats() -> dict[str, float]:
         calls = state["calls"]
@@ -9546,6 +9862,12 @@ def search_policy(agent, tables: list[str], device, mode: str = "lookahead", pin
             la.exit_snap.observe(ring, slot, rollout.done(ring)[slot])
         if la.charges is not None:  # the combat charges' fights and price tables (`combat_charges.CombatCharges.observe`)
             la.charges.observe(ring, slot, rollout.done(ring)[slot])
+        if la.combat_prefight is not None:
+            la.observe_prefight(ring, slot, rollout.done(ring)[slot])
+        if worlds == "game":  # (each env's decision index in its game: 0 after the reset and after a game's end)
+            t = np.where(rollout.done(ring)[slot], np.uint64(0), state["t"] + np.uint64(1))
+            state.update(t=np.zeros_like(t) if state["fresh"] else t, fresh=False)
+            la.set_world_keys(game_keys(state["env"].episode_seeds(), state["t"]))
 
     def staged_totals() -> dict | None:
         """The staged macro search's counts since the last bind (`Staged.totals` of the statistics' sums; None without
@@ -9562,11 +9884,16 @@ def search_policy(agent, tables: list[str], device, mode: str = "lookahead", pin
     def journal_state() -> dict:
         """What the policy carries from call to call besides its trackers, as JSON holds it (a play journal's record of a
         call): the search's random streams (`Lookahead.rng_state`) and the statistics' sums and call count."""
-        return {"rng": state["la"].rng_state(), "acc": dict(state["acc"]), "calls": state["calls"]}
+        la = state["la"]
+        return {"rng": la.rng_state(), "acc": dict(state["acc"]), "calls": state["calls"],
+                # (the pre-fight bound's W a game: a float32 as JSON's double, a game without one None)
+                **({"w_pre": [None if x != x else float(x) for x in la.w_pre]} if la.combat_prefight is not None else {})}
 
     def set_journal_state(s: dict) -> None:
         """`journal_state`'s dict set back (a resume, after its last replayed step)."""
         state["la"].set_rng_state(s["rng"])
+        if s.get("w_pre") is not None:
+            state["la"].w_pre[:] = [np.nan if x is None else x for x in s["w_pre"]]
         state.update(acc=dict(s["acc"]), calls=int(s["calls"]))
 
     @torch.no_grad()

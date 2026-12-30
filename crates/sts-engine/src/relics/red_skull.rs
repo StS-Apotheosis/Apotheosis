@@ -82,6 +82,10 @@ impl RelicClass for RedSkull {
         Self::f_mut(g, i).is_active = false;
     }
 
+    fn battle_start_action(i: usize) -> Option<Action> {
+        Some(Action::RedSkull1(RedSkull1::new(i)))
+    }
+
     // Overrides with no logic to port:
     //   getUpdatedDescription (:21-23): text
     //   makeCopy (:77-79): the constructor (`new`)
