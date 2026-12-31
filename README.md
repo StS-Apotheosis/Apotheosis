@@ -8,7 +8,7 @@ The model was trained with deep RL, using a transformer-backed architecture; mor
 | Heart kills from Neow at Ascension 20 | Ironclad | Silent |
 |---|---|---|
 | Greedy play (single forward pass per decision) (`./play`) | **94.7%** | **91.0%** |
-| Play with `lite` search (`./play --search lite`) | **97.9%**| **95.9%**\* |
+| Play with `lite` search (`./play --search lite`) | **97.9%**| **96.6%** |
 | Play with search (`./play --search full`) | **98.6%** | **96.5%**\* |
 
 \*Measured with an intermediate checkpoint that is weaker than the released version.
@@ -263,8 +263,8 @@ earlier network of hers, which wins 90.0% without the search).
 
 **Lite.** The same search, made cheaper where it matters least: a fight that the network enters with a very good chance to win the
 run is the network's own, without any search, and most others are played out over fewer samples. The Silent's elites, bosses and Act 4 keep
-up to 256 samples, and an option that falls clearly behind is dropped on the way. Measured: the Ironclad 97.9% (1,959 of 2,000 runs); the Silent 95.9% (491 of 512 runs, with an
-earlier network of hers, which wins 90.5% without a search). The numbers are in
+up to 256 samples, and an option that falls clearly behind is dropped on the way. Measured: the Ironclad 97.9% (1,959 of 2,000 runs); the Silent 96.6% (989 of 1,024 runs, with
+the network in this release). The numbers are in
 the character's recipe, `models/torch/recipe_lite_ironclad.json` and `recipe_lite_silent.json`.
 
 It is our trainer's own search code, run with PyTorch, so it needs a second environment with torch in it (the
