@@ -8,9 +8,10 @@ The model was trained with deep RL, using a transformer-backed architecture; mor
 | Heart kills from Neow at Ascension 20 | Ironclad | Silent |
 |---|---|---|
 | Greedy play (single forward pass per decision) (`./play`) | **94.7%** | **91.0%** |
+| Play with `lite` search (`./play --search lite`) | **97.9%**| **95.9%**\* |
 | Play with search (`./play --search full`) | **98.6%** | **96.5%**\* |
 
-\*494 of 512 runs, with an earlier network of hers, which wins 90.0% without the search.
+\*Measured with an intermediate checkpoint that is weaker than the released version.
 
 # Getting Started
 ## Prerequisites
@@ -30,8 +31,8 @@ uv sync
 uv run python setup_game.py  # finds your game and the three mods, and writes where they are to game.json
 ./play                       # a whole Ascension 20 run on a random seed
 ./play --character silent    # the Silent
-./play --search full         # use search (you'll need to download the PyTorch checkpoints; see below)
-./play --search lite         # a much cheaper search
+./play --search lite         # a much cheaper search (you'll need to download the PyTorch checkpoints; see below)
+./play --search full         # use search (lite search is the recommended one)
 ./play --resume              # resume a save at any point!
 ```
 
