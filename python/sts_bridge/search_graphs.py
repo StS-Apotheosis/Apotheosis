@@ -17,18 +17,23 @@ under `BUDGET`, or half of what is free at the start where that is less, and lea
 would pass either, every recorded one is dropped and recorded again as it comes back, but only once the recorded ones have paid for
 themselves (`PAYS`): until then the new shape's passes run plain. Where those are most passes for long (`SHORT`; another program holds
 the card's memory), the fast passes are given up. (Before both rules such a card recorded at every pass, three times slower than plain.)
+**They come back** (`PaddedRunner.again`): given up for want of memory alone (torch's or the driver's own), they are tried again at a
+decision's start once the card has room for their budget and what they leave free; both are then set anew, never lower. `RETRY` seconds on
+at the earliest, twice as long after every time, at most `RETRY_MOST` (2026-12-31, a 5090 another job had filled for some minutes: 1,300
+moves in 70 minutes, the same game on the free card 10 minutes in all).
 
 **Wrong numbers never play** (`PaddedRunner._checked`): the first pass of each recorded shape is compared with the plain one, and the first
 after every drop; every player starts with one of the most rows (`trial`). A card that is further off than
 `NEAR` (`NEAR_VALUE`) plays plain from there on. Whether every pass gave numbers at all is read once a decision (`sound`), which is then searched again.
 
 **A failure never ends the run:** whatever a graph's recording or replay raises (a driver without them, no memory), the shapes are
-dropped and the pass tried once more; the second time the search goes on with the plain passes to the end of the run, and the log
-says so once (`PaddedRunner.from_host`)."""
+dropped and the pass tried once more; the second time the search goes on with the plain passes, to the end of the run but where memory
+was all it lacked, and the log says so (`PaddedRunner.from_host`)."""
 
 from __future__ import annotations
 
 import copy
+import time
 
 import torch
 from torch.overrides import TorchFunctionMode
@@ -54,7 +59,14 @@ def graph_batch(budget: int) -> int:
 
 
 PAYS = 10  # replays a recorded shape: about what its recording takes against the time they save
+RETRY, RETRY_MOST = 120.0, 600.0  # seconds: the first and the longest wait before fast passes given up for want of memory are tried again
 SHORT = 200  # passes run plain for want of room, once they outnumber the replays since the last drop: the card has none to spare
+
+
+def no_memory(e: BaseException) -> bool:
+    """Whether ``e`` says that the card is out of memory: torch's own error, the driver's (a graph's nodes; an `AcceleratorError`), or a
+    convolution's, which finds no workspace for any of its algorithms (the attention bias is one)."""
+    return isinstance(e, torch.OutOfMemoryError) or (isinstance(e, RuntimeError) and any(m in str(e) for m in ("out of memory", "valid cuDNN algorithm")))
 
 
 class NoShape(Exception):
@@ -144,8 +156,10 @@ class PaddedRunner(graphs.StaticRunner):
         self._next, self._key = (0, 0), None  # the pass's at hand, and its key
         self._longest = 0  # its longest sample
         self.say = say or (lambda m: None)
-        self.given_up = lambda: None  # called once when the plain passes take over (the search's waves are theirs again)
-        self.failed: str | None = None  # why the passes are the plain ones from here on (module docs "A failure")
+        self.given_up = lambda: None  # called once when the plain passes take over for good (the search's waves are theirs again)
+        self.failed: str | None = None  # why the passes are the plain ones (module docs "A failure"; for want of memory until `again`)
+        self._back = float("inf")  # when they may be tried again (`again`); inf: never, or they run
+        self._wait, self._came = RETRY, time.monotonic()  # the wait after the next time they are given up; since when they have run
         self.outside: list[int] = []  # what each recording took outside torch's allocator (the driver's nodes; in lumps)
         self.drops = 0
         self._since = self._short = 0  # the replays before the last drop; the passes since then that found no room for their shape
@@ -244,15 +258,42 @@ class PaddedRunner(graphs.StaticRunner):
                 except RuntimeError as e:  # (torch's own errors: no memory, a driver's refusal)
                     self._drop()
                     if again:
-                        self._give_up(f"{type(e).__name__}: {str(e).strip().splitlines()[0][:300]}", isinstance(e, torch.OutOfMemoryError))
+                        self._give_up(f"{type(e).__name__}: {str(e).strip().splitlines()[0][:300]}", no_memory(e))
         return plain()
 
     def _give_up(self, why: str, short: bool = False) -> None:
-        """The plain passes from here on. ``short``: for want of memory, where the search's waves stay cut to `graph_batch`."""
-        self.failed = why
-        if not short:
+        """The plain passes from here on. ``short``: for want of memory, where the search's waves stay cut to `graph_batch` and the fast
+        passes may come back (`again`)."""
+        self.failed, now = why, time.monotonic()
+        if short:
+            if now - self._came > RETRY_MOST:  # (they ran for long: a new shortage, not the last one's edge)
+                self._wait = RETRY
+            self._back, self._wait = now + self._wait, min(2 * self._wait, RETRY_MOST)
+            self.say(f"the search's fast passes failed ({why}): slower ones play until the card has room again")
+        else:
+            self._back = float("inf")
             self.given_up()
-        self.say(f"the search's fast passes failed ({why}): the plain ones from here on, several times slower")
+            self.say(f"the search's fast passes failed ({why}): the plain ones from here on, several times slower")
+
+    def again(self) -> bool:
+        """At a decision's start: the fast passes given up for want of memory run again where the card has the room for them (module docs
+        "Memory"): for what they may take and what they leave free, the memory torch holds without use counted as free. Whether they came
+        back. Every shape is compared with the plain pass anew."""
+        if time.monotonic() < self._back:
+            return False
+        free = torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
+        if free < self.budget + self.spare:
+            self._back = time.monotonic() + RETRY  # (a look costs nothing: the wait grows with the tries alone)
+            return False
+        self._drop()  # (what the plain passes held goes back to the card)
+        free = torch.cuda.mem_get_info()[0]  # (a run that started on a full card had a small budget; its waves' size stays)
+        self.budget, self.spare = max(self.budget, min(BUDGET, free // 2)), max(self.spare, min(SPARE, free // 8))
+        self._met.clear()
+        self._bad = None  # (a try's that ended before `sound` read it)
+        self.outside.clear()  # (readings from when the other program came and went)
+        self.failed, self._back, self._came = None, float("inf"), time.monotonic()
+        self.say("the card has room again: the search's fast passes are back")
+        return True
 
     def trial(self, row) -> None:
         """Before a run: a leaf pass of the largest size, ``row`` over and over (`_checked`)."""
@@ -261,9 +302,12 @@ class PaddedRunner(graphs.StaticRunner):
         try:
             with torch.no_grad():
                 agent({k: v.expand(self.graph_batch, *v.shape[1:]).contiguous() for k, v in row.items()})
-        except torch.OutOfMemoryError:  # (the plain pass beside the recorded one)
-            self._drop()
-            self._give_up("too little free memory on the card", short=True)
+        except RuntimeError as e:  # (the plain pass beside the recorded one, or alone where the fast ones have been given up)
+            if not no_memory(e):
+                raise
+            if self.failed is None:
+                self._drop()
+                self._give_up("too little free memory on the card", short=True)
         finally:
             agent.amp = amp
 

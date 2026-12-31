@@ -992,6 +992,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                     help="open Secret Portal's 800 s playtime gate in the game, as the simulator assumes (the bridge "
                          "mod's version 8; no hold on the Act-3 map); --no-open-portal keeps the game's gate and "
                          "the hold")
+    ap.add_argument("--show-packs", action=argparse.BooleanOptionalAction, default=True,
+                    help="open the card rewards the bot does not want before it leaves them, so that viewers see what it skipped "
+                         "(it reads the cards without opening them; each stays up for the delay out of fights; its play is the "
+                         "same); --no-show-packs: leave them closed")
     ap.add_argument("--animation-speed", type=float, default=None, metavar="SPEED",
                     help="how fast the fights go, everything in them together: 1 is the game's own pace, 1.5 half as fast again, at "
                          f"most {gamedir.ANIMATION_SPEED_MAX:g}. Maps, rewards and shops keep their pace. The control panel's slider "
@@ -1371,6 +1375,8 @@ def main(argv: list[str] | None = None) -> int:
         job["final_act"] = True  # a heart run (agent.run_shadow); left out under --act3-only, as before
     if args.open_portal:
         job["open_portal"] = True  # the JVM opens Secret Portal's gate (agent.run_shadow logs an older jar)
+    if args.show_packs and args.policy == "net":
+        job["show_packs"] = True  # (`sts_bridge.packs`)
     if args.rng_fix:
         # The game runs the RNG Fix mod and the shadow seeds as it does (agent.main); a resumed run's shadow adopts the
         # streams the mod's load left, and seeds the later floors' as the mod does.

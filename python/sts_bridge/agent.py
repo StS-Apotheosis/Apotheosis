@@ -21,6 +21,7 @@ import traceback
 from collections import Counter
 from pathlib import Path
 
+from . import packs
 from .networks import SEARCHES
 from .search_torch import SearchFailed  # (torch-free: the full search's stop, `search_torch` module docs)
 
@@ -29,6 +30,9 @@ from .search_torch import SearchFailed  # (torch-free: the full search's stop, `
 # difference counts (about 3 s of game time at 60 fps).
 MAX_WAITS = 10
 WAIT_FRAMES = 20
+# A card reward opened or closed for the viewers (`sts_bridge.packs`): how long the game may take, and at how many reward screens it may
+# go wrong before the looks end for the run.
+LOOK_POLLS, LOOK_FRAMES, LOOK_FAILURES = 30, 4, 3
 
 # Calling Bell's tip (J:ui/buttons/ProceedButton.java:145-159, 255-269): Proceed on a reward screen
 # holding three relic items, the first time in an act, shows an FtueTip instead of proceeding. The
@@ -1585,7 +1589,7 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
 
     refused_at = [None]  # the decision whose refused command the game's state was last asked for (`refusal`)
 
-    def refusal(x: str, cmd: str, kind: str, error: str | None = None) -> dict:
+    def refusal(x: str, cmd: str, kind: str, error: str | None = None, said: str | None = None) -> dict:
         """Under autoplay the game will not take the bridge's command ``cmd`` (engine input ``x`` at the replica's decision
         ``kind``, the replica not yet past it): its verb is not among the ``available_commands`` of the message the
         decision was made on (`translate.offered`; nothing is sent), or the game answered it with ``error`` (``msg`` is
@@ -1616,7 +1620,7 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
         d = decision_index(sh)
         floor = sh.replica_state()["run"]["floor"]
         offers = list(msg.get("available_commands") or [])
-        said = refused_said(cmd, x, kind, floor, offers, error)
+        said = said or refused_said(cmd, x, kind, floor, offers, error)  # (``said``: `show_packs`, the player's own move)
 
         def stop(reason: str) -> dict:
             why = refused_why(said, reason, cmd, floor, error, advisor=adv is not None)
@@ -1842,6 +1846,114 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
                         lambda x: command_of(x, kind, eng, gs), a, eng)
         except BaseException as e:  # noqa: BLE001 - the display must never stop the run (a Rust panic neither)
             adv.not_shown(sh, e)
+
+    looks_left = [LOOK_FAILURES if job.get("show_packs") else 0]  # (reward screens whose looks may still fail before they end)
+
+    def show_packs(a: int) -> str | dict | None:
+        """Before the network's action ``a`` leaves a reward screen: the card rewards it never opened, opened in the game one
+        after the other, each held for the delay out of fights, and closed again (`sts_bridge.packs`; the shadow is not
+        told: a look changes nothing, or there is none). Whatever happens at the window meanwhile, the game and the shadow are
+        in step when it returns: None: the game stands where it stood, go on with ``a``; "again": the player took the run
+        (what is open is theirs: `advise` reads it); "closed": the game closed stdin; a report: the game moved and its state
+        could not be taken. Raises `_Adopted` where it was: a card clicked in the open reward is the player's, and the
+        network decides again."""
+        nonlocal msg
+        if not looks_left[0] or sh.replica.kind != "COMBAT_REWARD":
+            return None
+        try:
+            eng = sh.replica_state()
+            ms = moves(sh, eng)
+            x = next((x for m, x, _, override in ms if m == a and not override), None)
+            found = packs.unopened(eng, ms)
+            looks = packs.plan(sh.replica, x, found) if x is not None and found else None
+        except Exception as e:  # noqa: BLE001 - a display: never the run's problem
+            looks_left[0] = 0
+            link.log(f"the card rewards left unopened are not shown in this run ({type(e).__name__}: {e})")
+            return None
+
+        def follow(want, got: dict | None) -> dict | None:
+            """The game's message once it stands at ``want``, or its last after `LOOK_POLLS` (a view the player opened waited
+            out); None: the game closed stdin."""
+            for _ in range(LOOK_POLLS):
+                if got is not None and "error" in got:
+                    got = state_message()
+                if got is not None and looking(got):
+                    got = look_over(got, taken=True)
+                if got is None or not differs_safely(want, got) or taken(got):
+                    break
+                link.send(f"wait {LOOK_FRAMES}")
+                got = link.recv()
+            return got
+
+        def taken(m: dict) -> bool:
+            return adv is not None and not autoplay(m)
+
+        broken = None
+        for y, before, after in looks or ():
+            if y == "skip" and not differs_safely(after, msg):
+                continue  # (the player closed it themselves)
+            try:
+                cmd = copy.deepcopy(tr).command(y, before.kind, packs.state(before), msg["game_state"], before.legal)
+            except Exception as e:  # noqa: BLE001 - no command, no look
+                broken = f"no command for {y!r} ({type(e).__name__}: {e})"
+                break
+            if differs_safely(before, msg) or not offered(cmd, msg.get("available_commands")):
+                broken = f"the game is not where {cmd!r} is due"
+                break
+            link.send(cmd)
+            now = follow(after, link.recv())
+            if now is None:
+                return "closed"
+            msg = now
+            if after.kind == "CARD_REWARD":
+                # (The game's static card screen holds this look's fields now, the replica's its own last opening's: as before
+                # the first one, until the shadow opens a reward again: `recover.check_diffs`' ``unopened``.)
+                opened.discard(recover.STATIC_SCREENS["CARD_REWARD"])
+            if taken(msg):
+                return "again"
+            if differs := differs_safely(after, msg):
+                broken = f"after {cmd!r} the game differs: {differs[:3]}"
+                break
+            held = pace.current(msg)[1] if after.kind == "CARD_REWARD" else 0.0
+            if held <= 0:
+                continue
+            if held >= SHOWING_SECONDS and adv is not None and adv.net is not None \
+                    and mod.get("version", 1) >= SHOWING_MOD_VERSION and hints(msg):
+                # (Its Skip marked as any choice of the network's: with the probability of leaving the rewards as they are.)
+                try:
+                    close = copy.deepcopy(tr).command("skip", after.kind, packs.state(after), msg["game_state"], after.legal)
+                    adv.showing(sh, msg, after.kind, [(a, "skip")], lambda _x, close=close: close, a, packs.state(after))
+                except Exception as e:  # noqa: BLE001 - the display must never stop the run
+                    adv.not_shown(sh, e)
+            pace.sleep(held)
+            pace.slept += held
+            now = state_message()
+            if now is not None and looking(now):
+                now = look_over(now, taken=True)
+            if now is None:
+                return "closed"
+            msg = now
+            if taken(msg):
+                return "again"
+        if broken is None:
+            return None
+        looks_left[0] -= 1
+        link.log(f"a card reward left unopened was not shown to its end: {broken}"
+                 + ("" if looks_left[0] else "; no more of them in this run"))
+        # Back to the rewards as they stood, where the game still has them: the decision made stands.
+        now = follow(sh.replica, state_message())
+        if now is not None and not taken(now) and (now.get("game_state") or {}).get("screen_type") == "CARD_REWARD" \
+                and offered("return", now.get("available_commands")):
+            link.send("return")  # (the reward this look opened)
+            now = follow(sh.replica, link.recv())
+        if now is None:
+            return "closed"
+        msg = now
+        if taken(msg):
+            return "again"
+        if not differs_safely(sh.replica, msg):
+            return None
+        return refusal(x, "proceed", sh.replica.kind, said="the player moved at the rewards while a card reward was shown")
 
     def advise(relost: str | None = None):
         """The human's decision (`_play`'s docs). Returns None when the agent plays this decision (autoplay is on, or
@@ -2506,6 +2618,14 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
             if player is not None and len(player.records) > n_rec and player.records[-1].get("searched"):
                 r = player.records[-1]
                 searched = {"s": round(r["seconds"], 4), "changed": bool(r["changed"])}
+            shown_packs = show_packs(a)
+            if isinstance(shown_packs, dict):
+                return shown_packs
+            if shown_packs == "closed":
+                return view_end()
+            if shown_packs is not None:
+                pending, searched = [], None
+                continue
             action_start = sh.replica.step  # the replica has applied every input so far
             sh.step(a)
             pending = sh.take_inputs()

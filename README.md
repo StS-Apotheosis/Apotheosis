@@ -56,6 +56,7 @@ Most of these are also in **the control panel** at the top right of the game win
 ./play --window 1600x900     # the window's size (16:9; remembered for the next runs)
 ./play --fullscreen          # full screen, for this run
 ./play --animation-speed 1.5 # the fights half as fast again (also a slider in the control panel)
+./play --no-show-packs       # leave the card rewards the bot skips closed (it opens them for you to see, then moves on)
 ./play --language zhs        # the game in simplified Chinese, for this run (zht: traditional)
 ./play --ascension 0         # another ascension (the network was trained at 20)
 ./play --rng-fix             # with the RNG Fix mod (subscribe to it in the Workshop, then run setup_game.py again)
@@ -368,7 +369,7 @@ the player toward the target in the Shield and Spear fight, as the game's own cl
   fails, `game.log` and `agent.log` in the run's folder say where.
 - **The search on an NVIDIA card**: if the search stops with a CUDA error, or its first line says that the fast passes failed, add
   `--search-plain`: the same search at full precision, two to three times slower on an RTX card. It falls back to that by itself where it
-  notices that the card computes wrong or has too little free memory, and says so in `agent.log`. `--search-device cpu` leaves the
+  notices that the card computes wrong or has too little free memory (then only until the memory is free again), and says so in `agent.log`. `--search-device cpu` leaves the
   card alone.
 - **The mod jars**: `mod/SelfStsBridge.jar` (the mod) and `mod/SelfStsLaunch.jar` (a small launcher that tells
   ModTheSpire where your game's jar is, so nothing has to be linked or copied) are prebuilt. To build them yourself (a

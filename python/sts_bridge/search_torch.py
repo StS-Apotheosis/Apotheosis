@@ -219,6 +219,7 @@ def pick_device(device: str = "auto", say=None) -> str:
     return "cpu"
 
 
+PAUSE = 2.0  # seconds before a decision's last try on a card that ran out of memory (`TorchPlayer._search`)
 CLOSE_WAIT = 0.25  # seconds `TorchPlayer.close` waits for a search still thinking ahead (not wanted; the launch waits for the result)
 _MPS_SHIM = _FAST_BIAS = False
 
@@ -469,16 +470,25 @@ class TorchPlayer:
 
     def _search(self, decision: int, map_row: dict | None = None) -> dict:
         """`root`'s search at the loaded decision. Beside the fast passes it starts again, from the same seeds, where the card ran out of
-        memory (in a pass of W's or a plain one: the runner answers for its own), the recorded shapes gone, the second time for good; and
-        where a pass gave no numbers (`PaddedRunner.sound`), on the plain ones."""
+        memory (in a pass of W's or a plain one: the runner answers for its own), the recorded shapes gone, the second time on the plain
+        passes; and where a pass gave no numbers (`PaddedRunner.sound`), on the plain ones. So a search that began on the fast passes never
+        ends the run before the plain ones, alone on the card, have tried it. Fast passes given up for want of memory come back here
+        (`PaddedRunner.again`)."""
         run, full = self.runner, 0
+        if run is not None:
+            run.again()
         while True:
+            fast = run is not None and run.failed is None
             try:
                 r = self._search_once(decision, map_row)
-                if run is None or run.sound():
+                if not fast or run.sound():
                     return r
-            except self._torch.OutOfMemoryError:
-                if run is None or not run.graphs:
+            except RuntimeError as e:
+                if not fast:
+                    raise
+                from .search_graphs import no_memory
+
+                if not no_memory(e):
                     raise
                 full += 1
             if full and run.failed is None:  # (past the handler: its traceback held the failed pass's tensors)
@@ -488,6 +498,8 @@ class TorchPlayer:
                 else:
                     self.log("the card is out of memory: the search drops its recorded passes and searches the decision again")
             self._clear()
+            if full and run.failed is not None:  # (the last try: what filled the card may be gone in a moment)
+                time.sleep(PAUSE)
 
     def _search_once(self, decision: int, map_row: dict | None) -> dict:
         torch = self._torch
