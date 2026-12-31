@@ -57,7 +57,7 @@ public final class MobileAdvisor implements PostRenderSubscriber, PreUpdateSubsc
         Advisor.delay = Advisor.macroDelay = 0.5f;
         BaseMod.subscribe(new Advisor());
         BaseMod.subscribe(new MobileAdvisor());
-        System.out.println("[Apotheosis] Android 0.7.1 installed");
+        System.out.println("[Apotheosis] Android 0.7.2 installed");
     }
 
     public static void accept(String json) {
@@ -71,11 +71,17 @@ public final class MobileAdvisor implements PostRenderSubscriber, PreUpdateSubsc
                 ("同步中".equals(message) || "重新同步".equals(message))) message=null;
     }
 
-    public static void resetSession() {
-        balanced = true;
+    public static void clearPosition() {
         searching = false;
+        mapPreview = false;
         HudOverlay.resetSession();
         Advisor.resetSession();
+    }
+
+    public static void newRun() {
+        clearPosition();
+        balanced = true;
+        Advisor.autoplay = false;
     }
 
     public static boolean browsing() {
@@ -109,7 +115,7 @@ public final class MobileAdvisor implements PostRenderSubscriber, PreUpdateSubsc
         return screen != CurrentScreen.NONE;
     }
 
-    static boolean marksVisible() { return expanded && !browsing(); }
+    static boolean marksVisible() { return CommunicationMod.showToolbar() && !browsing(); }
     static boolean detailsVisible() { return showDetails; }
     static boolean logVisible() { return compact() ? screenLog : Advisor.logShown; }
     static boolean deckVisible() { return compact() ? screenDeck : Advisor.deckShown; }
@@ -118,26 +124,21 @@ public final class MobileAdvisor implements PostRenderSubscriber, PreUpdateSubsc
         return LocalAI.setSearchMode(balanced ? "balanced" : "greedy", !Advisor.autoplay || browsing());
     }
 
-    private static boolean hasLastButton() {
-        return CommunicationMod.canChooseCharacter() || CommunicationMod.hasMobileSearch();
-    }
-
-    private static float left() { return Settings.WIDTH * (expanded ? (hasLastButton() ? .116f : .1765f) : .012f); }
-    private static int buttons() { return expanded ? (hasLastButton() ? 8 : 7) : 1; }
-    private static float y() { return Settings.HEIGHT * (expanded ? .844f : .745f); }
+    private static float left() { return Settings.WIDTH * (CommunicationMod.hasMobileSearch() ? .116f : .1765f); }
+    private static int buttons() { return expanded ? (CommunicationMod.hasMobileSearch() ? 8 : 7) : 1; }
+    private static float y() { return Settings.HEIGHT * .844f; }
     private static float height() { return Settings.HEIGHT * .078f; }
     private static float edge(int i) { return left()+EDGES[i]*Settings.WIDTH; }
 
     static String label(int button) {
         switch (button) {
             case 0: return expanded ? "收起" : "展开";
-            case 1: return browsing() ? "浏览暂停" : message != null ? message : (Advisor.autoplay ? "手动接管" : "恢复托管");
+            case 1: return browsing() ? "浏览暂停" : message != null ? message : (Advisor.autoplay ? "手动接管" : "开始托管");
             case 2: return "日志";
             case 3: return "牌组";
             case 4: return "减速";
             case 5: return "加速";
             case 7:
-                if (CommunicationMod.canChooseCharacter()) return CommunicationMod.characterLabel();
                 return balanced ? (searching && Advisor.autoplay && !browsing() ? "均衡计算" : "均衡搜索") : "贪心";
             default: return showDetails ? "隐藏" : "详情";
         }
@@ -168,12 +169,9 @@ public final class MobileAdvisor implements PostRenderSubscriber, PreUpdateSubsc
             case 5: Advisor.macroDelay=Advisor.delay=Advisor.faster(Advisor.delay); break;
             case 6: showDetails = !showDetails; break;
             case 7:
-                if (CommunicationMod.canChooseCharacter()) CommunicationMod.changeCharacter();
-                else {
-                    balanced = !balanced;
-                    if (!syncSearchControl()) balanced = !balanced;
-                    searching = false;
-                }
+                balanced = !balanced;
+                if (!syncSearchControl()) balanced = !balanced;
+                searching = false;
                 break;
             default: return;
         }
@@ -184,6 +182,10 @@ public final class MobileAdvisor implements PostRenderSubscriber, PreUpdateSubsc
     }
 
     public void receivePreUpdate() {
+        if (!CommunicationMod.showToolbar()) {
+            pressed = Gdx.input != null && Gdx.input.isTouched();
+            return;
+        }
         if (AbstractDungeon.screen != CurrentScreen.MAP) mapPreview = false;
         compact();
         if (Gdx.input==null || Gdx.graphics==null || !(Gdx.input.isTouched() || Gdx.input.justTouched())) {
@@ -205,6 +207,7 @@ public final class MobileAdvisor implements PostRenderSubscriber, PreUpdateSubsc
     }
 
     public void receivePostRender(SpriteBatch batch) {
+        if (!CommunicationMod.showToolbar()) return;
         if (FontHelper.tipHeaderFont==null || ImageMaster.WHITE_SQUARE_IMG==null) return;
         Color previous=batch.getColor().cpy();
         boolean flash=System.nanoTime()<feedbackUntil;

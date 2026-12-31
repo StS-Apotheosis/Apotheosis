@@ -6,7 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/** One game session. Only the render thread exchanges snapshots and consumes commands. */
+/** One worker connection, including the wait at the menu during a save and load. */
 final class MobileLink implements AutoCloseable {
     private final BlockingQueue<String> states = new ArrayBlockingQueue<>(16);
     private final BlockingQueue<String> commands = new ArrayBlockingQueue<>(16);
@@ -16,6 +16,7 @@ final class MobileLink implements AutoCloseable {
     private final Thread reader;
     private final Thread writer;
     volatile boolean ready;
+    private volatile boolean awaitingPause;
 
     MobileLink(int port) {
         this(port, ignored -> {});
@@ -66,19 +67,39 @@ final class MobileLink implements AutoCloseable {
             System.out.println("[Apotheosis] Agent connected");
             String command;
             while (open.get() && (command = in.readLine()) != null) {
-                if (command.startsWith("@hud ") && command.length() <= 65540) {
-                    overlay.accept(command.substring(5));
-                    continue;
-                }
-                if (command.isEmpty() || command.length() > 4096 || !commands.offer(command)) {
-                    throw new IOException("Invalid or excessive commands");
-                }
+                receive(command, overlay);
             }
         } catch (IOException e) {
             if (open.get()) System.err.println("[Apotheosis] " + e);
         } finally {
             close();
         }
+    }
+
+    private synchronized void receive(String command, java.util.function.Consumer<String> overlay) throws IOException {
+        if (!open.get()) return;
+        if (awaitingPause) {
+            // The worker acknowledges after its old search and panel senders have stopped.
+            if ("@paused".equals(command)) awaitingPause = false;
+            return;
+        }
+        if (command.startsWith("@hud ") && command.length() <= 65540) {
+            overlay.accept(command.substring(5));
+        } else if (command.isEmpty() || command.length() > 4096 || !commands.offer(command)) {
+            throw new IOException("Invalid or excessive commands");
+        }
+    }
+
+    synchronized void pauseRun() {
+        if (!ready || awaitingPause) return;
+        awaitingPause = true;
+        commands.clear();
+        states.clear();
+        states.add("{\"apotheosis_pause\":true}");
+    }
+
+    boolean canAttach() {
+        return ready && !awaitingPause;
     }
 
     private void write() {
@@ -126,7 +147,7 @@ final class MobileLink implements AutoCloseable {
         return open.get() ? commands.poll() : null;
     }
 
-    @Override public void close() {
+    @Override public synchronized void close() {
         if (!open.getAndSet(false)) return;
         ready = false;
         try { socket.close(); } catch (IOException ignored) {}

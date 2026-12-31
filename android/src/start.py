@@ -4,13 +4,15 @@ import sys
 def play(root):
     import base64
     import binascii
+    import gc
     import json
     import socket
     import threading
     import time
+    from functools import lru_cache
 
     import mobile_advisor
-    from sts_bridge import agent, overlay
+    from sts_bridge import agent, net, overlay
     from sts_bridge.compare import PLAYER_CLASS
     from sts_bridge.networks import load
     from sts_bridge.seeds import get_string
@@ -51,9 +53,20 @@ def play(root):
         # both through the same loopback stream as the game's commands.
         overlay.Sender = Overlay
         mobile_advisor.install(Overlay)
+        # Keep only the current character's immutable exports across reloads.
+        net.Net.load = staticmethod(lru_cache(maxsize=3)(net.Net.load))
+
+        class RunPaused(BaseException):
+            """Leave the current shadow from either recv() or drain(), keeping the socket open."""
 
         class LocalLink(agent.Link):
             initial_state = None
+
+            def _take(self, item):
+                state = super()._take(item)
+                if state is not None and state.get("apotheosis_pause"):
+                    raise RunPaused()
+                return state
 
             def recv(self):
                 if self.initial_state is not None:
@@ -94,22 +107,7 @@ def play(root):
                         # Refresh the snapshot without repeating any game action.
                         send("state")
 
-        with client.makefile("rb") as stream:
-            sys.stdin = FrameReader(stream)
-            link = LocalLink(out)
-            send("ready")
-            first = link.recv()
-            if first is None:
-                raise EOFError("Session closed before the first game state")
-            if not first.get("in_game"):
-                character = first.get("apotheosis_character", "ironclad")
-                if networks.of_class(character) is None:
-                    raise ValueError(f"No Android network for {character}")
-                link.initial_state = first
-                first = agent.start_run({"ascension": 20, "seed": "121KNGWWJF38W"}, link, character)
-                if first is None:
-                    raise EOFError("Session closed before the new run loaded")
-
+        def attach(link, first):
             current = first["game_state"]
             character = next((name for name, value in PLAYER_CLASS.items()
                               if value == current["class"]), None)
@@ -134,7 +132,41 @@ def play(root):
             result = agent.run_shadow(job, link)
             print("Session result", result.get("ok"), result.get("why"))
             (out / "result.json").write_text(json.dumps(result, indent=2))
-        client.shutdown(socket.SHUT_RDWR)
+            return result
+
+        with client.makefile("rb") as stream:
+            sys.stdin = FrameReader(stream)
+            link = LocalLink(out)
+            send("ready")
+            last_class = None
+            while True:
+                try:
+                    first = link.recv()
+                    if first is None:
+                        break
+                    if not first.get("in_game"):
+                        continue
+                    character = first["game_state"]["class"]
+                    if character != last_class:
+                        net.Net.load.cache_clear()
+                        last_class = character
+                    result = attach(link, first)
+                    if not result.get("ok"):
+                        client.shutdown(socket.SHUT_RDWR)
+                        break
+                    # A terminal run can still send end-screen frames before the menu.
+                    while link.recv() is not None:
+                        pass
+                    break
+                except RunPaused:
+                    # run_shadow's finally closes its advisor, W display and pending search.
+                    link.initial_state = link.kept = None
+                    link.canons.clear()
+                    link.messages.flush()
+                # The exception's traceback no longer holds the previous combat state.
+                gc.collect()
+                print("Waiting for Continue")
+                send("@paused")
 
 
 def main(root, mode):

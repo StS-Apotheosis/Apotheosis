@@ -2,13 +2,15 @@ diff --git a/java/bridge-mod/src/selfsts/bridge/Advisor.java b/java/bridge-mod/s
 index 8a7eaa2..3a62aec 100644
 --- a/java/bridge-mod/src/selfsts/bridge/Advisor.java
 +++ b/java/bridge-mod/src/selfsts/bridge/Advisor.java
-@@ -220,6 +220,14 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber
+@@ -220,6 +220,16 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber
    private static final ArrayList<String> usedLast = new ArrayList<>();
 
    private static volatile Payload latest;
 +
 +  static void resetSession() {
 +    latest = null;
++    used = 0;
++    usedLast.clear();
 +    shownSeq = -1;
 +    visible = referenceSet = false;
 +    spots.clear();
@@ -180,6 +182,22 @@ index 5accf8a..7345915 100644
      float alpha = stale ? 0.45F : 0.85F;
      float edge = Math.min(32.0F * s, l.h / 2.0F);
      sb.setColor(0.0F, 0.0F, 0.0F, alpha * 0.5F);
+diff --git a/python/sts_bridge/net.py b/python/sts_bridge/net.py
+--- a/python/sts_bridge/net.py
++++ b/python/sts_bridge/net.py
+@@ -649,7 +649,11 @@
+         spec, npz = model_files(path)
+         cfg = json.loads(spec.read_text())
+         with np.load(npz) as z:
+-            arrays = {k: z[k] for k in z.files}
++            # The compact JAR uses half precision on disk only.
++            arrays = {}
++            for key in z.files:
++                array = z[key]
++                arrays[key] = array.astype(np.float32) if array.dtype == np.float16 else array
+         net = cls(cfg, arrays)  # (its own refusals first: an export of before the switch is told its migration)
+         why = cls.schema_problem(cfg, schema)
+         if why:
 diff --git a/python/sts_bridge/translate.py b/python/sts_bridge/translate.py
 index bf9c362..870011b 100644
 --- a/python/sts_bridge/translate.py
@@ -231,7 +249,15 @@ diff --git a/python/sts_bridge/agent.py b/python/sts_bridge/agent.py
          except Exception:  # the advisor is the watcher's: never stop the run over it
              link.log("advisor off: " + traceback.format_exc())
      result = {"ok": False, "why": "the agent stopped"}
-@@ -911,6 +919,7 @@
+@@ -741,6 +749,7 @@
+         result = _play(job, link, sh, choose, out, steps, full, final_act, predicted, player, wtrack,
+                        adv, greedy=greedy)
+     finally:
++        steps.close()
+         if job.get("resume"):
+             # (launch --resume, --resume-save: where the run was joined. Launch prints the result on the terminal, which a
+             # streamer may show: no paths here; job.json keeps them.)
+@@ -911,6 +920,7 @@
      # The autoplay's delay between the network's actions (``job["delay"]``: launch --delay; the mod's [ and ] keys
      # once it reports one) and its delay out of combat (``job["macro_delay"]``, else the same): `advisor.Pace`.
      pace = Pace(float(job.get("delay") or 0.0), log=link.log, macro=job.get("macro_delay"))

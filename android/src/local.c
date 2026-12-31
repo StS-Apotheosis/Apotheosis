@@ -22,7 +22,6 @@ static int start_python(const char *root, const char *mode) {
     snprintf(script,sizeof(script),"%s/start.py",root);
     PyPreConfig pre;
     PyPreConfig_InitIsolatedConfig(&pre);
-    pre.allocator = PYMEM_ALLOCATOR_MALLOC;
     if (PyStatus_Exception(Py_PreInitialize(&pre))) return 2;
     PyConfig cfg;
     PyConfig_InitIsolatedConfig(&cfg);

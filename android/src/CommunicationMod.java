@@ -1,6 +1,7 @@
 package communicationmod;
 
 import basemod.BaseMod;
+import selfsts.bridge.Advisor;
 import selfsts.bridge.MobileAdvisor;
 import basemod.interfaces.PostDungeonUpdateSubscriber;
 import com.megacrit.cardcrawl.core.CardCrawlGame;
@@ -8,10 +9,12 @@ import com.megacrit.cardcrawl.core.Settings;
 import com.megacrit.cardcrawl.saveAndContinue.SaveAndContinue;
 import com.megacrit.cardcrawl.characters.AbstractPlayer;
 import com.megacrit.cardcrawl.screens.mainMenu.MenuButton;
+import com.megacrit.cardcrawl.screens.options.ConfirmPopup;
 import java.io.File;
 import basemod.interfaces.PostUpdateSubscriber;
 import basemod.interfaces.PreUpdateSubscriber;
 import com.evacipated.cardcrawl.modthespire.lib.SpireInitializer;
+import com.evacipated.cardcrawl.modthespire.lib.SpirePatch;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -39,9 +42,10 @@ public class CommunicationMod implements PostUpdateSubscriber, PostDungeonUpdate
     private static MobileLink link;
     private static boolean offline;
     private static boolean connected;
-    private static boolean requested;
     private static boolean started;
-    private static boolean startSilent;
+    private static boolean inRun;
+    private static boolean leaving;
+    private static SavedRun savedRun;
     private static TouchConfirmation pending;
     private static boolean browsing;
     private static long syncStarted;
@@ -56,52 +60,97 @@ public class CommunicationMod implements PostUpdateSubscriber, PostDungeonUpdate
                 || playerClass == AbstractPlayer.PlayerClass.THE_SILENT;
     }
 
-    public static boolean canChooseCharacter() {
-        return offline && !requested && !CardCrawlGame.isInARun()
-                && CardCrawlGame.mainMenuScreen != null;
+    private static final class SavedRun {
+        final int slot = CardCrawlGame.saveSlot;
+        final long seed = Settings.seed;
+        final AbstractPlayer.PlayerClass character = AbstractDungeon.player.chosenClass;
+        final int ascension = AbstractDungeon.ascensionLevel;
+        final int floor = AbstractDungeon.floorNum;
+        final boolean autoplay = Advisor.autoplay;
+        boolean continuing;
+
+        boolean matches() {
+            return continuing && slot == CardCrawlGame.saveSlot && seed == Settings.seed
+                    && character == AbstractDungeon.player.chosenClass
+                    && ascension == AbstractDungeon.ascensionLevel && floor == AbstractDungeon.floorNum;
+        }
+    }
+
+    public static boolean showToolbar() {
+        return (!offline || inRun) && CommandExecutor.isInDungeon() && CardCrawlGame.isInARun()
+                && AbstractDungeon.screen != AbstractDungeon.CurrentScreen.VICTORY;
     }
 
     public static boolean hasMobileSearch() {
-        return offline && connected && CommandExecutor.isInDungeon();
+        return offline && connected && link != null && link.canAttach() && showToolbar();
     }
 
-    public static String characterLabel() {
-        return startSilent ? "角色：猎人" : "角色：战士";
+    // Stop consuming commands on the confirmation frame, before Settings closes for the fade.
+    @SpirePatch(clz = ConfirmPopup.class, method = "yesButtonEffect")
+    public static class SaveAndExit {
+        public static void Prefix(ConfirmPopup __instance) {
+            if (offline && inRun && __instance.type == ConfirmPopup.ConfirmType.EXIT
+                    && CommandExecutor.isInDungeon()) {
+                savedRun = new SavedRun();
+                leaving = true;
+                leaveRun();
+            }
+        }
     }
 
-    public static void changeCharacter() {
-        if (canChooseCharacter()) startSilent = !startSilent;
+    private static void leaveRun() {
+        Advisor.autoplay = false;
+        if (started && link != null) {
+            MobileAdvisor.syncSearchControl();
+            link.pauseRun();
+        }
+        cancelSelection();
+        readQueue.clear();
+        inRun = started = browsing = mustSendGameState = false;
+        GameStateListener.resetStateVariables();
+        GameStateListener.setTimeout(0);
+        MobileAdvisor.clearPosition();
+    }
+
+    private static void enterRun() {
+        boolean resume = savedRun != null && savedRun.matches();
+        if (resume) {
+            Advisor.autoplay = savedRun.autoplay;
+        } else {
+            MobileAdvisor.newRun();
+        }
+        savedRun = null;
+        inRun = true;
+        System.out.println("[Apotheosis] " + (resume ? "Resume" : "Join") + " floor " + AbstractDungeon.floorNum);
+        beginSync();
+    }
+
+    private static void beginSync() {
+        if (link == null || link.isClosed()) {
+            connected = false;
+            try {
+                link = LocalAI.start(MobileAdvisor::accept);
+            } catch (java.io.IOException e) {
+                System.err.println("[Apotheosis] " + e);
+            }
+        }
+        syncStarted = System.nanoTime();
+        MobileAdvisor.message = connected ? "同步中" : "加载中";
     }
 
     public static void requestPlay() {
-        if (!offline) return;
-        if (loading && (link == null || link.isClosed() || "重新同步".equals(MobileAdvisor.message))) {
-            if (link != null) link.close();
-            cancelSelection();
-            loading = connected = requested = started = false;
-            browsing = false;
-            link = null;
-            readQueue.clear();
-            MobileAdvisor.resetSession();
-            MobileAdvisor.message="重新加载";
-            return;
-        }
-        if (link == null || !connected || started) return;
-        if (CardCrawlGame.isInARun() && !CommandExecutor.isInDungeon()) return;
-        if (CommandExecutor.isInDungeon() && !supports(AbstractDungeon.player.chosenClass)) return;
-        if (!CommandExecutor.isInDungeon() && hasSave()) {
-            MobileAdvisor.message="请先续局";
-            return;
-        }
-        System.out.println("[Apotheosis] Requested AI, in dungeon="+CommandExecutor.isInDungeon());
-        requested=true;
-        syncStarted=System.nanoTime();
-        if (CommandExecutor.isInDungeon() && !GameStateListener.isWaitingForCommand()) {
-            GameStateListener.setTimeout(2);
-        }
-        MobileAdvisor.message="同步中";
-        mustSendGameState=true;
+        if (!offline || !inRun) return;
+        if (link != null && !link.isClosed() && !"重新同步".equals(MobileAdvisor.message)) return;
+        if (link != null) link.close();
+        cancelSelection();
+        readQueue.clear();
+        MobileAdvisor.clearPosition();
+        started = connected = browsing = mustSendGameState = false;
+        // A lost worker may still have been waiting for a command to settle.
+        if (!GameStateListener.isWaitingForCommand()) GameStateListener.setTimeout(2);
+        beginSync();
     }
+
     public static boolean messageReceived;
     public static boolean mustSendGameState;
     private static final BlockingQueue<String> readQueue = new LinkedBlockingQueue<>();
@@ -130,7 +179,6 @@ public class CommunicationMod implements PostUpdateSubscriber, PostDungeonUpdate
         new CommunicationMod();
     }
 
-    private static boolean loading;
     private static boolean advanceTutorial(String command) {
         if (!offline || AbstractDungeon.screen != AbstractDungeon.CurrentScreen.FTUE ||
                 !"click Left 1080 700".equals(command)) return false;
@@ -164,7 +212,7 @@ public class CommunicationMod implements PostUpdateSubscriber, PostDungeonUpdate
     }
 
     private static boolean pauseForView() {
-        if (!offline || !requested) return false;
+        if (!offline || !inRun) return false;
         boolean open = MobileAdvisor.browsing();
         if (open != browsing) {
             browsing = open;
@@ -172,21 +220,25 @@ public class CommunicationMod implements PostUpdateSubscriber, PostDungeonUpdate
                     + AbstractDungeon.screen);
             if (!open) {
                 syncStarted = System.nanoTime();
-                if (!started || !selfsts.bridge.Advisor.autoplay) mustSendGameState = true;
+                if (!started || !Advisor.autoplay) mustSendGameState = true;
             }
         }
         return open;
     }
 
     public void receivePreUpdate() {
-        if (offline && !loading) {
-            if (CardCrawlGame.mainMenuScreen == null && !CommandExecutor.isInDungeon()) return;
-            loading=true;
-            MobileAdvisor.message="加载中";
-            try {
-                link=LocalAI.start(MobileAdvisor::accept);
-            } catch (java.io.IOException e) {
-                System.err.println("[Apotheosis] "+e);
+        if (offline) {
+            if (CardCrawlGame.mode == CardCrawlGame.GameMode.CHAR_SELECT) {
+                if (inRun) leaveRun();
+                leaving = false;
+                if (savedRun != null && CardCrawlGame.loadingSave) savedRun.continuing = true;
+                return;
+            }
+            if (leaving || !CommandExecutor.isInDungeon() || AbstractDungeon.player == null
+                    || Settings.seed == null) return;
+            if (!inRun) {
+                if (!supports(AbstractDungeon.player.chosenClass) || !CardCrawlGame.isInARun()) return;
+                enterRun();
             }
         }
         if (link == null) {
@@ -200,35 +252,25 @@ public class CommunicationMod implements PostUpdateSubscriber, PostDungeonUpdate
         }
         if (offline && started) MobileAdvisor.syncSearchControl();
         if (pauseForView()) return;
-        if (offline && requested && "同步中".equals(MobileAdvisor.message)
+        if (offline && ("同步中".equals(MobileAdvisor.message) || "加载中".equals(MobileAdvisor.message))
                 && System.nanoTime() - syncStarted > 180_000_000_000L) {
             MobileAdvisor.message = "重新同步";
         }
         if (!connected && link.ready) {
-            MobileAdvisor.message = offline ? "开始托管" : null;
+            MobileAdvisor.message = offline ? "同步中" : null;
             connected = true;
             if (GameStateListener.isWaitingForCommand()) mustSendGameState = true;
         }
-        if (offline && connected && !started) {
-            if (!requested) {
-                if (CommandExecutor.isInDungeon()) {
-                    MobileAdvisor.message = supports(AbstractDungeon.player.chosenClass)
-                            ? "接管本局" : "仅支持战士和猎人";
-                } else if (CardCrawlGame.mainMenuScreen == null) {
-                    MobileAdvisor.message = "已就绪";
-                } else if (!"请先续局".equals(MobileAdvisor.message)) {
-                    MobileAdvisor.message = "开始托管";
-                }
-                return;
-            }
-            if (GameStateListener.isWaitingForCommand()) mustSendGameState=true;
+        if (offline && !started) {
+            if (link.canAttach() && GameStateListener.isWaitingForCommand()) mustSendGameState = true;
+            return;
         }
         String command = readQueue.poll();
         if (command == null) command = link.poll();
         if (command != null) {
             if (offline && command.startsWith("@move ")) {
                 int split = command.indexOf(' ', 6);
-                if (split < 0 || !selfsts.bridge.Advisor.autoplay
+                if (split < 0 || !Advisor.autoplay
                         || !LocalAI.currentSearchRevision(command.substring(6, split))) {
                     sendCommandError("apotheosis control changed");
                     return;
@@ -236,14 +278,14 @@ public class CommunicationMod implements PostUpdateSubscriber, PostDungeonUpdate
                 command = command.substring(split + 1);
             }
             if (command.startsWith("start ")) {
-                if (CardCrawlGame.isInARun() || hasSave()) {
+                if (offline || CardCrawlGame.isInARun() || hasSave()) {
                     MobileAdvisor.message = "已有存档";
                     System.err.println("[Apotheosis] "+MobileAdvisor.message);
                     link.close();
                     return;
                 }
                 Settings.setFinalActAvailability();
-                if (!offline && !Settings.isFinalActAvailable) {
+                if (!Settings.isFinalActAvailable) {
                     MobileAdvisor.message = "未解锁";
                     System.err.println("[Apotheosis] "+MobileAdvisor.message);
                     link.close();
@@ -253,7 +295,7 @@ public class CommunicationMod implements PostUpdateSubscriber, PostDungeonUpdate
             try {
                 if (offline && !"state".equals(command)) System.out.println("[Apotheosis] Command "+command);
                 boolean stateChanged = advanceTutorial(command) || CommandExecutor.executeCommand(command);
-                if (offline && stateChanged && command.startsWith("choose ") && selfsts.bridge.Advisor.autoplay) {
+                if (offline && stateChanged && command.startsWith("choose ") && Advisor.autoplay) {
                     pending = TouchConfirmation.afterChoice(command);
                 }
                 if(stateChanged) {
@@ -305,13 +347,14 @@ public class CommunicationMod implements PostUpdateSubscriber, PostDungeonUpdate
 
     public void receivePostUpdate() {
         InputActionPatch.doKeypress = false;
+        if (offline && (!inRun || !CommandExecutor.isInDungeon())) return;
         if (pauseForView()) return;
         if (pending != null) {
-            if (!selfsts.bridge.Advisor.autoplay || link == null || !link.ready) cancelSelection();
+            if (!Advisor.autoplay || link == null || !link.ready) cancelSelection();
             else if (pending.finished()) pending = null;
             else if (pending.waitingForCard()) return;
         }
-        if(!mustSendGameState && GameStateListener.checkForMenuStateChange()) {
+        if (!offline && !mustSendGameState && GameStateListener.checkForMenuStateChange()) {
             mustSendGameState = true;
         }
         if(mustSendGameState) {
@@ -321,8 +364,9 @@ public class CommunicationMod implements PostUpdateSubscriber, PostDungeonUpdate
     }
 
     public void receivePostDungeonUpdate() {
+        if (offline && (leaving || !CommandExecutor.isInDungeon())) return;
         if (pauseForView()) return;
-        if (pending != null && pending.waitingForCard() && selfsts.bridge.Advisor.autoplay) return;
+        if (pending != null && pending.waitingForCard() && Advisor.autoplay) return;
         if (GameStateListener.checkForDungeonStateChange()) {
             mustSendGameState = true;
         }
@@ -332,32 +376,17 @@ public class CommunicationMod implements PostUpdateSubscriber, PostDungeonUpdate
     }
 
     private static void sendGameState() {
-        if (link == null || !link.ready) return;
-        if (offline && started && MobileAdvisor.browsing()) return;
+        if (link == null || !link.canAttach()) return;
+        if (offline && (!inRun || !CommandExecutor.isInDungeon() || MobileAdvisor.browsing())) return;
         if (offline && !started) {
-            if (!requested || !GameStateListener.isWaitingForCommand()) return;
-            if (CommandExecutor.isInDungeon()) {
-                if (!supports(AbstractDungeon.player.chosenClass)) {
-                    requested=false;
-                    MobileAdvisor.message="仅支持战士和猎人";
-                    return;
-                }
-                selfsts.bridge.Advisor.autoplay=false;
-            } else {
-                selfsts.bridge.Advisor.autoplay=true;
-            }
-            if (!MobileAdvisor.syncSearchControl()) return;
+            if (!GameStateListener.isWaitingForCommand() || !MobileAdvisor.syncSearchControl()) return;
             System.out.println("[Apotheosis] Starting session");
             started=true;
             syncStarted=System.nanoTime();
             MobileAdvisor.message="同步中";
         }
         String state = GameStateConverter.getCommunicationState();
-        if (offline && !CommandExecutor.isInDungeon()) {
-            JsonObject frame = new JsonParser().parse(state).getAsJsonObject();
-            frame.addProperty("apotheosis_character", startSilent ? "silent" : "ironclad");
-            state = frame.toString();
-        } else if (offline && AbstractDungeon.getCurrRoom() != null
+        if (offline && AbstractDungeon.getCurrRoom() != null
                 && AbstractDungeon.getCurrRoom().event instanceof GremlinMatchGame
                 && GremlinMatchGamePatch.cards != null && GremlinMatchGamePatch.cardPositions != null) {
             // The engine uses current group indices. CommunicationMod clicks in screen order.

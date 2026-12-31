@@ -19,6 +19,34 @@ def model_files():
     return [f"{model}/{name}" for model in models for name in ("agent.json", "agent.npz")]
 
 
+def compact_array(array):
+    """Round large matrices only. Keep indices, biases and small tables exact."""
+    import numpy as np
+
+    if array.dtype != np.float32 or array.ndim < 2 or array.size < 4096:
+        return array
+    if np.max(np.abs(array)) > np.finfo(np.float16).max:
+        return array
+    return array.astype(np.float16)
+
+
+def verify_compact_model(runtime, name, expected):
+    import numpy as np
+
+    source = ROOT / name
+    with source.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
+            raise ValueError(f"Unexpected original model: {name}")
+    with np.load(source) as original, runtime.open(name) as stream, np.load(stream) as stored:
+        if original.files != stored.files:
+            raise ValueError(f"Unexpected array list: {name}")
+        for key in original.files:
+            target = compact_array(original[key])
+            actual = stored[key]
+            if target.dtype != actual.dtype or not np.array_equal(target, actual):
+                raise ValueError(f"Unexpected compact weights: {name}/{key}")
+
+
 def digest(archive, path):
     with archive.open(path) as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -42,7 +70,11 @@ def verify(path):
                      "LICENSE-Apotheosis.txt", "NOTICE-Apotheosis.md", "LICENSE-CommunicationMod.txt"):
             jar.getinfo(name)
         expected = json.loads((ROOT / "android/src/ModTheSpire.json").read_bytes())
-        if json.loads(jar.read("ModTheSpire.json")) != expected:
+        metadata = json.loads(jar.read("ModTheSpire.json"))
+        compact = metadata["name"] == expected["name"] + " (FP16)"
+        if compact:
+            expected["name"] += " (FP16)"
+        if metadata != expected:
             raise ValueError("Unexpected ModTheSpire metadata")
         if digest(jar, "apo-runtime.zip") != jar.read("apo-runtime.sha256").decode("ascii"):
             raise ValueError("Runtime checksum mismatch")
@@ -68,7 +100,9 @@ def verify(path):
                     raise ValueError(f"Expected ARM64 ELF: {name}")
             files = model_files()
             for name in files:
-                if digest(runtime, name) != release["files"][name]:
+                if compact and name.endswith(".npz"):
+                    verify_compact_model(runtime, name, release["files"][name])
+                elif digest(runtime, name) != release["files"][name]:
                     raise ValueError(f"Model checksum mismatch: {name}")
             print(f"Verified ARM64 runtime, worker, bridge and {len(files) // 2} models.")
     with path.open("rb") as stream:

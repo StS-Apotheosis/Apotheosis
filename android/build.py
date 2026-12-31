@@ -159,7 +159,16 @@ def bytecode(source):
     return dest
 
 
-def runtime(temp, cache, clang, python):
+def compact_model(source, dest):
+    import numpy as np
+    from verify import compact_array
+
+    with np.load(source) as original:
+        weights = {key: compact_array(original[key]) for key in original.files}
+    np.savez_compressed(dest, **weights)
+
+
+def runtime(temp, cache, clang, python, compact):
     with tarfile.open(archive(cache, PYTHON, temp)) as package:
         package.extractall(temp / "cpython", filter="data")
     prefix = temp / "cpython/prefix"
@@ -180,7 +189,7 @@ def runtime(temp, cache, clang, python):
                 continue
             library.write(bytecode(path), rel.with_suffix(".pyc").as_posix())
     payload = temp / "apo-runtime.zip"
-    with ZipFile(payload, "w", ZIP_DEFLATED, compresslevel=2) as out:
+    with ZipFile(payload, "w", ZIP_DEFLATED, compresslevel=9) as out:
         out.write(temp / "classes.dex", "worker.dex")
         out.write(SRC / "start.py", "start.py")
         out.write(std / "LICENSE.txt", "LICENSE-python.txt")
@@ -198,12 +207,20 @@ def runtime(temp, cache, clang, python):
                 path = bytecode(path)
             out.write(path, "site/" + path.relative_to(site).as_posix())
         for name in model_files():
-            out.write(ROOT / name, name, compress_type=ZIP_STORED)
+            source = ROOT / name
+            if compact and source.suffix == ".npz":
+                compact_model(source, temp / "compact.npz")
+                source = temp / "compact.npz"
+            out.write(source, name, compress_type=ZIP_STORED if source.suffix == ".npz" else ZIP_DEFLATED)
     return payload
 
 
-def package(temp, classes, payload, bridge, comm):
-    output = temp / "Apotheosis-0.7.1-Android-arm64.jar"
+def package(temp, classes, payload, bridge, comm, compact):
+    metadata = json.loads((SRC / "ModTheSpire.json").read_bytes())
+    suffix = "-FP16" if compact else ""
+    output = temp / f"Apotheosis-0.7.2-Android-arm64{suffix}.jar"
+    if compact:
+        metadata["name"] += " (FP16)"
     with ZipFile(output, "w", ZIP_DEFLATED) as out:
         with ZipFile(comm) as source:
             for name in source.namelist():
@@ -217,7 +234,7 @@ def package(temp, classes, payload, bridge, comm):
                     out.writestr(name, source.read(name))
         for path in sorted(classes.rglob("*.class")):
             out.write(path, path.relative_to(classes).as_posix())
-        out.writestr("ModTheSpire.json", json.dumps(json.loads((SRC / "ModTheSpire.json").read_bytes())))
+        out.writestr("ModTheSpire.json", json.dumps(metadata))
         out.write(ROOT / "LICENSE", "LICENSE-Apotheosis.txt")
         out.write(ROOT / "NOTICE.md", "NOTICE-Apotheosis.md")
         out.write(HERE / "LICENSE-CommunicationMod.txt", "LICENSE-CommunicationMod.txt")
@@ -236,6 +253,7 @@ def main():
     parser.add_argument("--steamapps", type=Path, required=True)
     parser.add_argument("--sdk", type=Path, required=True)
     parser.add_argument("--cache", type=Path, default=BUILD / "downloads")
+    parser.add_argument("--compact", action="store_true", help="Store large matrices as FP16 (requires host NumPy)")
     args = parser.parse_args()
     if sys.version_info[:2] != (3, 14) or sys.implementation.name != "cpython":
         parser.error("Use CPython 3.14 to generate the embedded bytecode.")
@@ -257,8 +275,8 @@ def main():
         temp = Path(directory)
         java, python = overlay(temp)
         classes = java_classes(temp, java, classpath, sdk)
-        payload = runtime(temp, args.cache.resolve(), clang, python)
-        package(temp, classes, payload, bridge, comm)
+        payload = runtime(temp, args.cache.resolve(), clang, python, args.compact)
+        package(temp, classes, payload, bridge, comm, args.compact)
 
 
 if __name__ == "__main__":
