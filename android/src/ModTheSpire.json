@@ -1,0 +1,16 @@
+{
+  "modid": "CommunicationMod",
+  "name": "Apotheosis 0.7.1 Android",
+  "author_list": [
+    "Forgotten Arbiter",
+    "Kevin Kainan Li and contributors",
+    "Mobile bridge contributors"
+  ],
+  "description": "铁甲战士与静默猎手的离线 AI。支持均衡搜索、贪心托管和手动建议。",
+  "version": "1.2.1",
+  "sts_version": "12-18-2022",
+  "mts_version": "3.30.0",
+  "dependencies": [
+    "basemod"
+  ]
+}
