@@ -32,9 +32,10 @@ uv run python setup_game.py  # finds your game and the three mods, and writes wh
 ./play                       # a whole Ascension 20 run on a random seed
 ./play --character silent    # the Silent
 ./play --search lite         # a much cheaper search (you'll need to download the PyTorch checkpoints; see below)
-./play --search full         # use search (lite search is the recommended one)
+./play --search full         # use full search (lite search is the recommended one)
 ./play --resume              # resume a save at any point!
 ```
+Note: `--search full` is *not* recommended; please use `lite` search.
 
 ## Keyboard Shortcuts
 Most of these are also in **the control panel** at the top right of the game window: click its boxes, drag its sliders.
@@ -63,11 +64,18 @@ Most of these are also in **the control panel** at the top right of the game win
 ```
 
 ## Search
-Playing with search costs time: on an M1 Max the full search takes one to two and a half hours a run for the Ironclad, about five for the Silent; `--search lite` about 25 minutes and 1.5 hours of searching on average (the last three calculated, not timed).
+Two modes of search are supported: `--search lite` and `--search full`. Lite mode is **strongly recommended**.
+
+On a M1 Max machine:
+- `lite` search costs 25 minutes for Ironclad and 1.5 hours for Silent
+- `full` search costs 2.5 hours for Ironclad and 5 hours for Silent
+- For NVIDIA GPUs, search is significantly faster. 
+  - I recommend testing `lite` first. (For GPU-less machines, greedy may be best.)
+
 ```sh
 UV_PROJECT_ENVIRONMENT=.venv-torch uv sync --group bridge-torch    # torch (about 1 GB), once
-./play --search full                                              # a whole run with the search
-./play --search full --search-device cpu                          # on the CPU (slower; exact float64 features)
+./play --search lite                                              # a whole run with the search
+./play --search lite --search-device cpu                          # on the CPU (slower; exact float64 features)
 ```
 
 You need to download the PyTorch checkpoints first; see the **Releases** page. Their SHA-256 checksums are:
