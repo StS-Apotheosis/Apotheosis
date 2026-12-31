@@ -29,7 +29,7 @@ git clone https://github.com/StS-Apotheosis/Apotheosis.git self-sts
 cd self-sts
 uv sync
 uv run python setup_game.py  # finds your game and the three mods, and writes where they are to game.json
-./play                       # a whole Ascension 20 run on a random seed
+./play                       # Ironclad by default: a whole Ascension 20 run on a random seed
 ./play --character silent    # the Silent
 ./play --search lite         # a much cheaper search (you'll need to download the PyTorch checkpoints; see below)
 ./play --search full         # use full search (lite search is the recommended one)
