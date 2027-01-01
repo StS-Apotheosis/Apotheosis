@@ -150,7 +150,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import ban, gamedir, networks, rngfix, seeds
+from . import ban, gamedir, networks, rngfix, seeds, startup
 
 # The default --timeout: an Act 1 takes about 4 minutes (about 1 s per engine input with the
 # comparisons), a whole run several times that, plus up to about 5 minutes waiting for Secret
@@ -565,7 +565,8 @@ LAUNCH_CLASS = "selfsts.launch.Launch"
 
 def jvm_command(files: gamedir.GameFiles, game: Path, overlay_port: int | None, open_portal: bool = False,
                 autoplay: bool = True, rng_fix: bool = False, continue_save: bool = False, hints: bool = True,
-                panels: dict | None = None, animation_speed: float = 1.0) -> list[str]:
+                panels: dict | None = None, animation_speed: float = 1.0, watch: bool = False,
+                own_hands: bool = False, quick_logging: Path | None = None) -> list[str]:
     """The game's JVM command: the game's own Java by its path, ModTheSpire's jar and the launcher's on the class path,
     and the launcher (`LAUNCH_CLASS`) told where the game's jar and the game folder's ``mods/`` are: it sets
     ModTheSpire's ``Loader.STS_JAR`` and ``Loader.MOD_DIR`` and calls ``Loader.main`` with the arguments after
@@ -575,9 +576,11 @@ def jvm_command(files: gamedir.GameFiles, game: Path, overlay_port: int | None, 
     human playing (``autoplay`` off: the bridge mod's `Advisor`, version 13; ``--advise``), the network's hints hidden
     (``hints`` off: `Advisor`, version 26; ``--no-hints``), the log and the deck panel as the last run left them (``panels``: ``log`` and
     ``deck``, each shown or not where it is named, the mod's own default elsewhere; version 27), how fast the fights go
-    (``animation_speed``: `AnimationSpeed`, version 31; ``--animation-speed``), and the main menu's
+    (``animation_speed``: `AnimationSpeed`, version 31; ``--animation-speed``), the mod's own view of the game sent beside
+    CommunicationMod's (``watch``: `Watch`, version 32; `sts_bridge.watch`), and the main menu's
     Continue pressed once (``continue_save``: `CONTINUE_PROPERTY`, the bridge mod's `ContinuePress`, version 23; a
-    resumed run, whose save launch put in the game folder's ``saves/``). Every path by `jvm_path`
+    resumed run, whose save launch put in the game folder's ``saves/``), the game's logging settings without their slow search
+    (``quick_logging``: `gamedir.quick_logging`; an address, which every Java reads). Every path by `jvm_path`
     (ValueError where Windows' Java cannot read one; the paths exist by then: `gamedir.prepare` ran). On Windows also
     ``-Dfile.encoding=UTF-8``: CommunicationMod writes the game's state to the agent in the JVM's default charset
     (``String.getBytes()``), which is UTF-8 on macOS and Linux and the system's code page on Windows, while the agent
@@ -594,7 +597,10 @@ def jvm_command(files: gamedir.GameFiles, game: Path, overlay_port: int | None, 
         *([] if autoplay else ["-Dselfsts.autoplay=off"]),
         *([] if hints else ["-Dselfsts.hints=off"]),
         *(f"-Dselfsts.{k}={'on' if shown else 'off'}" for k, shown in (panels or {}).items()),
+        *(["-Dselfsts.watch=on"] if watch else []),
+        *(["-Dselfsts.hands=own"] if own_hands else []),
         *([f"-Dselfsts.animation.speed={animation_speed}"] if animation_speed != 1.0 else []),
+        *([f"-Dlog4j.configurationFile={quick_logging.absolute().as_uri()}"] if quick_logging else []),
         *([CONTINUE_PROPERTY] if continue_save else []),
         "-cp",
         f"{jvm_path(files.modthespire)}{os.pathsep}{jvm_path(files.launcher)}",
@@ -856,10 +862,58 @@ def stop_game(proc) -> None:
         os.killpg(proc.pid, signal.SIGKILL)
 
 
+def wait_for(proc, seconds: float) -> None:
+    try:
+        proc.wait(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def clear(out: Path, but: set[str]) -> None:
+    """The run's folder as it was before a start that failed (``but``: the names that stay). A file the agent left behind still holds open
+    does not go on Windows before it has ended: tried for 10 s, then left (its result is none: `agent.main` looks whose run it is)."""
+    for _ in range(100):
+        left = [p for p in out.iterdir() if p.name not in but and p.is_file()]
+        for p in left:
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                pass
+        if not any(p.exists() for p in left):
+            return
+        time.sleep(0.1)
+
+
+def end_all(proc, out: Path) -> None:
+    """`stop_game` for a game that may have ended already and left its children (the agent): all of them gone, for the next start.
+    (Windows finds no children of a process that is gone: there the agent is ended by the number it wrote down.)"""
+    if gamedir.windows():
+        try:
+            subprocess.run(taskkill_command(int((out / startup.AGENT).read_text())), capture_output=True)
+        except (OSError, ValueError):
+            pass  # (none yet, or gone)
+    try:
+        stop_game(proc)
+    except (ProcessLookupError, PermissionError):
+        return  # (nobody left)
+    if not gamedir.windows():
+        for _ in range(50):  # (the children are nobody's to wait for: 5 s, then the hard way)
+            try:
+                os.killpg(proc.pid, 0)
+            except (ProcessLookupError, PermissionError):
+                return
+            time.sleep(0.1)
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
 class AgentLog:
     """Prints the agent's ``agent.log`` lines to the terminal as they arrive (``[agent]``), so that
     a watcher sees why the game sits still, e.g. on the map for Secret Portal's gate. The ``result``
-    line is left out: launch prints the result itself."""
+    line is left out (launch prints the result itself), and so are the ``watch`` ones (`sts_bridge.watch`: a check of
+    ours, which says nothing of the run)."""
 
     def __init__(self, path: Path):
         self.path, self.pos, self.part = path, 0, b""
@@ -875,7 +929,7 @@ class AgentLog:
         *lines, self.part = (self.part + data).split(b"\n")
         for line in lines:
             text = line.decode("utf-8", "replace")
-            if not text.split("] ", 1)[-1].startswith("result: "):
+            if not text.split("] ", 1)[-1].startswith(("result: ", "watch: ")):
                 print(f"[agent] {text}", flush=True)
 
 
@@ -1091,6 +1145,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                     help="show what the network would do on the cards, while you play and before its own moves; --no-hints starts "
                          "without them, so only the win probability is left (no spoilers: try --advise --no-hints). The T key "
                          "in the game window hides and shows them")
+    ap.add_argument("--bridge", choices=["communicationmod", "direct"], default="communicationmod",
+                    help="who makes the network's moves in the game: CommunicationMod (the default), or direct, Direct Play: our own "
+                         "mod, each move held against the whole state of the game (experimental; CommunicationMod stays installed)")
+    ap.add_argument("--fast-start", action=argparse.BooleanOptionalAction, default=None,
+                    help="start the game without its logging library's search through the whole game file, and from the classes ModTheSpire "
+                         "patched at the last start while the game, the mods and their settings are the same (--no-fast-start: neither, the "
+                         "start as the game and ModTheSpire have it). On Windows the second part only where --fast-start is given: it has "
+                         "not been seen there yet")
+    ap.add_argument("--watch", action=argparse.BooleanOptionalAction, default=True,
+                    help="the bridge mod works out by itself where the game stands and what is legal there, and the run's "
+                         "watch.ndjson holds it against the engine (sts_bridge.watch prints it; the bridge mod's version 32; it "
+                         "changes no play); --no-watch: off")
     ap.add_argument("--recover", action=argparse.BooleanOptionalAction, default=None,
                     help="the recovery after losing track (sts_bridge.recover; the bridge mod's version 20): the agent asks "
                          "the game for its state and follows on from it. Default: on while you play (with the advisor), "
@@ -1375,6 +1441,8 @@ def main(argv: list[str] | None = None) -> int:
         job["final_act"] = True  # a heart run (agent.run_shadow); left out under --act3-only, as before
     if args.open_portal:
         job["open_portal"] = True  # the JVM opens Secret Portal's gate (agent.run_shadow logs an older jar)
+    if args.bridge == "direct":
+        job["own_hands"] = True
     if args.show_packs and args.policy == "net":
         job["show_packs"] = True  # (`sts_bridge.packs`)
     if args.rng_fix:
@@ -1515,10 +1583,14 @@ def main(argv: list[str] | None = None) -> int:
     # (and so the agent's and its workers') with the flag, and one left in the shell is removed without it. Only the
     # game's: this process makes no game, and the engine itself reads no environment (`agent_env`).
     env = agent_env(game, root, args.rng_fix)
+    quick = gamedir.quick_logging(files.game_jar, game) if args.fast_start is not False else None
     try:
         cmd = jvm_command(files, game, port, args.open_portal, autoplay=not args.advise, rng_fix=args.rng_fix,
                           **({"continue_save": True} if resume is not None else {}), **({} if args.hints else {"hints": False}),
                           panels={k: kept[k] for k in ("log", "deck") if k in kept} if advisor else None,
+                          **({"watch": True} if args.watch and args.mode == "shadow" else {}),
+                          **({"own_hands": True} if args.bridge == "direct" else {}),
+                          **({"quick_logging": quick} if quick else {}),
                           **({"animation_speed": args.animation_speed} if args.animation_speed != 1.0 else {}))
         if canon:
             cmd = with_canon_fields(cmd, out / CANON_FIELDS)
@@ -1549,6 +1621,7 @@ def main(argv: list[str] | None = None) -> int:
           f"{', the hints hidden' if advisor and not args.hints else ''}"
           f"{f', a pace of {args.delay:g} s in fights and {args.macro_delay:g} s out of them' if args.delay or args.macro_delay else ''}"
           f"{', full screen' if args.fullscreen else ''}"
+          f"{', Direct Play (our own mod makes the moves)' if args.bridge == 'direct' else ''}"
           f"{', the recovery after losing track on' + (' under autoplay too' if recovery == 'always' else '') if recovery else ''}"
           f"{f', the mod state checked every {args.recover_check} decisions' if args.recover_check else ''}"
           f"{f', the mod state adopted every {args.recover_adopt_every} decisions' if args.recover_adopt_every else ''}"
@@ -1562,8 +1635,15 @@ def main(argv: list[str] | None = None) -> int:
     from .saves import Checkpoints
 
     checkpoints = Checkpoints(game / "saves", out / "saves", inherited=inherited_checkpoints(resume, out / "saves")).start()
+    # The patched classes of the last start with the same game and mods (`sts_bridge.startup`), else ModTheSpire's own way.
+    keep = args.fast_start if args.fast_start is not None else not gamedir.windows()
+    classes = startup.ready(files, game, cmd, LAUNCH_CLASS, env, jvm_path) if keep else None
+    if classes is not None and classes.why:
+        print(f"[launch] the game starts ModTheSpire's way: {classes.why}", flush=True)
+    quickly = startup.command(cmd, LAUNCH_CLASS, "start", jvm_path(classes.path)) if classes is not None and classes.path else None
+    there = {p.name for p in out.iterdir()}  # (what the run's folder holds before the game: a start begun again begins with it)
     with open(out / "game.log", "wb") as log:
-        proc = subprocess.Popen(cmd, cwd=game, env=env, stdout=log, stderr=subprocess.STDOUT, **popen_kwargs())
+        proc = subprocess.Popen(quickly or cmd, cwd=game, env=env, stdout=log, stderr=subprocess.STDOUT, **popen_kwargs())
     result_path = out / "result.json"
     started = time.monotonic()
     deadline = started + args.timeout
@@ -1573,16 +1653,46 @@ def main(argv: list[str] | None = None) -> int:
     agent_log = AgentLog(out / "agent.log")
     try:
         while True:
+            if quickly:
+                # Until the game's first message a start from the kept classes is unproven. This comes before the result: a mod that fails
+                # as it starts leaves an agent that was up already, and its "the game closed stdin" is no result of a run.
+                heard = (out / startup.HEARD).exists()
+                if not heard and result_path.exists():
+                    wait_for(proc, 5.0)
+                why = startup.failed(proc.poll(), heard, time.monotonic() - started)
+                if heard:
+                    quickly = None
+                elif why:
+                    quickly = None
+                    classes.give_up(why)
+                    print(f"[launch] {classes.why}: started again ModTheSpire's way", flush=True)
+                    end_all(proc, out)
+                    clear(out, there | {"game.log"})
+                    if resume is not None:
+                        # (The game deletes a save it cannot load, and a start with a mod that failed can be that.)
+                        saves.place(resume["raw"], game, resume["facts"]["class"])
+                    agent_log = AgentLog(out / "agent.log")
+                    idle = IdleWatch(out, idle_limit(args.idle_timeout, job, ready))
+                    started = time.monotonic()
+                    deadline = started + args.timeout
+                    with open(out / "game.log", "ab") as log:
+                        proc = subprocess.Popen(cmd, cwd=game, env=env, stdout=log, stderr=subprocess.STDOUT, **popen_kwargs())
+                    continue
             agent_log.poll()
             if result_path.exists():
                 agent_log.poll()  # the lines logged since the loop's last poll, before the result
                 result = json.loads(result_path.read_text())
                 print(f"[launch] result: {json.dumps(result)}", flush=True)
+                if not result.get("ok") and classes is not None and classes.path:
+                    wait_for(proc, 2.0)  # (a game that crashed ends a moment after its agent)
+                    if proc.poll():
+                        print(f"[launch] the game crashed (rc {proc.returncode}; see {out / 'game.log'}): if it does so again, try --no-fast-start", flush=True)
                 rc = 0 if result.get("ok") else 1
                 break
             if proc.poll() is not None:
                 agent_log.poll()
-                print(f"[launch] the game exited (rc {proc.returncode}) without a result; see {out / 'game.log'}")
+                print(f"[launch] the game exited (rc {proc.returncode}) without a result; see {out / 'game.log'}"
+                      + (" (if it does so again, try --no-fast-start)" if classes is not None and classes.path and proc.returncode else ""))
                 break
             if not human and ((out / "human").exists() or (out / "paced").exists()):
                 # The key handed the run to a human, or the network plays slowed down for watching (--delay, the game's

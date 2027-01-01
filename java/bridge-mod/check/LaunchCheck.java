@@ -1,5 +1,6 @@
 import com.evacipated.cardcrawl.modthespire.Loader;
 import com.evacipated.cardcrawl.modthespire.steam.SteamSearch;
+import selfsts.launch.Kept;
 import selfsts.launch.Launch;
 
 import java.io.File;
@@ -68,6 +69,7 @@ public class LaunchCheck {
         for (File f : new File[]{java, java.getParentFile(), java.getParentFile().getParentFile(), jar, jar.getParentFile(), mods, mods.getParentFile(), tmp}) {
             f.delete();
         }
+        check(Kept.missing().isEmpty(), "what the fast start needs of ModTheSpire's Loader is not there: " + Kept.missing());
         System.out.println("LaunchCheck: ok");
     }
 }

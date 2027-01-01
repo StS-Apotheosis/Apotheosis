@@ -17,7 +17,8 @@ import javassist.CtMethod;
  * reflected fields exist in the game jar with their types; and version 20's shared classes' (selfsts.canon.Dumpable,
  * Extras) reflected fields and the effect classes Dumpable names ({@link #canon}); and version 24's RewardCancelPatch
  * against ChoiceScreenUtils ({@link #rewardCancel}); and version 27's ControlClicks: InputHelper.updateFirst's two reads of
- * the mouse buttons routed through ControlClicks.button, exactly two edits. Usage: java
+ * the mouse buttons routed through ControlClicks.button, exactly two edits; and version 32's Watch: its hook on
+ * CommandExecutor.executeCommand. Usage: java
  * AnchorCheck GAME_JAR PATCH_CLASSES COMMUNICATION_MOD_JAR [DIR: InputHelper as patched goes there]. Exit 1 on any failure.
  */
 public class AnchorCheck {
@@ -69,6 +70,21 @@ public class AnchorCheck {
     boolean clicks = buttons.edits == 2;
     System.out.println("control panel: updateFirst's reads of the mouse buttons routed through ControlClicks.button: " + buttons.edits
         + (clicks ? "" : " (expected 2)"));
+    // OwnHands (version 33): the mouse's place there, and the two methods of CommunicationMod's it stands before.
+    mouse.insertBefore("{ selfsts.bridge.OwnHands.Mouse.Prefix(); }");
+    mouse.insertAfter("{ selfsts.bridge.OwnHands.Mouse.Postfix(); }");
+    boolean hands = true;
+    try {
+      CtMethod look = pool.get("communicationmod.GameStateListener").getDeclaredMethod("hasDungeonStateChanged", new CtClass[0]);
+      hands &= look.getSignature().equals("()Z") && javassist.Modifier.isStatic(look.getModifiers());
+      pool.get("com.megacrit.cardcrawl.helpers.input.InputAction").getDeclaredMethod("isJustPressed", new CtClass[0]);
+      javassist.CtField queue = pool.get("communicationmod.CommunicationMod").getDeclaredField("readQueue");
+      hands &= javassist.Modifier.isStatic(queue.getModifiers()) && queue.getType().getName().equals("java.util.concurrent.BlockingQueue");
+    } catch (Exception e) {
+      hands = false;
+      System.out.println("own hands: " + e);
+    }
+    System.out.println("own hands: updateFirst, CommunicationMod's look and the keys' " + (hands ? "found" : "FAILED"));
     if (a.length > 3) {
       // The patched class, for ControlCheck to run without the game: its last read, of the Escape key, needs the game's
       // key set, which reads the player's files as it loads, and is answered "no" there.
@@ -125,6 +141,20 @@ public class AnchorCheck {
       tip = false;
       System.out.println("tip: " + e);
     }
+    // Watch (version 32): its prefix on the one entry of CommunicationMod's commands, compiled there.
+    boolean watch = true;
+    try {
+      com.evacipated.cardcrawl.modthespire.lib.SpirePatch sp =
+          selfsts.bridge.Watch.Command.class.getAnnotation(com.evacipated.cardcrawl.modthespire.lib.SpirePatch.class);
+      CtMethod run = pool.get(sp.cls()).getDeclaredMethod(sp.method(), new CtClass[] {pool.get("java.lang.String")});
+      watch = sp.paramtypez().length == 1 && sp.paramtypez()[0] == String.class
+          && run.getSignature().equals("(Ljava/lang/String;)Z") && javassist.Modifier.isStatic(run.getModifiers());
+      run.insertBefore("{ selfsts.bridge.Watch.Command.Prefix($1); }");
+    } catch (Exception e) {
+      watch = false;
+      System.out.println("watch: " + e);
+    }
+    System.out.println("watch: " + (watch ? "CommunicationMod's executeCommand found and hooked" : "FAILED"));
     System.out.println("tip: " + (tip ? "FtueTip.button and CommunicationMod's click found and patched" : "FAILED"));
     System.out.println("souls report: " + (souls ? "SoulGroup.souls and the three effects' card fields found" : "FAILED"));
     // The deck panel's reflection (HudOverlay.redrawIntents): AbstractMonster's four private methods that draw an
@@ -157,7 +187,7 @@ public class AnchorCheck {
     System.out.println("deck panel: " + (intents ? "AbstractMonster's four intent-drawing methods and intentAngle found" : "FAILED"));
     boolean canon = canon(pool, a[0]);
     boolean cancel = rewardCancel(pool);
-    System.exit(ok && portal && clicks && souls && tip && intents && canon && cancel ? 0 : 1);
+    System.exit(ok && portal && clicks && souls && tip && watch && hands && intents && canon && cancel ? 0 : 1);
   }
 
   /**

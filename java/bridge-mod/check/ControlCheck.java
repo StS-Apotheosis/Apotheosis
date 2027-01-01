@@ -275,6 +275,8 @@ public class ControlCheck {
     Advisor.delay = 0.0F;
     Advisor.macroDelay = 0.0F;
     Advisor.autoplay = true;
+    hands();
+    moves();
     int fx = 700;  // a place of the game's
     int fy = 400;
     String none = "------";
@@ -383,6 +385,149 @@ public class ControlCheck {
     need(get(HudOverlay.class, "controlsBroken").equals(true), "the panel stayed on after its clicks failed");
   }
 
+  /** The network's own hands (OwnHands) at the game's {@code updateFirst}: the press lands where it aims, whoever else is there. */
+  static void hands() throws Exception {
+    Class<?> own = selfsts.bridge.OwnHands.class;
+    ControlPanel.State st = new ControlPanel.State();
+    ControlPanel.Layout l = plain(st);
+    set(HudOverlay.class, "controls", l);
+    set(HudOverlay.class, "controlsBroken", false);
+    Advisor.autoplay = true;
+    ControlPanel.Item box = item(l, ControlPanel.Id.ADVISOR);
+    int bx = Math.round(box.cx);
+    int by = Math.round(box.cy);
+    expect("------", frame(300, 200, false, false, ""), "before a move");
+    set(own, "begun", true);
+    set(own, "placed", true);
+    set(own, "x", bx);
+    set(own, "y", by);
+    set(own, "down", true);
+    expect("CD----", frame(300, 200, false, false, ""), "a move's press under the panel");
+    need(InputHelper.mX == bx && InputHelper.mY == by, "the press is at " + InputHelper.mX + "," + InputHelper.mY + ", not at " + bx + "," + by);
+    need(Advisor.autoplay, "a move's press under the panel flipped a box of it");
+    set(own, "down", false);
+    expect("--R---", frame(300, 200, false, false, ""), "a move's release");
+    need(InputHelper.mX == bx && InputHelper.mY == by, "the release is somewhere else");
+    set(own, "y", Settings.HEIGHT + 379);
+    frame(300, 200, false, false, "");
+    need(InputHelper.mY == Settings.HEIGHT + 379, "a place above the window, where a shop's cards slide in from, is cut to " + InputHelper.mY);
+    set(own, "begun", false);
+    set(own, "placed", false);
+    expect("------", frame(300, 200, false, false, ""), "after the move");
+    need(InputHelper.mX == 300 && InputHelper.mY == 200, "the player's mouse did not come back");
+    frame(bx, by, true, false, "");
+    need(!Advisor.autoplay, "the player's press on the panel after a move is not the panel's");
+    frame(bx, by, false, false, "");
+    Advisor.autoplay = true;
+  }
+
+  static Object call(String method) throws Exception {
+    java.lang.reflect.Method m = selfsts.bridge.OwnHands.class.getDeclaredMethod(method);
+    m.setAccessible(true);
+    return m.invoke(null);
+  }
+
+  /** One update of a move, as OwnHands.Frame has it: the step, the game's update ({@code frame}), the look at its end. */
+  static String update(int x, int y, boolean l) throws Exception {
+    call("step");
+    String got = frame(x, y, l, false, "");
+    call("stepped");  // (from CommunicationMod's look, then from Frame.Postfix)
+    call("stepped");
+    return got;
+  }
+
+  static void start(selfsts.decisions.Decisions.Act act) throws Exception {
+    Class<?> own = selfsts.bridge.OwnHands.class;
+    set(own, "act", act);
+    set(own, "input", "MAP a move");
+    set(own, "next", 0);
+    set(own, "waits", 0);
+    set(own, "begun", true);
+    set(own, "failed", null);
+  }
+
+  static void over(String failed, String what) throws Exception {
+    Class<?> own = selfsts.bridge.OwnHands.class;
+    need(get(own, "act") == null && !(Boolean) get(own, "begun") && !(Boolean) get(own, "placed") && !(Boolean) get(own, "down"), what + ": the move is not over");
+    Object why = get(own, "failed");
+    need(failed == null ? why == null : why != null && why.toString().contains(failed), what + ": it says " + why + ", expected " + failed);
+  }
+
+  /** A move from its first step to its end, with made-up steps: taken, not taken, thrown; and the player's press in its middle. */
+  static void moves() throws Exception {
+    selfsts.decisions.Hands hands = (selfsts.decisions.Hands) get(selfsts.bridge.OwnHands.class, "HANDS");
+    java.io.PrintStream err = System.err;
+    System.setErr(new java.io.PrintStream(new java.io.ByteArrayOutputStream()));  // (the failures here are meant)
+    try {
+      int[] n = new int[3];
+      // Press, release: an update each; over, and checked, with the last one's end.
+      start(new selfsts.decisions.Decisions.Act().then(() -> {
+        hands.moveTo(900, 500);
+        hands.press();
+      }).then(() -> hands.release()).verify("a click", () -> ++n[0] > 0));
+      expect("CD----", update(300, 200, false), "a move's first update");
+      need(n[0] == 0, "checked before its last step");
+      expect("--R---", update(300, 200, false), "a move's second update");
+      over(null, "a click taken");
+      need(n[0] == 1, "checked " + n[0] + " times");
+      expect("------", update(300, 200, false), "after it");
+      // The player's own press in the release's update: the release is the move's, the press theirs, an update later.
+      start(new selfsts.decisions.Decisions.Act().then(() -> {
+        hands.moveTo(900, 500);
+        hands.press();
+      }).then(() -> hands.release()));
+      update(300, 200, false);
+      expect("--R---", update(300, 200, true), "the move's release as the player presses");
+      need(InputHelper.mX == 900 && InputHelper.mY == 500, "the release went to the player's mouse");
+      over(null, "with the player's press");
+      expect("CD----", update(300, 200, true), "the player's press, an update later");
+      need(InputHelper.mX == 300 && InputHelper.mY == 200, "the player's press is somewhere else");
+      expect("--R---", update(300, 200, false), "and its release");
+      // A press and a release of theirs within one update of a move: both come after it.
+      start(new selfsts.decisions.Decisions.Act().then(() -> {}));
+      InputHelper.touchDown = true;
+      InputHelper.touchUp = true;
+      expect("------", update(300, 200, false), "a whole click of the player's in a move's update");
+      need(update(300, 200, false).charAt(0) == 'C' && update(300, 200, false).charAt(2) == 'R', "the player's click was lost");
+      update(300, 200, false);
+      // A click the game never takes: waited for, then taken back and told.
+      boolean[] armed = new boolean[1];
+      selfsts.decisions.Decisions.Act lost = new selfsts.decisions.Decisions.Act().then(() -> armed[0] = true);
+      lost.taken = () -> !armed[0];
+      lost.undo = () -> armed[0] = false;
+      start(lost);
+      for (int i = 0; i < 60; i++) {
+        update(300, 200, false);
+        need(get(selfsts.bridge.OwnHands.class, "act") != null && armed[0], "given up after " + i + " updates");
+      }
+      update(300, 200, false);
+      over("still waited", "a click never taken");
+      need(!armed[0], "a click given up is still armed");
+      // Taken two updates later: no failure.
+      int[] later = new int[1];
+      selfsts.decisions.Decisions.Act slow = new selfsts.decisions.Decisions.Act().then(() -> {});
+      slow.taken = () -> ++later[0] > 2;
+      start(slow);
+      for (int i = 0; i < 3; i++) {
+        update(300, 200, false);
+      }
+      over(null, "a click taken late");
+      // Not taken, by its check; a step that throws: told, taken back, over.
+      start(new selfsts.decisions.Decisions.Act().then(() -> {}).verify("a check", () -> false));
+      update(300, 200, false);
+      over("not taken: a check", "a failed check");
+      start(new selfsts.decisions.Decisions.Act().then(() -> {
+        hands.press();
+        throw new IllegalStateException("made up");
+      }));
+      update(300, 200, false);
+      over("threw", "a step that throws");
+      expect("------", update(300, 200, false), "after a step that threw");
+    } finally {
+      System.setErr(err);
+    }
+  }
+
   public static void main(String[] a) throws Exception {
     if (a.length > 0 && a[0].equals("render")) {
       render(a);
@@ -391,6 +536,7 @@ public class ControlCheck {
     layout();
     button();
     clicks();
+    System.out.println("own hands: a move's press lands where it aims, under the panel too, and the player's mouse comes back; a move taken, late, not at all, thrown, or under the player's own click");
     System.out.println("control panel: its layout, its boxes and sliders, and the game's own updateFirst under a press on it: "
         + "nothing reaches the game, CommunicationMod's clicks do");
     System.exit(0);

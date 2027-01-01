@@ -112,14 +112,20 @@ public class RngStatePatch {
    * panel ({@link ControlPanel}: the bridge's options as checkboxes and sliders at the top right, H hides it; {@link
    * ControlClicks}: a press on it is kept from the game), with {@code macro_delay} (the pace out of combat: {@code
    * delay} is then a fight's), {@code search} (whether the agent may search, where the run can) and {@code panels} (which
-   * panels are shown) in {@code selfsts}; the deck panel hidden until asked for (2026-12-29). (28: the watch, on a branch
+   * panels are shown) in {@code selfsts}; the deck panel hidden until asked for (2026-12-29). (28 was the watch, on a branch
    * of its own.) 29 the control panel nearly transparent until the cursor is on it, and the panels' own words in Chinese
    * where the game is ({@link Words}; drawing only; 2026-12-29). 30 the network's hints while it plays too, as long as a
    * delay holds its moves, and their key whoever plays ({@link Advisor}; 2026-12-30). 31 {@code
    * animation_speed} in {@code selfsts}, how fast the fights go, and its slider in the control panel ({@link AnimationSpeed}; 2026-12-30);
-   * and a resumed run of any class ({@link ContinuePress}: the Ironclad's alone before).
+   * and a resumed run of any class ({@link ContinuePress}: the Ironclad's alone before). 32 {@code watch} in {@code selfsts}
+   * under {@code -Dselfsts.watch=on} ({@link Watch}: at every frame, whether the game stands at a decision, which and what is
+   * legal there, by the oracle's own code, and CommunicationMod's commands beside it; the agent holds it against the engine;
+   * reads only; step 2 of a bridge of our own, 2026-12-30). 33 its early view waits for nothing that only draws: a monster's
+   * death, the shop's rug, the Proceed that pops out late, an event's text box ({@code Decisions}' {@code live}; 2027-01-01);
+   * and the network's moves by this mod's own hands, where asked for ({@link OwnHands}; {@code selfsts.hands}).
+   * 34 after each of those moves, once: where the game stands, its legal inputs and its whole state ({@link Stand}; {@code selfsts.at}).
    */
-  public static final int VERSION = 31;
+  public static final int VERSION = 34;
 
   public static java.util.HashMap<String, Object> Postfix(java.util.HashMap<String, Object> __result) {
     // The recovery's side value shop_seen: the shop screen is looked for at every message built, as at every
@@ -185,6 +191,10 @@ public class RngStatePatch {
       mod.put("search", Advisor.searchOn);
     }
     mod.put("panels", Advisor.panels());
+    if (OwnHands.ON) {
+      mod.put("hands", OwnHands.report());  // (version 33: the moves this mod makes itself)
+      OwnHands.stand(mod);  // (version 34: and where the game stands after each)
+    }
     mod.put("idle", Advisor.idle());
     mod.put("played", Advisor.played());
     String shown = Advisor.shown();
@@ -200,6 +210,14 @@ public class RngStatePatch {
       mod.put("node", Arrays.asList(at.x, at.y));
     }
     characterState(mod);
+    try {
+      java.util.Map<String, Object> watch = Watch.report();
+      if (watch != null) {
+        mod.put("watch", watch); // version 32
+      }
+    } catch (Throwable e) {
+      mod.remove("watch");
+    }
     try {
       CanonReply.reply(mod); // version 20: the canonical state, when asked and the moment allows (21: more moments)
     } catch (Throwable e) {

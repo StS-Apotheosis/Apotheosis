@@ -57,6 +57,8 @@ Most of these are also in **the control panel** at the top right of the game win
 ./play --fullscreen          # full screen, for this run
 ./play --animation-speed 1.5 # the fights half as fast again (also a slider in the control panel)
 ./play --no-show-packs       # leave the card rewards the bot skips closed (it opens them for you to see, then moves on)
+./play --bridge direct       # Direct Play (experimental): the bot plays through our own mod instead of CommunicationMod
+./play --no-fast-start       # start the game the slow way, if the fast start gives you trouble (on Windows: --fast-start turns all of it on)
 ./play --language zhs        # the game in simplified Chinese, for this run (zht: traditional)
 ./play --ascension 0         # another ascension (the network was trained at 20)
 ./play --rng-fix             # with the RNG Fix mod (subscribe to it in the Workshop, then run setup_game.py again)

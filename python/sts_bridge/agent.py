@@ -13,6 +13,7 @@ from __future__ import annotations
 import copy
 import json
 import math
+import os
 import queue
 import sys
 import threading
@@ -24,6 +25,9 @@ from pathlib import Path
 from . import packs
 from .networks import SEARCHES
 from .search_torch import SearchFailed  # (torch-free: the full search's stop, `search_torch` module docs)
+from .stand import Ledger
+from .startup import AGENT, HEARD
+from .watch import Watcher
 
 
 # The settle loop of the shadow's comparison: up to MAX_WAITS ``wait WAIT_FRAMES`` before a
@@ -237,7 +241,8 @@ class Link:
     Every reply of the recovery's wire a message carries (``selfsts.canon``: `sts_bridge.recover`) is kept in
     ``canons`` (seq -> the reply and its message), whichever loop reads the message, `drain` dropping it or not.
     The file ``held`` stands in ``out`` while the game says a human holds the run (``selfsts.autoplay`` false):
-    `launch.IdleWatch` leaves such a run alone."""
+    `launch.IdleWatch` leaves such a run alone. The mod's own view of the game (``selfsts.watch``, version 32) is taken off
+    each message into ``watch.ndjson`` (`sts_bridge.watch`) before anything else reads the message."""
 
     def __init__(self, out: Path):
         self.held = out / "held"
@@ -245,13 +250,17 @@ class Link:
         self.kept = None  # (`advisor.Kept`: what the player sets in the game window, for the next launch)
         self.messages = Record(out / "messages.ndjson")
         self.log_file = open(out / "agent.log", "a", buffering=1)
+        self.watch = Watcher(out, self.log)
+        self.stand = Ledger(out, self.log)  # (`sts_bridge.stand`: the mod's word after each move of its own hands)
         self.t0 = time.monotonic()
         self.t_recv: float | None = None  # the wall clock when the last message arrived (`SoulRace`)
         self.inbox: queue.Queue = queue.Queue()
+        self.out = out
         self.canons: dict[int, tuple[dict, dict]] = {}
         threading.Thread(target=self._read, name="link", daemon=True).start()
 
     def _read(self) -> None:
+        heard = False
         while True:
             try:
                 line = sys.stdin.readline()
@@ -260,6 +269,13 @@ class Link:
             self.inbox.put((time.monotonic(), line))
             if not line:
                 return
+            if not heard:
+                # (The game is there, however long this agent still loads: `launch` waits for it after a start from the kept classes.)
+                heard = True
+                try:
+                    (self.out / HEARD).touch()
+                except OSError:
+                    pass
 
     def log(self, msg: str) -> None:
         self.log_file.write(f"[{time.monotonic() - self.t0:8.2f}] {msg}\n")
@@ -282,6 +298,8 @@ class Link:
             return None
         self.t_recv = t
         msg = json.loads(line)
+        self.watch.take(msg, round(t - self.t0, 3))
+        self.stand.take(msg)
         self.messages.message(round(t - self.t0, 3), msg)
         from .recover import canon_of
 
@@ -431,6 +449,31 @@ def enters_beyond_event(kind: str, eng: dict, inp: str, msg: dict) -> bool:
     return i >= len(nodes) or nodes[i].get("symbol") == "?"
 
 
+# The differences (`compare.compare`'s words) a map that was put away makes by itself: the screen, its choices, the rewards lying there.
+# (A reward the player took shows elsewhere: in the gold, the deck, the relics, the potions.)
+UNDER_THE_MAP = ("screen: ", "choice count", "combat rewards")
+# How many polls (of `advisor.POLL_FRAMES`) the map may take to open again.
+MAP_POLLS = 50
+
+
+def way_back_to_map(m: dict | None, legal: list[str]) -> str | None:
+    """The command that opens the map again where the way on is to be chosen (``legal``: the engine's inputs there) and the game shows the finished
+    room under it instead, or None. In a finished room the map can be put away, and it is by more than its Return: the deck opened at it
+    takes it along, and closing the deck leads to what lay under it (J:ui/panels/TopPanel.java, updateDeckViewButtonLogic): the rewards,
+    left ones among them, a shop, a campfire, a chest, where Proceed opens it again; or an event's dialog, Neow's too, whose one button
+    left does (CommunicationMod calls such a room an event and offers no ``proceed``). Not in an act's boss chest room, where Proceed is the
+    next act: an act's first map cannot be put away, but the cost would be the run. That nothing else is different is the caller's to
+    see. (Public issue #19: mizuki832's report, whose fix for the empty rewards is where this comes from.)"""
+    gs, can = (m or {}).get("game_state") or {}, (m or {}).get("available_commands") or []
+    if not any(x.startswith("opt ") for x in legal) or gs.get("screen_name") == "MAP" or gs.get("room_phase") != "COMPLETE" \
+            or gs.get("room_type") == "TreasureRoomBoss":
+        return None
+    if gs.get("screen_type") == "EVENT":
+        ways = [o for o in (gs.get("screen_state") or {}).get("options") or [] if not o.get("disabled")]
+        return "choose 0" if len(ways) == 1 and "choose" in can else None
+    return "proceed" if "proceed" in can else None
+
+
 def portal_open(msg: dict) -> bool:
     """Whether the game runs with Secret Portal's playtime gate open: the bridge mod's
     ``portal_open`` (version 8 under ``-Dselfsts.portal=open``, `launch`'s default; the simulator's
@@ -499,6 +542,16 @@ def _floor_wins(wtrack) -> dict | None:
         return None if wtrack is None else floor_wins(list(wtrack.points))
     except Exception:  # noqa: BLE001
         return None
+
+
+def _hands(msg: dict) -> dict:
+    """What the bridge mod says of its own hands (`OwnHands.report`; ``--bridge direct``)."""
+    return ((msg.get("game_state") or {}).get("selfsts") or {}).get("hands") or {}
+
+
+def _without_mod(msg: dict) -> dict:
+    """CommunicationMod's own state in a message: without our mod's block and the clock, which move by themselves."""
+    return {k: v for k, v in (msg.get("game_state") or {}).items() if k not in ("selfsts", "playtime")}
 
 
 def run_shadow(job: dict, link: Link) -> dict:
@@ -1046,6 +1099,12 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
         opened.update(recover.STATIC_SCREENS[k] for k in (ui.get("screen"), ui.get("previous_screen"))
                       if k in recover.STATIC_SCREENS)
 
+    watch = getattr(link, "watch", None)  # (`sts_bridge.watch`: the engine's decisions, beside the mod's own view)
+
+    def watched(how: str) -> None:
+        if watch is not None:
+            watch.engine(input_index(sh), sh.replica.kind, sh.replica.legal, how)
+
     reports = [0]  # the divergence records written so far (`report`)
 
     def report(why: str, **extra) -> dict:
@@ -1195,7 +1254,7 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
                 nxt = look_over(msg, diffs=diffs)
                 if nxt is None:
                     return diffs, waits  # (`left`: read by the loop)
-                msg = nxt
+                msg = map_again(nxt) or nxt  # (opened as the map came up: it went with the look)
                 continue
             unsettled = False
             if not diffs and soul.open:
@@ -1816,8 +1875,29 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
             now = look_over(msg)
             if now is None:
                 return False
-            msg = now
+            msg = late = now
+        back = map_again(late)
+        if back is not None:
+            msg = back
         return True
+
+    def map_again(m: dict | None) -> dict | None:
+        """The map opened again where the player's look put it away (`way_back_to_map`; ``m``: the game as it is now, and the screen is all that is not
+        the engine's), or None: it was not, or did not open (the game's state then speaks for itself, as ever)."""
+        way = way_back_to_map(m, sh.replica.legal) if sh.replica.kind == "MAP" and not in_hand and autoplay(m) else None
+        if way is None or not all(d.startswith(UNDER_THE_MAP) for d in differs_safely(sh.replica, m)):
+            return None
+        gs = m["game_state"]
+        link.log(f"the map was put away on floor {gs.get('floor')} (the game shows {gs.get('screen_type')}): opened again")
+        link.send(way)
+        m = link.recv()
+        for _ in range(MAP_POLLS):
+            if m is None or "error" in m:
+                return None
+            if not looking(m) and not differs_safely(sh.replica, m):
+                return m
+            m = look_over(m) if looking(m) else poll(POLL_FRAMES)
+        return None
 
     def state_message() -> dict | None:
         """The game's state after a reply that held none (a refused command): asked for, the newest taken."""
@@ -1847,6 +1927,9 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
         except BaseException as e:  # noqa: BLE001 - the display must never stop the run (a Rust panic neither)
             adv.not_shown(sh, e)
 
+    own_hands = bool(job.get("own_hands"))
+    no_hands: list[int] = []  # (said once)
+    ledger = getattr(link, "stand", None) if own_hands else None  # (`sts_bridge.stand`: the mod's word after each of its moves)
     looks_left = [LOOK_FAILURES if job.get("show_packs") else 0]  # (reward screens whose looks may still fail before they end)
 
     def show_packs(a: int) -> str | dict | None:
@@ -2241,6 +2324,8 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
             return report("comparator exception at the run's start", trace=traceback.format_exc())
         if diffs:
             return report("divergence at the run's start", diffs=diffs, waits=waits)
+    if joined is None or joined[0] is None:  # (still lost after the join: the engine is not where the game is)
+        watched("start" if joined is None else "adopted")
     tr = Translator()
     saw_screens(sh.replica_state()["ui"])
     pending = sh.take_inputs()
@@ -2338,7 +2423,8 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
                             return fail(f"the game refused `wait` while {r.label} waited for the {r.name} pile's {r.things}: "
                                         f"{msg['error']}", input=x)
                 try:
-                    cmd = ethereal.grid_pick(x, eng, msg["game_state"]) or tr.command(x, kind, eng, msg["game_state"], sh.replica.legal)
+                    shuffled = ethereal.grid_pick(x, eng, msg["game_state"])
+                    cmd = shuffled or tr.command(x, kind, eng, msg["game_state"], sh.replica.legal)
                 except Unsupported as e:
                     if not by_human:
                         return fail(f"untranslatable input {x!r}: {e}", input=x)
@@ -2379,18 +2465,49 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
                     msg = msg if unseen else after_human
                 else:
                     unseen = False
-                    link.send(cmd)
+                    # (``--bridge direct``: the engine's word for the move, which the bridge mod carries out by the oracle's steps; a grid
+                    # of a shuffled exhaust pile by the game's index, as the command has it.)
+                    wire = cmd if not own_hands or mod.get("hands") is None else \
+                        f"do {kind} " + (f"pick grid {shuffled.split()[1]}" if shuffled else x)
+                    if own_hands and wire == cmd and not no_hands:
+                        no_hands.append(1)
+                        link.log("own hands: the bridge mod does not say it has any: the moves go as CommunicationMod's commands")
+                    link.send(wire)
                     pace.sent()
                     msg = link.recv()
                     while msg is not None and "error" in msg and not in_hand:
                         # (A view opened as the command arrived: it goes again once the view is closed.)
                         seen = state_message()
+                        again = map_again(seen)  # (put away in the moment the command went out)
+                        if again is not None:
+                            link.send(wire)
+                            msg = link.recv()
+                            continue
                         if seen is None or not looking(seen):
                             break
                         if look_over(seen) is None:
                             return view_end(input=x, command=cmd)
-                        link.send(cmd)
+                        link.send(wire)
                         msg = link.recv()
+                    if msg is not None and (failed := _hands(msg).get("failed")):
+                        link.log(f"own hands: {failed}")
+                        if looking(msg):  # (a view the player opened in that very moment took the click)
+                            msg = look_over(msg)
+                            if msg is None:
+                                return view_end(input=x, command=cmd)
+                        again = map_again(msg)  # (and the map)
+                        if again is not None:
+                            if ledger is not None:
+                                ledger.at = None
+                            link.send(wire)
+                            msg = link.recv()
+                        if msg is not None and wire != cmd and _without_mod(msg) == _without_mod({"game_state": shown}):
+                            # (Nothing has moved: this one goes CommunicationMod's way. Else the comparison below says what it made of it.)
+                            link.log(f"own hands: the game stands where it stood: {cmd!r} instead")
+                            if ledger is not None:
+                                ledger.at = None  # (its word was of the move before)
+                            link.send(cmd)
+                            msg = link.recv()
                     if msg is None:
                         return report("the game closed stdin", input=x, command=cmd)
                 refused = None
@@ -2444,7 +2561,11 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
                 last = i >= len(pending) and sh.replica.kind != "TERMINAL"
                 try:
                     tr.after(kind, sh.replica_state(), sh.replica.kind)
-                    diffs, waits = ([], 0) if unseen else \
+                    # (The mod's own word for the move, the whole state in one look: where it is the engine's there is nothing to wait
+                    # for. Not in a soul race's window, nor while a card under way can still be drawn: who wins is the game's timing.)
+                    agreed = own_hands and not by_human and not unseen and ledger is not None and not soul.open \
+                        and not souls_pending(ended) and ledger.same(sh, ethereal.active)
+                    diffs, waits = ([], 0) if unseen or agreed else \
                         settled_diffs(h, courier, replay, tail, hand=(HAND_WAITS if last else LOST_POLLS) if in_hand else 0)
                 except Exception:
                     return fail(f"comparator exception after {x!r}", input=x, command=cmd, trace=traceback.format_exc())
@@ -2474,6 +2595,8 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
                     step["search"] = searched
                     searched = None
                 steps.write(json.dumps(step) + "\n")
+                if not diffs and not unseen:
+                    watched("human" if by_human else "own")
                 if recent is not None:
                     try:  # (the log panel is for reading: never the run's problem)
                         recent.command(cmd, shown, note)
@@ -2484,6 +2607,8 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
                     except Exception:  # noqa: BLE001
                         link.log("log panel off: " + traceback.format_exc())
                         recent = None
+                if own_hands and not by_human and not diffs and ledger is not None:
+                    ledger.check(sh, step["i"], x, waits, agreed, ethereal.active)
                 if "error" in msg:
                     # (The input's own command refused is `refusal`'s, before the replica took it; an error here answered
                     # a later command of the bridge's: Calling Bell's tip click, a settle's ``wait``.)
@@ -2610,6 +2735,9 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
                 seen = look_over(seen, taken=True)
                 if seen is None:
                     return view_end()
+            back = map_again(seen)  # (the look may have taken the map along)
+            if back is not None:
+                seen = back
             if seen is not msg and adv is not None and not autoplay(seen):
                 msg, pending = seen, []
                 continue
@@ -2637,6 +2765,8 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
             # after a step: the env's auto chain there (`take_inputs`) is sent and checked as any, by the human's rules
             # while the human holds the run (`before_auto`), then the decision is the human's or the network's.
             msg, relost = e.msg, e.lost
+            if relost is None:
+                watched("adopted")
             pending = sh.take_inputs()
             humans, human, searched = [], None, None
             # Out of a loss under the human's hand (``held``) the inputs in hand are the human's: the auto chain at the
@@ -3883,13 +4013,12 @@ def main() -> int:
     job_path = Path(sys.argv[1])
     job = json.loads(job_path.read_text())
     out = Path(job["out"])
+    (out / AGENT).write_text(f"{os.getpid()}\n")
     # The RNG Fix mod (sts_bridge.rngfix: play only). The job is this run's whole word: with ``rng_fix`` the game runs
     # the mod and the shadow seeds its streams as the mod does, this process's engine and its workers' (they inherit
     # the variable); without it the variable is removed. (An engine built without the mode stops the run here rather
     # than at the first comparison. Before `Link` starts its thread on stdin: the engine's library is loaded here, and
     # a Windows build of it with the GNU toolchain does not load while another thread waits in a read of a pipe.)
-    import os
-
     from . import rngfix
 
     rngfix.ask(os.environ, bool(job.get("rng_fix")))
@@ -3910,7 +4039,15 @@ def main() -> int:
         link.log(traceback.format_exc())
         result = {"ok": False, "why": "agent exception", "trace": traceback.format_exc()}
     link.log(f"result: {result}")
+    link.watch.finish()
+    link.stand.finish()
     link.messages.flush()
+    try:
+        mine = (out / AGENT).read_text().strip() == str(os.getpid())
+    except OSError:
+        mine = False
+    if not mine:
+        return 0  # (a start that failed left this agent behind, and another has the run now: no result over its)
     tmp = out / "result.json.tmp"
     tmp.write_text(json.dumps(result, indent=2) + "\n")
     tmp.rename(out / "result.json")

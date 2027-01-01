@@ -138,7 +138,7 @@ public final class CanonReply {
         }
         blockerThrows = 0;
         counts = countsTowardLatch(look[0]);
-        out = build(seq, p);
+        out = build(seq, p, false);
         errorsInRow = 0;
       }
     } catch (Throwable t) {
@@ -178,11 +178,28 @@ public final class CanonReply {
     }
   }
 
-  private static Map<String, Object> build(long seq, Prepared p) throws Exception {
+  /** The state now, asked for by nobody ({@link Stand}: a decision stands, something may still be under way); {@code {seq, error}} else; null: not yet. */
+  static Map<String, Object> unasked(long n) {
+    try {
+      Prepared p = prepared;
+      if (p == null) {
+        prepare();
+        return null; // (not read yet: the next message)
+      }
+      return p.error != null ? error(n, p.error) : build(n, p, true);
+    } catch (Throwable t) {
+      return error(n, describe(t));
+    }
+  }
+
+  /** CommunicationMod's own action in the game's queue, its mark of a turn's end: the writer does not know it, and it does nothing to the game. */
+  private static final String TURN_MARK = "unported:communicationmod.EndOfTurnAction";
+
+  private static Map<String, Object> build(long seq, Prepared p, boolean marked) throws Exception {
     long t0 = System.nanoTime();
     Extras.Snapshot s = Extras.snapshot(p.fields); // the state and its side values, of one traversal
     Canon.Dump d = s.dump;
-    if (!d.warnings().isEmpty()) {
+    if (!d.warnings().isEmpty() && !(marked && d.warnings().size() == 1 && d.warnings().contains(TURN_MARK))) {
       return error(seq, "the dump has warnings " + d.warnings());
     }
     return assemble(

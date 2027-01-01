@@ -79,6 +79,16 @@
 # - Version 30 (2026-12-30): the network's hints on the cards while it plays too (as long as a delay holds its moves), T for both.
 # - AnimationSpeed (version 31, 2026-12-30): how fast the fights go, everything in them together: LwjglGraphics.getDeltaTime times
 #   the control panel's third slider; the playtime and everything outside a fight by the real clock.
+# - Watch (version 32, 2026-12-30): under -Dselfsts.watch=on (launch's default; --no-watch), `selfsts.watch`: at every
+#   frame, whether the game stands at a decision, which and what is legal there, worked out by the oracle's own code (the
+#   decisions below), with CommunicationMod's commands beside it; python/sts_bridge/watch.py holds it against the engine.
+#   Reads only; nothing is decided by it. AnchorCheck checks CommandExecutor.executeCommand, which it hooks.
+# - OwnHands (version 33, 2027-01-01): under -Dselfsts.hands=own (launch --own-hands; off by default) the network's moves are made
+#   by this mod, by java/decisions' steps: `do KIND INPUT` from CommunicationMod's queue. Patches CardCrawlGame.update,
+#   InputHelper.updateFirst, InputAction.isJustPressed and two methods of CommunicationMod's; AnchorCheck finds them,
+#   check/ControlCheck.java runs a move's whole course through the patched updateFirst.
+# - Stand (version 34, 2027-01-01): with OwnHands, once after each move: `selfsts.at`, the decision, its legal inputs and the whole
+#   canonical state; python/sts_bridge/stand.py holds it against the engine. Reads only.
 # - The launcher (2026-12-02): `selfsts.launch.Launch` (src/selfsts/launch), in a jar of its own, SelfStsLaunch.jar
 #   (installed as ext-tools/lib/SelfStsLaunch.jar): it points ModTheSpire at the game's jar and the mods' folder where
 #   they are and calls its Loader, so the bridge links nothing (python/sts_bridge/launch.py jvm_command). Not a mod and
@@ -86,6 +96,9 @@
 # - The canonical state writer (2026-12-05): java/canon/src (selfsts.canon: Canon, Fields, Json, R, CanonError), the
 #   oracle's own writer, which the oracle compiles with itself so that lockstep verifies the code the mod ships. Built
 #   here as Java 8 against the game's jar alone into the mod's jar (selfsts/canon/); CanonReply (version 20) uses it.
+# - The decisions (2026-12-30): java/decisions/src (selfsts.decisions: Decisions, Quiet, Hands), the oracle's own code for
+#   which decision the game is at, its legal inputs and how each is carried out, shared as the writer is (it needs the
+#   writer's classes). Built here as Java 8 into the mod's jar; Watch uses it.
 # Needs a javac of JDK 9 or later on PATH (`--release 8`; the JDK 8 the other mods build with has no
 # --release). Usage: java/bridge-mod/build.sh [--launcher-only] [EXT_TOOLS]
 # Where the game's jar and the mods are: EXT_TOOLS when given; else the checkout's game.json when it has one (a
@@ -143,6 +156,8 @@ echo "installed $launch_jar"
 # (Every source of the tree, as the oracle's build collects them, read as UTF-8: the sources hold "§".)
 find "$root/java/canon/src" -name '*.java' | sort > "$out/canon-sources.txt"
 javac --release 8 -encoding UTF-8 -nowarn -cp "$sts_jar" -d "$out/classes" @"$out/canon-sources.txt"
+find "$root/java/decisions/src" -name '*.java' | sort > "$out/decisions-sources.txt"
+javac --release 8 -encoding UTF-8 -nowarn -cp "$sts_jar:$out/classes" -d "$out/classes" @"$out/decisions-sources.txt"
 javac --release 8 -encoding UTF-8 -nowarn -cp "$cp:$out/classes" -d "$out/classes" "$here"/src/selfsts/bridge/*.java
 # The facing patch's anchors against this CommunicationMod.jar (as ModTheSpire would run them).
 javac -nowarn -cp "$cp:$out/classes" -d "$out/check" "$here/check/AnchorCheck.java"

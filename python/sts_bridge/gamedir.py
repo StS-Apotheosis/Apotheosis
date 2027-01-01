@@ -356,6 +356,36 @@ def properties_escape(value: str) -> str:
     return "".join(out)
 
 
+QUICK_LOGGING = "log4j2-quick.xml"
+
+
+def quick_logging(jar: Path, game: Path) -> Path | None:
+    """The game's own logging settings (``log4j2.xml`` in its jar) without their ``packages`` list, written into ``game``, for
+    ``-Dlog4j.configurationFile`` (``launch --fast-start``); None where there is nothing to gain or the jar does not read.
+
+    **Why:** the list has log4j look for plugins by reading the jar the packages lie in from its first byte to its last, 365 MB, about
+    10 s. At a start through ModTheSpire that happens twice (a patch's class and the game itself load ``Settings``, whose logger starts
+    log4j, each in a class loader of its own): to the main menu 17 s without, 35 with it (2027-01-01, M1 Max). log4j finds its own
+    plugins without the list (the index in its jar); the one plugin that needs it is Sentry's, the makers' crash reports, which they
+    have switched off in this build (J:core/STSSentry.java: ``sendToSentry = false``, a made-up address), and it goes with it. Everything else is the game's text: the same lines in the same
+    places. No class of the game's or of any mod's is touched, so it goes with whatever mods are there."""
+    try:
+        with zipfile.ZipFile(jar) as z:
+            text = z.read("log4j2.xml").decode("utf-8")
+        quick = re.sub(r'(<configuration\b[^>]*?)\s+packages="[^"]*"', r"\1", text, count=1, flags=re.IGNORECASE)
+        if quick == text:
+            return None
+        quick = re.sub(r"[ \t]*<Sentry\b[^>]*/>[ \t]*\r?\n?", "", quick, flags=re.IGNORECASE)
+        quick = re.sub(r'[ \t]*<appender-?ref\b[^>]*\bref="Sentry"[^>]*/>[ \t]*\r?\n?', "", quick, flags=re.IGNORECASE)
+        if "sentry" in quick.lower():
+            return None  # (settings of another shape: the game's own, as ever)
+        path = game / QUICK_LOGGING
+        path.write_text(quick, encoding="utf-8")
+        return path
+    except (OSError, KeyError, UnicodeDecodeError, zipfile.BadZipFile):
+        return None
+
+
 def copy_mods(game: Path, jars: dict[str, Path]) -> list[str]:
     """Plain copies of the mods' ``jars`` (name -> file) in ``game/mods``; one is copied again when its source's size or
     modification time differs (or a link of the layout before 2026-12-02 is in its place). Returns the names copied."""

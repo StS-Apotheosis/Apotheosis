@@ -36,6 +36,9 @@ public final class ControlClicks {
 
   /** What the game reads of button {@code which} (0 left, 1 right): {@code down}, or up while the panel holds it. */
   public static boolean button(boolean down, int which) {
+    if (OwnHands.busy()) {
+      return which == 0 && OwnHands.pressed(); // (the network's move by this mod's own hands: under the panel too)
+    }
     if (broken) {
       return down;
     }

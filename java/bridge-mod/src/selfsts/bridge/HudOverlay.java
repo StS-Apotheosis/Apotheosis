@@ -1301,12 +1301,19 @@ public class HudOverlay implements RenderSubscriber {
     scratch.a = a;
     String lab = Words.now().title(wp.label) + " ";
     float rowTop = l.midY + 0.5F * header.getCapHeight();  // the value centred on the row's middle
-    // (Drawn narrower where the label in another language would run into the chart.)
+    // (Where the label in another language would run into the chart: the same face a size or two smaller, made at that size;
+    // drawn narrower, this font, unsmoothed, turns ragged: the user, 2026-12-30. What is still too wide then is.)
+    float room = (WPanel.TEXT_W + 6.0F) * k;
+    float whole = FontHelper.getWidth(header, lab, 1.0F) + FontHelper.getWidth(header, wp.text, 1.0F);
+    if (whole > room) {
+      float px = 23.0F * (Settings.BIG_TEXT_MODE ? 1.2F : 1.0F) * FONT_SCALE * s;
+      header = deckHeadFont(header, (float) Math.floor(Math.round(px) * room / whole) / px);
+      whole = FontHelper.getWidth(header, lab, 1.0F) + FontHelper.getWidth(header, wp.text, 1.0F);
+      rowTop = l.midY + 0.5F * header.getCapHeight();
+    }
     BitmapFont.BitmapFontData face = header.getData();
     float fx = face.scaleX;
     float fy = face.scaleY;
-    float room = (WPanel.TEXT_W + 6.0F) * k;
-    float whole = FontHelper.getWidth(header, lab, 1.0F) + FontHelper.getWidth(header, wp.text, 1.0F);
     try {
       if (whole > room) {
         face.setScale(fx * room / whole, fy);
