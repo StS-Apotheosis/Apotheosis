@@ -431,6 +431,17 @@ def enters_beyond_event(kind: str, eng: dict, inp: str, msg: dict) -> bool:
     return i >= len(nodes) or nodes[i].get("symbol") == "?"
 
 
+def empty_reward_behind_map(before: dict, current: dict) -> bool:
+    """The same finished fight, back at its empty rewards after dismissing the map."""
+    g = current.get("game_state") or {}
+    return (before.get("screen_name") == "MAP" and g.get("screen_name") == "COMBAT_REWARD"
+            and g.get("room_phase") == "COMPLETE" and (g.get("screen_state") or {}).get("rewards") == []
+            and not g.get("choice_list") and "proceed" in (current.get("available_commands") or [])
+            and all(k in before and before[k] == g.get(k) for k in (
+                "seed", "class", "ascension_level", "act", "floor", "room_type", "room_phase",
+                "current_hp", "max_hp", "gold", "deck", "relics", "potions", "rng")))
+
+
 def portal_open(msg: dict) -> bool:
     """Whether the game runs with Secret Portal's playtime gate open: the bridge mod's
     ``portal_open`` (version 8 under ``-Dselfsts.portal=open``, `launch`'s default; the simulator's
@@ -1810,18 +1821,21 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
         game reports one as it opens), or at it, waited out. False: the look had no end (`view_end`)."""
         nonlocal msg
         late = shown if shown is not None else drained()
-        if late is not None and "game_state" in late and (looking(late) or not differs_safely(sh.replica, late)):
-            msg = late
-        if looking(msg):
-            now = look_over(msg)
+        if looking(late) or looking(msg):
+            now = look_over(late if looking(late) else msg)
             if now is None:
                 return False
-            msg = now
+            # Keep the original map for translation until the route is checked at dispatch.
+            if sh.replica.kind != "MAP" or not differs_safely(sh.replica, now):
+                msg = now
+        elif late is not None and "game_state" in late and not differs_safely(sh.replica, late):
+            msg = late
         return True
 
     def state_message() -> dict | None:
-        """The game's state after a reply that held none (a refused command): asked for, the newest taken."""
+        """Ask for the current state. Unsolicited view changes can predate the request by seconds."""
         for _ in range(20):
+            drained()
             link.send("state")
             m = link.recv()
             if m is None:
@@ -1830,6 +1844,24 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
             if "game_state" in m and "error" not in m:
                 return m
         return None
+
+    def check_route(before: dict) -> dict | None:
+        """A deck opened on a dismissible map can close to the reward screen instead.
+        Reopen only a known empty reward. Never send a node index to a reward list."""
+        current = state_message()
+        if looking(current):
+            current = look_over(current, taken=True)
+        if current is None or not autoplay(current) or not idle(current):
+            return current
+        if empty_reward_behind_map(before, current):
+            link.log(f"map view: back at empty rewards on floor {before['floor']}; reopening the map")
+            link.send("proceed")
+            current = link.recv()
+            if current is not None and "error" in current:
+                current = state_message()
+            if looking(current):
+                current = look_over(current, taken=True)
+        return current
 
     def command_of(x: str, kind: str, eng: dict, gs: dict) -> str | None:
         """The command that would carry engine input ``x`` out where the game shows ``gs``, for a mark (None: none)."""
@@ -2379,6 +2411,16 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
                     msg = msg if unseen else after_human
                 else:
                     unseen = False
+                    route = kind == "MAP" and shown.get("screen_name") == "MAP" and cmd.startswith("choose ")
+                    if route and not in_hand:
+                        msg = check_route(shown)
+                        if msg is None:
+                            return view_end(input=x, command=cmd)
+                        if (not autoplay(msg) or differs_safely(sh.replica, msg)
+                                or msg["game_state"].get("choice_list") != shown.get("choice_list")
+                                or not offered(cmd, msg.get("available_commands"))):
+                            del hazards[n_hazards:]
+                            return refusal(x, cmd, kind, said="the map changed before route selection")
                     link.send(cmd)
                     pace.sent()
                     msg = link.recv()
@@ -2387,8 +2429,11 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
                         seen = state_message()
                         if seen is None or not looking(seen):
                             break
-                        if look_over(seen) is None:
+                        after_view = look_over(seen)
+                        if after_view is None:
                             return view_end(input=x, command=cmd)
+                        if not autoplay(after_view) or differs_safely(sh.replica, after_view):
+                            break  # Never retry a refused command on a different screen.
                         link.send(cmd)
                         msg = link.recv()
                     if msg is None:
