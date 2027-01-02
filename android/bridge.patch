@@ -1,0 +1,437 @@
+diff --git a/java/bridge-mod/src/selfsts/bridge/Advisor.java b/java/bridge-mod/src/selfsts/bridge/Advisor.java
+index 8a7eaa2..3a62aec 100644
+--- a/java/bridge-mod/src/selfsts/bridge/Advisor.java
++++ b/java/bridge-mod/src/selfsts/bridge/Advisor.java
+@@ -220,6 +220,16 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber
+   private static final ArrayList<String> usedLast = new ArrayList<>();
+
+   private static volatile Payload latest;
++
++  static void resetSession() {
++    latest = null;
++    used = 0;
++    usedLast.clear();
++    shownSeq = -1;
++    visible = referenceSet = false;
++    spots.clear();
++    cardSpots.clear();
++  }
+   private static volatile long receivedAt;
+   private static long shownSeq = -1;
+   private static long reference;
+@@ -288,7 +296,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber
+   /** How to draw the deck panel (the latest payload's {@code deck}), or null: none sent, hidden by its key, or no agent. */
+   static DeckPanel.Style deck() {
+     Payload p = latest;
+-    return p == null || !deckShown || !live() ? null : p.deck;
++    return p == null || !MobileAdvisor.deckVisible() || !live() ? null : p.deck;
+   }
+
+   /** Whether an agent that knows the control panel feeds the overlay: the panel then names the keys, shown or not. */
+@@ -373,7 +381,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber
+   /** The log panel to draw (the latest payload's {@code log}), or null: none sent, hidden by its key, or no agent. */
+   static LogPanel log() {
+     Payload p = latest;
+-    return p == null || !logShown || !live() ? null : p.log;
++    return p == null || !MobileAdvisor.logVisible() || !live() ? null : p.log;
+   }
+
+   /** A log payload as text ({@link LogPanel#parse}, {@link LogPanel#describe}), or null when it is not one (the check). */
+@@ -586,26 +594,13 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber
+     if (p.lost && p.lines != null) {
+       return p.lines;  // (the key still flips the flag, but nothing plays: the panel must not say autoplay)
+     }
+-    boolean controls = p.controls != null;
+-    if (controls && autoplay && (p.lines == null || !p.auto)) {
+-      return null;
+-    }
+     List<HudOverlay.Line> out = new ArrayList<>();
+     HudOverlay.Line title = new HudOverlay.Line();
+-    Words w = Words.now();
+-    title.texts.add(autoplay ? w.autoplay : w.youPlay);
++    title.texts.add(autoplay ? "自动托管" : "手动操作");
+     title.colors.add(autoplay ? "title" : "adv");
+-    if (!controls || !controlsShown) {
+-      title.texts.add("   " + keyName + (autoplay ? w.takeOver : w.toAutoplay));
+-      title.colors.add("dim");
+-      if (!autoplay) {
+-        title.texts.add("   " + hintsKeyName + (hintsShown ? w.hideHints : w.showHints));
+-        title.colors.add("dim");
+-      }
+-    }
+     float d = delay;
+-    if (!controls && autoplay && d >= 0.0F) {  // (the network's pace: said while it plays; with the hints' key the line would not fit)
+-      title.texts.add("   [ ]: " + w.delay + " " + w.seconds(d));
++    if (d >= 0.0F) {
++      title.texts.add("   间隔 " + delayText(d));
+       title.colors.add("dim");
+     }
+     out.add(title);
+@@ -1085,7 +1080,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber
+    * fades once a pulse. The batch's blend function and colour are restored.
+    */
+   static void cardGlow(AbstractCard c, SpriteBatch sb) {
+-    if (broken || !visible || cardSpots.isEmpty()) {
++    if (broken || !visible || cardSpots.isEmpty() || !MobileAdvisor.marksVisible()) {
+       return;
+     }
+     Spot s = cardSpots.get(c);
+@@ -1140,6 +1135,8 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber
+       float s = Settings.scale;
+       float breathe = (float) Math.sin(phase(p) * 2.0 * Math.PI);
+       for (Spot sp : spots) {
++        // Retain each target's reticle and panel row, but one label pair per physical card.
++        if (sp.card != null && cardSpots.get(sp.card) != sp) continue;
+         Color col = sp.rank == 0 ? p.color : p.alt;
+         float strength = clamp((sp.rank == 0 ? p.glow : p.altGlow) * a, 0.0F, 1.0F);
+         if (sp.card == null) {
+diff --git a/java/bridge-mod/src/selfsts/bridge/DeckPanel.java b/java/bridge-mod/src/selfsts/bridge/DeckPanel.java
+index a38d796..466bd98 100644
+--- a/java/bridge-mod/src/selfsts/bridge/DeckPanel.java
++++ b/java/bridge-mod/src/selfsts/bridge/DeckPanel.java
+@@ -75,7 +75,7 @@ public final class DeckPanel {
+     public int sort;
+     /** How an upgraded card is told: 3 its whole name in green and bold, 2 in green, 1 its plus sign alone, 0 not at all. */
+     public int upgraded = 3;
+-    public String title = "Deck";
++    public String title = "牌组";
+     public int rows;
+     /** The tints of a rare and an uncommon card's name (hex RRGGBB). */
+     public String rare = "f1d27c";
+diff --git a/java/bridge-mod/src/selfsts/bridge/HudOverlay.java b/java/bridge-mod/src/selfsts/bridge/HudOverlay.java
+index 5accf8a..7345915 100644
+--- a/java/bridge-mod/src/selfsts/bridge/HudOverlay.java
++++ b/java/bridge-mod/src/selfsts/bridge/HudOverlay.java
+@@ -547,7 +547,14 @@ public class HudOverlay implements RenderSubscriber {
+     }
+   }
+
++  static void resetSession() {
++    latest = null;
++    latestW = null;
++    canonRequested = null;
++  }
++
+   private void render(SpriteBatch sb) {
++    if (!MobileAdvisor.marksVisible()) return;
+     List<Line> lines = latest;
+     List<Line> advLines = Advisor.panel();
+     boolean live = Advisor.live();
+@@ -557,7 +564,7 @@ public class HudOverlay implements RenderSubscriber {
+     }
+     float s = Settings.scale;
+     // Below the top bar and the relic row (their bottom at HEIGHT - 138 * scale), about 15% down.
+-    float top = Math.min(Settings.HEIGHT * 0.85F, Settings.HEIGHT - 160.0F * s);
++    float top = Math.min(Settings.HEIGHT * 0.825F, Settings.HEIGHT - 160.0F * s);
+     if (CardCrawlGame.dungeon == null) {
+       // The title screen between two acts: the control panel alone.
+       if (live) {
+@@ -597,10 +604,10 @@ public class HudOverlay implements RenderSubscriber {
+     // On the left, under the log panel (or at the top where it is not drawn): the win-probability panel, the advisor's
+     // below it. On the right: the HUD's text panel, the control panel, the deck panel's column below it.
+     float leftAnchor = logBox == null ? top : logBox.y - 20.0F * s;
+-    if (wAge <= HIDE_NANOS) {
++    if (MobileAdvisor.detailsVisible() && wAge <= HIDE_NANOS) {
+       leftAnchor = renderW(sb, wp, wAge > STALE_NANOS, leftAnchor, header, text) - 20.0F * s;
+     }
+-    if (advLines != null) {
++    if (MobileAdvisor.detailsVisible() && advLines != null) {
+       renderLines(sb, advLines, false, leftAnchor, header, text, advWidth, now, true);
+     }
+     float anchor = top;
+@@ -911,7 +918,7 @@ public class HudOverlay implements RenderSubscriber {
+     if (lp.drawn.isEmpty()) {
+       return;
+     }
+-    String hint = "   " + Advisor.logKeyName + Words.now().hide;
++    String hint = "";
+     float titleW = lp.title == null ? 0.0F
+         : FontHelper.getWidth(header, drawable(header, Words.now().title(lp.title)), 1.0F) + FontHelper.getWidth(text, hint, 1.0F);
+     float winCol = lp.winW > 0.0F ? gap + lp.winW + lp.winGap + lp.changeW : 0.0F;
+@@ -919,7 +926,7 @@ public class HudOverlay implements RenderSubscriber {
+     float h = 16.0F * k + titleH + lp.drawn.size() * lineH + 12.0F * k;
+     float x = 24.0F * s;
+     float top = lp.y >= 0.0F ? Settings.HEIGHT * Math.min(1.0F, lp.y)
+-        : Math.min(Settings.HEIGHT * 0.85F, Settings.HEIGHT - 160.0F * s);
++        : Math.min(Settings.HEIGHT * 0.825F, Settings.HEIGHT - 160.0F * s);
+     float y = top - h;
+     logBox = new DeckPanel.Box(x, y, w, h);
+     float edge = Math.min(32.0F * s, h / 2.0F);
+@@ -1074,7 +1081,7 @@ public class HudOverlay implements RenderSubscriber {
+       // The band of an event with a picture: from the log panel to the window's right edge (to the HUD's panel where
+       // it is on), above the event's text (J:events/GenericEventDialog.java:46: EVENT_Y + 300 * scale); the event's
+       // title (:32-33, centred at 570 * xScale) is under the log panel and this one.
+-      top = Math.min(Settings.HEIGHT * 0.85F, Settings.HEIGHT - 160.0F * s);
++      top = Math.min(Settings.HEIGHT * 0.825F, Settings.HEIGHT - 160.0F * s);
+       left = logBox == null ? 24.0F * s : logBox.x + logBox.w + 16.0F * s;
+       for (DeckPanel.Box b : rightBoxes) {
+         right = Math.min(right, b.x - 16.0F * s);
+@@ -1289,6 +1296,15 @@ public class HudOverlay implements RenderSubscriber {
+     float right = 24.0F * s + w;
+     float top = clearOfIntents(right - w, anchor, w, h, 8.0F * s);
+     WPanel.Layout l = wp.layout(right, top, k);
++    // Reserve the measured text width before drawing the chart in the Chinese font.
++    float valueEnd = l.textX + FontHelper.getWidth(header, wp.label + " " + wp.text, 1.0F);
++    float gap = Math.max(0.0F, valueEnd + 14.0F * s - l.cx0);
++    if (gap > 0.0F) {
++      l.w += gap;
++      l.labelX += gap;
++      for (int i = 0; i < l.px.length; i++) l.px[i] += gap;
++      for (int i = 0; i < l.marks.length; i++) l.marks[i] += gap;
++    }
+     float alpha = stale ? 0.45F : 0.85F;
+     float edge = Math.min(32.0F * s, l.h / 2.0F);
+     sb.setColor(0.0F, 0.0F, 0.0F, alpha * 0.5F);
+diff --git a/python/sts_bridge/net.py b/python/sts_bridge/net.py
+--- a/python/sts_bridge/net.py
++++ b/python/sts_bridge/net.py
+@@ -649,7 +649,11 @@
+         spec, npz = model_files(path)
+         cfg = json.loads(spec.read_text())
+         with np.load(npz) as z:
+-            arrays = {k: z[k] for k in z.files}
++            # The compact JAR uses half precision on disk only.
++            arrays = {}
++            for key in z.files:
++                array = z[key]
++                arrays[key] = array.astype(np.float32) if array.dtype == np.float16 else array
+         net = cls(cfg, arrays)  # (its own refusals first: an export of before the switch is told its migration)
+         why = cls.schema_problem(cfg, schema)
+         if why:
+diff --git a/python/sts_bridge/translate.py b/python/sts_bridge/translate.py
+index bf9c362..870011b 100644
+--- a/python/sts_bridge/translate.py
++++ b/python/sts_bridge/translate.py
+@@ -160,6 +160,14 @@ class Translator:
+         if not inp.startswith("opt "):
+             # A potion verb at the board: not a flip.
+             return to_command(inp, kind, eng, cm_state)
++        slots = cm_state.get("match_slots")
++        if slots is not None:
++            # A resumed board has no prior flip history. Use the current frame only.
++            available = sorted(int(x.split()[1]) for x in legal if x.startswith("opt "))
++            if (not isinstance(slots, list) or any(type(i) is not int for i in slots)
++                    or sorted(slots) != available or len(slots) != len(cm_state.get("choice_list") or [])):
++                raise Unsupported("Match and Keep: game and engine disagree on clickable cards")
++            return f"choose {slots.index(int(inp.split()[1]))}"
+         cards = eng["room"]["event"]["f"]["cards"]
+         if self.board is None:
+             if len(cards) != 12:
+diff --git a/python/sts_bridge/agent.py b/python/sts_bridge/agent.py
+--- a/python/sts_bridge/agent.py
++++ b/python/sts_bridge/agent.py
+@@ -22,6 +22,8 @@
+ from pathlib import Path
+
+ from .networks import SEARCHES
++from mobile_search import ControlChanged, MobilePlayer
++
+ from .search_torch import SearchFailed  # (torch-free: the full search's stop, `search_torch` module docs)
+
+
+@@ -727,6 +729,10 @@
+             wtrack = w_from_job(job, sh, link)
+         except Exception:  # the display is for watching: never stop the run over it
+             link.log("W display off: " + traceback.format_exc())
++    mobile = None
++    if job.get("mobile_root"):
++        mobile = player = choose = MobilePlayer(job["mobile_root"], net, wtrack, link)
++        greedy = None  # The mobile player checks its own touch controls.
+     adv = None
+     if job.get("advisor"):
+         from .advisor import Kept
+@@ -735,6 +741,8 @@
+         link.kept = Kept(job.get("controls_file"), link.log)
+         try:
+             adv = adv_from_job(job, net if policy == "net" else None, link)
++            if adv is not None and mobile is not None:
++                adv.track, adv.control = wtrack, mobile.control
+         except Exception:  # the advisor is the watcher's: never stop the run over it
+             link.log("advisor off: " + traceback.format_exc())
+     result = {"ok": False, "why": "the agent stopped"}
+@@ -741,6 +749,7 @@
+         result = _play(job, link, sh, choose, out, steps, full, final_act, predicted, player, wtrack,
+                        adv, greedy=greedy)
+     finally:
++        steps.close()
+         if job.get("resume"):
+             # (launch --resume, --resume-save: where the run was joined. Launch prints the result on the terminal, which a
+             # streamer may show: no paths here; job.json keeps them.)
+@@ -911,6 +920,7 @@
+     # The autoplay's delay between the network's actions (``job["delay"]``: launch --delay; the mod's [ and ] keys
+     # once it reports one) and its delay out of combat (``job["macro_delay"]``, else the same): `advisor.Pace`.
+     pace = Pace(float(job.get("delay") or 0.0), log=link.log, macro=job.get("macro_delay"))
++    mobile = player if isinstance(player, MobilePlayer) else None
+     switched = True  # (the control panel's search box as last read)
+     in_hand = False  # (set at each decision below; `looking` reads it from the run's first comparison on)
+     paced = [False]  # (the launch's marker written: ``out/paced``)
+@@ -1585,7 +1594,7 @@
+
+     refused_at = [None]  # the decision whose refused command the game's state was last asked for (`refusal`)
+
+-    def refusal(x: str, cmd: str, kind: str, error: str | None = None) -> dict:
++    def refusal(x: str, cmd: str, kind: str, error: str | None = None, control_changed: bool = False) -> dict:
+         """Under autoplay the game will not take the bridge's command ``cmd`` (engine input ``x`` at the replica's decision
+         ``kind``, the replica not yet past it): its verb is not among the ``available_commands`` of the message the
+         decision was made on (`translate.offered`; nothing is sent), or the game answered it with ``error`` (``msg`` is
+@@ -1625,16 +1634,17 @@
+                          **{"class": "refused"})
+             return give_up(why, rep)
+
+-        if not refusal_on:
++        if not (refusal_on or control_changed):
+             return stop("the refusal's resync is off (--no-refusal-resync)")
+         if rq is None:
+             return stop("the shadow cannot take the game's state (no state from the bridge mod: agent.log says why)")
+         if rq.stopped:
+             return stop(f"the asking for the game's state has stopped this run ({recover.MAX_FAILURES} failures in a "
+                         "row: recover.ndjson)")
+-        if refused_at[0] == d:
+-            return stop("the game's state, taken at this decision already, left a move the game refuses")
+-        refused_at[0] = d
++        if not control_changed:
++            if refused_at[0] == d:
++                return stop("the game's state, taken at this decision already, left a move the game refuses")
++            refused_at[0] = d
+         link.log(f"refused: {said}: asking the game for its state")
+         before = json.loads(sh.replica.extras_json())
+         if rq.pending is not None:
+@@ -2267,8 +2277,12 @@
+                     msg = msg if unseen else after_human
+                 else:
+                     unseen = False
+-                    link.send(cmd)
++                    guarded = mobile is not None and not in_hand and unsent_own and sh.replica.step == action_start
++                    wire = mobile.wire(cmd) if guarded else cmd
++                    link.send(wire)
+                     pace.sent()
++                    if guarded and len(pending) == 1 and kind == "COMBAT_TURN" and h is None and cmd.startswith("play "):
++                        mobile.prepare(sh, eng)
+                     msg = link.recv()
+                     while msg is not None and "error" in msg and not in_hand:
+                         # (A view opened as the command arrived: it goes again once the view is closed.)
+@@ -2277,7 +2291,7 @@
+                             break
+                         if look_over(seen) is None:
+                             return view_end(input=x, command=cmd)
+-                        link.send(cmd)
++                        link.send(wire)
+                         msg = link.recv()
+                     if msg is None:
+                         return report("the game closed stdin", input=x, command=cmd)
+@@ -2298,6 +2312,9 @@
+                     msg = state_message()
+                     if msg is None:
+                         return report("the game closed stdin", input=x, command=cmd, error=error)
++                    if guarded and error == "apotheosis control changed":
++                        mobile.discard("control changed before the game accepted a move")
++                        return refusal(x, cmd, kind, error, control_changed=True)
+                     return refusal(x, cmd, kind, error)
+                 sh.replica.act(x)
+                 if "error" not in msg and refused is None:
+@@ -2468,7 +2485,15 @@
+                 link.log(f"search: switched {'on' if may else 'off'} in the game window at decision {d}"
+                          + ("" if may else ": the network's own moves"))
+             try:
++                if mobile is not None:
++                    mobile.begin()
+                 a = sh.choose(choose if may else greedy)
++            except ControlChanged:
++                msg = state_message()
++                if msg is None:
++                    return report("the game closed during search")
++                pending = []
++                continue
+             except SearchFailed as e:  # (the full search: the run stops, `search_torch` module docs)
+                 return search_stopped(e, out, link, sh=sh)
+             # For a watcher: the network's action the autoplay's delay after its previous one (`advisor.Pace`; the
+@@ -2506,13 +2531,24 @@
+             if player is not None and len(player.records) > n_rec and player.records[-1].get("searched"):
+                 r = player.records[-1]
+                 searched = {"s": round(r["seconds"], 4), "changed": bool(r["changed"])}
++            if mobile is not None:
++                try:
++                    mobile.verify()
++                except ControlChanged:
++                    msg = state_message()
++                    if msg is None:
++                        return report("the game closed during search")
++                    pending = []
++                    continue
+             action_start = sh.replica.step  # the replica has applied every input so far
+             sh.step(a)
+             pending = sh.take_inputs()
+             unsent_own = bool(pending)  # (an action with no engine input has nothing to reach the game)
+-            if player is not None and hasattr(player, "prepare") and may:
++            if mobile is None and player is not None and hasattr(player, "prepare") and may:
+                 player.prepare(sh)  # (the full search thinks on while the game plays the action out: `search_torch` "Thinking ahead")
+         except _Adopted as e:
++            if mobile is not None:
++                mobile.close()
+             # The shadow adopted the game's state (`adopt_reply`): the loop starts again at the adopted decision, as
+             # after a step: the env's auto chain there (`take_inputs`) is sent and checked as any, by the human's rules
+             # while the human holds the run (`before_auto`), then the decision is the human's or the network's.
+diff --git a/python/sts_bridge/winif.py b/python/sts_bridge/winif.py
+--- a/python/sts_bridge/winif.py
++++ b/python/sts_bridge/winif.py
+@@ -128,7 +128,7 @@
+         turn, floor, act = int(sc[TURN]), int(sc[FLOOR]), int(sc[ACT])
+         if wnet.map_screen(obs, mask):
+             return {"p": sigmoid(float(wnet.forward(obs, mask, stack="macro")[1])), "why": "map", "plies": plies}
+-        if turn_start(turn, floor, prev_turn, prev_floor):
++        if vnet is not None and turn_start(turn, floor, prev_turn, prev_floor):
+             return {"p": sigmoid(float(vnet.forward(obs, mask, stack="macro")[1])), "why": "turn", "plies": plies}
+         prev_turn, prev_floor = turn, floor
+         if plies >= max_plies:
+diff --git a/python/sts_train/search.py b/python/sts_train/search.py
+--- a/python/sts_train/search.py
++++ b/python/sts_train/search.py
+@@ -1809,10 +1809,10 @@
+ from concurrent.futures import wait as futures_wait
+
+ import numpy as np
+-import torch
++import search_cpu as torch
+ from sts_env import layout
+
+-from .chains import CHAINS
++CHAINS = ("step", "semi")
+ from .combat_charges import CombatCharges
+ from .combat_charges import check_env as check_charges_env
+ from .combat_charges import check_settings as check_charges
+@@ -2309,7 +2309,7 @@
+     before speed track C3, and a few kilobytes)."""
+
+     def __init__(self, schema, order: list[str], cap: int, pin: bool):
+-        from .encoding.graphs import ALIGN
++        from search_cpu import ALIGN
+
+         self.align = ALIGN
+         self.specs = []
+@@ -2342,7 +2342,7 @@
+         """Rows ``lo:hi`` of the tables ``names`` for a leaf pass: the whole wave as a
+         `graphs.HostBatch` (one copy to the device), a chunk of it as a dict of tensors (a copy
+         per table, as before)."""
+-        from .encoding.graphs import HostBatch
++        from search_cpu import HostBatch
+
+         if lo == 0 and hi == self.k:
+             return HostBatch(self.flat_t, {n: self.layout[n] for n in names}, self.k, None if self.pin else self.np)
+@@ -4885,7 +4885,7 @@
+         its own store (``_cv_store``), ``_cv_distinct`` the rows run. ``_w_ran[g]`` (the W network's passes alone) is the
+         rows **this call** ran: line set ``g``'s own count, where ``_w_distinct`` sums every set's since its last reset (the
+         rerolls' walks of two combat line sets interleave on one helper `Lookahead`: `_reroll_gen`)."""
+-        from .encoding.graphs import group_index, row_groups
++        from search_cpu import group_index, row_groups
+
+         store = (self._cv_store if combat_v else self._w_store).pop(g, None)
+         if not store or not store["n"]:
+@@ -5410,7 +5410,7 @@
+         """`_leaf_forward_host` off the runner's host path (the CPU, an uncompiled agent) with
+         ``rows`` or the profile: the distinct rows found with one more host sync, and the pass
+         recorded here with them (the agent's runner, if any, does not record it)."""
+-        from .encoding.graphs import group_index, row_groups
++        from search_cpu import group_index, row_groups
+
+         B = obs["mask"].shape[0]
+         distinct = None
