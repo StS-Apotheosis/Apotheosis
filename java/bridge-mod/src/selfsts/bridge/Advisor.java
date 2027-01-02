@@ -45,7 +45,6 @@ import com.megacrit.cardcrawl.ui.buttons.SingingBowlButton;
 import com.megacrit.cardcrawl.ui.buttons.SkipCardButton;
 import com.megacrit.cardcrawl.ui.campfire.AbstractCampfireOption;
 import com.megacrit.cardcrawl.ui.panels.EnergyPanel;
-import communicationmod.ChoiceScreenUtils;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -467,7 +466,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
         p.lines = HudOverlay.parse(o);
       }
       if (o.has("log")) {
-        p.log = LogPanel.parse(o.get("log"));
+        p.log = LogPanel.join(LogPanel.parse(o.get("log")));
       }
       if (o.has("deck")) {
         p.deck = DeckPanel.Style.parse(o.get("deck"));
@@ -773,7 +772,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
         return null;
       }
       Object hovered = ReflectionHacks.getPrivate(AbstractDungeon.gridSelectScreen, GridCardSelectScreen.class, "hoveredCard");
-      int i = hovered == null ? -1 : ChoiceScreenUtils.getGridScreenCards().indexOf(hovered);
+      int i = hovered == null ? -1 : Shown.gridCards().indexOf(hovered);
       return i < 0 ? null : i;
     } catch (Throwable e) {
       return null;
@@ -785,7 +784,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     if (AbstractDungeon.isFadingOut || AbstractDungeon.isFadingIn) {
       return false;
     }
-    if (!ChoiceScreenUtils.getCurrentChoiceType().name().equals(p.screen)) {
+    if (!Shown.kind().name().equals(p.screen)) {
       return false;
     }
     if (p.floor >= 0 && p.floor != AbstractDungeon.floorNum) {
@@ -820,7 +819,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     long h = 17;
     AbstractPlayer pl = AbstractDungeon.player;
     h = h * 31 + AbstractDungeon.floorNum;
-    h = h * 31 + ChoiceScreenUtils.getCurrentChoiceType().ordinal();
+    h = h * 31 + Shown.kind().ordinal();
     h = h * 31 + pl.gold;
     h = h * 31 + pl.currentHealth;
     for (AbstractPotion po : pl.potions) {
@@ -847,8 +846,8 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     }
     h = h * 31 + AbstractDungeon.combatRewardScreen.rewards.size();
     h = h * 31 + AbstractDungeon.gridSelectScreen.selectedCards.size();
-    if (ChoiceScreenUtils.getCurrentChoiceType() == ChoiceScreenUtils.ChoiceType.EVENT) {
-      for (LargeDialogOptionButton b : ChoiceScreenUtils.getActiveEventButtons()) {
+    if (Shown.kind() == Shown.Kind.EVENT) {
+      for (LargeDialogOptionButton b : Shown.activeButtons()) {
         h = h * 31 + (b.msg == null ? 0 : b.msg.hashCode());
       }
     }
@@ -856,7 +855,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
   }
 
   private static void resolve(Payload p) {
-    ChoiceScreenUtils.ChoiceType type = ChoiceScreenUtils.getCurrentChoiceType();
+    Shown.Kind type = Shown.kind();
     for (int i = 0; i < p.marks.size(); i++) {
       try {
         resolveOne(p.marks.get(i), i, type);
@@ -904,7 +903,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
   }
 
   @SuppressWarnings("unchecked")
-  private static void resolveOne(Mark m, int rank, ChoiceScreenUtils.ChoiceType type) {
+  private static void resolveOne(Mark m, int rank, Shown.Kind type) {
     String[] t = m.cmd.trim().split("\\s+");
     AbstractPlayer pl = AbstractDungeon.player;
     switch (t[0]) {
@@ -942,9 +941,9 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
       }
       case "proceed":
       case "confirm":
-        if (type == ChoiceScreenUtils.ChoiceType.GRID) {
+        if (type == Shown.Kind.GRID) {
           box(AbstractDungeon.gridSelectScreen.confirmButton.hb, m, rank);
-        } else if (type == ChoiceScreenUtils.ChoiceType.HAND_SELECT) {
+        } else if (type == Shown.Kind.HAND_SELECT) {
           box(AbstractDungeon.handCardSelectScreen.button.hb, m, rank);
         } else {
           box((Hitbox) ReflectionHacks.getPrivate(AbstractDungeon.overlayMenu.proceedButton, ProceedButton.class, "hb"), m, rank);
@@ -954,10 +953,10 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
       case "skip":
       case "cancel":
       case "leave":
-        if (type == ChoiceScreenUtils.ChoiceType.CARD_REWARD) {
+        if (type == Shown.Kind.CARD_REWARD) {
           SkipCardButton b = (SkipCardButton) ReflectionHacks.getPrivate(AbstractDungeon.cardRewardScreen, CardRewardScreen.class, "skipButton");
           box(b.hb, m, rank);
-        } else if (type == ChoiceScreenUtils.ChoiceType.BOSS_REWARD) {
+        } else if (type == Shown.Kind.BOSS_REWARD) {
           MenuCancelButton b = (MenuCancelButton) ReflectionHacks.getPrivate(AbstractDungeon.bossRelicScreen, BossRelicSelectScreen.class, "cancelButton");
           box(b.hb, m, rank);
         } else {
@@ -973,7 +972,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     AbstractRoom room = AbstractDungeon.getCurrRoom();
     switch (type) {
       case EVENT: {
-        ArrayList<LargeDialogOptionButton> buttons = ChoiceScreenUtils.getActiveEventButtons();
+        ArrayList<LargeDialogOptionButton> buttons = Shown.activeButtons();
         if (i < buttons.size()) {
           box(buttons.get(i).hb, m, rank);
         }
@@ -1015,10 +1014,10 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
         box(AbstractDungeon.combatRewardScreen.rewards.get(i).hb, m, rank);
         return;
       case MAP:
-        if (ChoiceScreenUtils.bossNodeAvailable()) {
+        if (Shown.bossNext()) {
           box(AbstractDungeon.dungeonMapScreen.map.bossHb, m, rank);
         } else {
-          box(ChoiceScreenUtils.getMapScreenNodeChoices().get(i).hb, m, rank);
+          box(Shown.nextRooms().get(i).hb, m, rank);
         }
         return;
       case BOSS_REWARD:
@@ -1036,19 +1035,19 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
             return;
           }
         }
-        for (AbstractCard c : ChoiceScreenUtils.getShopScreenCards()) {
+        for (AbstractCard c : Shown.shopCards()) {
           if (c.price <= pl.gold && k++ == i) {
             card(c, m, rank);
             return;
           }
         }
-        for (StoreRelic r : ChoiceScreenUtils.getShopScreenRelics()) {
+        for (StoreRelic r : Shown.shopRelics()) {
           if (r.price <= pl.gold && k++ == i) {
             box(r.relic.hb, m, rank);
             return;
           }
         }
-        for (StorePotion po : ChoiceScreenUtils.getShopScreenPotions()) {
+        for (StorePotion po : Shown.shopPotions()) {
           if (po.price <= pl.gold && k++ == i) {
             box(po.potion.hb, m, rank);
             return;
@@ -1057,7 +1056,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
         return;
       }
       case GRID:
-        card(ChoiceScreenUtils.getGridScreenCards().get(i), m, rank);
+        card(Shown.gridCards().get(i), m, rank);
         return;
       case HAND_SELECT:
         card(pl.hand.group.get(i), m, rank);

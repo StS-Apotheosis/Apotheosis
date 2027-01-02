@@ -397,6 +397,19 @@ public class ControlCheck {
     int bx = Math.round(box.cx);
     int by = Math.round(box.cy);
     expect("------", frame(300, 200, false, false, ""), "before a move");
+    // What counts as the player's own: a press and its release, each (the game acts on the release of most), of either button; none on a panel.
+    touched(0, () -> frame(300, 200, false, false, ""), "nothing");
+    touched(1, () -> frame(300, 200, true, false, ""), "the player's press");
+    touched(0, () -> frame(300, 200, true, false, ""), "the button held");
+    touched(1, () -> frame(300, 200, false, false, ""), "the player's release");
+    touched(1, () -> frame(300, 200, false, true, ""), "the right button's press");
+    touched(1, () -> frame(300, 200, false, false, ""), "the right button's release");
+    touched(0, () -> {
+      frame(bx, by, true, false, "");
+      frame(bx, by, false, false, "");
+    }, "a click on our own panel");
+    Advisor.autoplay = true;
+    long before = (Long) get(own, "touches");
     set(own, "begun", true);
     set(own, "placed", true);
     set(own, "x", bx);
@@ -415,10 +428,22 @@ public class ControlCheck {
     set(own, "placed", false);
     expect("------", frame(300, 200, false, false, ""), "after the move");
     need(InputHelper.mX == 300 && InputHelper.mY == 200, "the player's mouse did not come back");
+    need((Long) get(own, "touches") == before, "the network's own hands were counted for the player's");
     frame(bx, by, true, false, "");
     need(!Advisor.autoplay, "the player's press on the panel after a move is not the panel's");
     frame(bx, by, false, false, "");
     Advisor.autoplay = true;
+  }
+
+  interface Frames {
+    void run() throws Exception;
+  }
+
+  static void touched(int want, Frames f, String what) throws Exception {
+    long before = (Long) get(selfsts.bridge.OwnHands.class, "touches");
+    f.run();
+    long got = (Long) get(selfsts.bridge.OwnHands.class, "touches") - before;
+    need(got == want, what + " counted " + got + " times, expected " + want);
   }
 
   static Object call(String method) throws Exception {
@@ -460,6 +485,20 @@ public class ControlCheck {
     System.setErr(new java.io.PrintStream(new java.io.ByteArrayOutputStream()));  // (the failures here are meant)
     try {
       int[] n = new int[3];
+      // A move that breaks off with the button down: the release the game sees then is not the player's.
+      touched(0, () -> {
+        start(new selfsts.decisions.Decisions.Act().then(() -> {
+          hands.moveTo(900, 500);
+          hands.press();
+        }));
+        expect("CD----", update(300, 200, false), "a move that only presses");
+        over(null, "a move that only presses");
+        expect("--R---", update(300, 200, false), "the release after it");
+      }, "a move's own release after its end");
+      touched(2, () -> {
+        update(300, 200, true);
+        update(300, 200, false);
+      }, "the player's click after that");
       // Press, release: an update each; over, and checked, with the last one's end.
       start(new selfsts.decisions.Decisions.Act().then(() -> {
         hands.moveTo(900, 500);
@@ -528,6 +567,72 @@ public class ControlCheck {
     }
   }
 
+  static void put(Object o, String field, Object value) throws Exception {
+    Field f = o.getClass().getDeclaredField(field);
+    f.setAccessible(true);
+    f.set(o, value);
+  }
+
+  /** The log panel's scroll bar and the wheel over the panel (LogPanel.Scroll, ControlClicks), through the game's updateFirst. */
+  static void logBar() throws Exception {
+    Object box = bare(Class.forName("selfsts.bridge.DeckPanel$Box"));
+    put(box, "x", 20.0F);
+    put(box, "y", 300.0F);
+    put(box, "w", 500.0F);
+    put(box, "h", 200.0F);
+    Object bar = bare(Class.forName("selfsts.bridge.HudOverlay$LogBar"));
+    put(bar, "box", box);
+    put(bar, "x0", 490.0F);
+    put(bar, "x1", 510.0F);
+    put(bar, "top", 480.0F);
+    put(bar, "track", 160.0F);
+    put(bar, "high", 24.0F);
+    put(bar, "total", 40);
+    put(bar, "shown", 10);
+    set(Class.forName("selfsts.bridge.ControlClicks"), "broken", false);  // (the last check before this one broke it on purpose)
+    set(HudOverlay.class, "logBar", bar);
+    selfsts.bridge.LogPanel.Scroll at = (selfsts.bridge.LogPanel.Scroll) get(HudOverlay.class, "LOG_SCROLL");
+    frame(5, 5, false, false, "");
+    need(at.from(40, 10) == 30, "the log does not start at its newest lines");
+    expect("------", frame(500, 470, true, false, ""), "a press on the log's bar");
+    need(at.from(40, 10) == 0 && at.held(), "the bar pressed at its top: " + at.from(40, 10));
+    expect("------", frame(300, 400, true, false, ""), "the bar dragged, the mouse off it");
+    need(at.from(40, 10) > 5 && at.from(40, 10) < 25, "the bar does not follow: " + at.from(40, 10));
+    expect("------", frame(300, 400, false, false, ""), "the bar let go");
+    need(!at.held(), "the bar is still held");
+    String there = frame(300, 400, true, false, "");
+    need(there.startsWith("CD"), "a press on the log's text is the game's: " + there);
+    frame(300, 400, false, false, "");
+    int was = at.from(40, 10);
+    InputHelper.scrolledUp = true;
+    mouseX = 300;
+    mouseY = 400;
+    InputHelper.updateFirst();
+    need(!InputHelper.scrolledUp && at.from(40, 10) < was, "the wheel over the log reaches the game");
+    InputHelper.updateLast();
+    was = at.from(40, 10);
+    InputHelper.scrolledDown = true;
+    mouseX = 900;
+    InputHelper.updateFirst();
+    need(InputHelper.scrolledDown && at.from(40, 10) == was, "the wheel elsewhere does not reach the game");
+    InputHelper.updateLast();
+    // The panel gone (the main menu, the overlay off): its bar goes with it, held or not.
+    frame(500, 400, true, false, "");
+    need(at.held(), "the bar is not taken");
+    java.lang.reflect.Method gone = HudOverlay.class.getDeclaredMethod("controlsGone");
+    gone.setAccessible(true);
+    gone.invoke(null);
+    need(!at.held() && get(HudOverlay.class, "logBar") == null, "the bar outlives its panel");
+    frame(500, 400, false, false, "");
+    need(frame(500, 400, true, false, "").startsWith("CD"), "a press where the bar was is the game's");
+    frame(500, 400, false, false, "");
+    mouseX = 300;
+    InputHelper.scrolledUp = true;
+    InputHelper.updateFirst();
+    need(InputHelper.scrolledUp, "the wheel where no log scrolls does not reach the game");
+    InputHelper.updateLast();
+  }
+
   public static void main(String[] a) throws Exception {
     if (a.length > 0 && a[0].equals("render")) {
       render(a);
@@ -536,6 +641,8 @@ public class ControlCheck {
     layout();
     button();
     clicks();
+    logBar();
+    System.out.println("log panel: its bar held and the wheel over it kept from the game, elsewhere the game's");
     System.out.println("own hands: a move's press lands where it aims, under the panel too, and the player's mouse comes back; a move taken, late, not at all, thrown, or under the player's own click");
     System.out.println("control panel: its layout, its boxes and sliders, and the game's own updateFirst under a press on it: "
         + "nothing reaches the game, CommunicationMod's clicks do");

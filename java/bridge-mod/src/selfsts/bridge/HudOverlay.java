@@ -348,6 +348,8 @@ public class HudOverlay implements RenderSubscriber {
   @Override
   public void receiveRender(SpriteBatch sb) {
     controls = null;  // (set again where it is drawn: what is not on the screen takes no click)
+    logBar = null;
+    logFaint = false;
     if (broken) {
       return;
     }
@@ -367,6 +369,9 @@ public class HudOverlay implements RenderSubscriber {
       broken = true;
       System.err.println("selfsts hud: the overlay is off after " + e);
     } finally {
+      if (logBar == null) {
+        LOG_SCROLL.letGo();
+      }
       // The batch's colour and the tips' fonts as the game left them (the tips draw after us).
       sb.setColor(before);
       if (head != null && body != null) {
@@ -592,7 +597,7 @@ public class HudOverlay implements RenderSubscriber {
     logDrawn = 0;
     logBox = null;
     if (log != null) {
-      renderLog(sb, log, header, text);
+      renderLog(sb, log, header, text, advLines != null);
     }
     // On the left, under the log panel (or at the top where it is not drawn): the win-probability panel, the advisor's
     // below it. On the right: the HUD's text panel, the control panel, the deck panel's column below it.
@@ -635,6 +640,8 @@ public class HudOverlay implements RenderSubscriber {
 
   static void controlsGone() {
     controls = null;
+    logBar = null;
+    LOG_SCROLL.letGo();
   }
 
   /** The control panel off for the rest of the run (said once): the keys stay. */
@@ -650,6 +657,7 @@ public class HudOverlay implements RenderSubscriber {
   /** The slider the mouse held is let go where it is (its release was never seen). */
   static void controlsLetGo() {
     dragged = null;
+    LOG_SCROLL.letGo();
   }
 
   /** Whether the mouse at ({@code x}, {@code y}) is on the control panel. */
@@ -662,6 +670,15 @@ public class HudOverlay implements RenderSubscriber {
    * a slider is taken; a taken slider follows the mouse from stop to stop until the button is up.
    */
   static void controlsMouse(int x, int y, boolean began, boolean ended) {
+    LogBar b = logBar;
+    if (began && b != null && overLogBar(x, y) && !overControls(x, y)) {
+      LOG_SCROLL.take(b.top - y, b.track, b.high, b.total, b.shown);
+    } else if (b != null && LOG_SCROLL.held()) {
+      LOG_SCROLL.drag(b.top - y, b.track, b.high, b.total, b.shown);
+    }
+    if (ended) {
+      LOG_SCROLL.letGo();
+    }
     if (began) {
       ControlPanel.Item hit = controls == null ? null : ControlPanel.at(controls, x, y);
       dragged = hit != null && hit.live && hit.slider ? hit : null;
@@ -702,6 +719,88 @@ public class HudOverlay implements RenderSubscriber {
   /** How far the control panel is lit ({@link ControlPanel#light}), and when that was last reckoned. */
   private static float controlsLit;
   private static long controlsLitAt;
+
+  /** How far a panel on the left is lit, moved a frame at a time ({@link ControlPanel#light}). */
+  private static final class Lit {
+    float lit = 1.0F;
+    private long at;
+
+    void toward(boolean on) {
+      long now = System.nanoTime();
+      lit = ControlPanel.light(lit, on, (now - at) / 1.0e9F);
+      at = now;
+    }
+  }
+
+  /** The log panel's scroll bar as last drawn: what the mouse can take, or null (nothing to scroll, or a player is choosing under it). */
+  private static final class LogBar {
+    DeckPanel.Box box;
+    float x0;
+    float x1;
+    float top;
+    float track;
+    float high;
+    int total;
+    int shown;
+  }
+
+  private static final LogPanel.Scroll LOG_SCROLL = new LogPanel.Scroll();
+  private static LogBar logBar;
+  private long logTick;
+
+  /** Whether the mouse at ({@code x}, {@code y}) is on the log panel's scroll bar. */
+  static boolean overLogBar(int x, int y) {
+    LogBar b = logBar;
+    return b != null && x >= b.x0 && x <= b.x1 && y <= b.top && y >= b.top - b.track;
+  }
+
+  /** The wheel turned at ({@code x}, {@code y}): true when the log panel took it, and the game must not see it. */
+  static boolean logWheel(int x, int y, boolean up) {
+    LogBar b = logBar;
+    if (b == null || !under(x, y, b.box)) {
+      return false;
+    }
+    LOG_SCROLL.wheel(up, b.total, b.shown);
+    return true;
+  }
+
+  private static boolean under(int x, int y, DeckPanel.Box b) {
+    return x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h;
+  }
+
+  private final Lit logLit = new Lit();
+  private final Lit winLit = new Lit();
+  /** Whether the log panel is drawn transparent over a full screen in this frame. */
+  private boolean logFaint;
+
+  /** Whether the player opened a view of their own (the settings, a pile of cards): nothing of the log's belongs on it. */
+  private static boolean ownView() {
+    if (!AbstractDungeon.isScreenUp || AbstractDungeon.screen == null) {
+      return false;
+    }
+    switch (AbstractDungeon.screen) {
+      case SETTINGS:
+      case INPUT_SETTINGS:
+      case MASTER_DECK_VIEW:
+      case GAME_DECK_VIEW:
+      case DISCARD_VIEW:
+      case EXHAUST_VIEW:
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  /** Whether a campfire's options are out: no screen of the game's, and the first of them stands under the log panel. */
+  private static boolean atCampfire() {
+    AbstractRoom room = CardCrawlGame.dungeon == null || AbstractDungeon.getCurrMapNode() == null ? null : AbstractDungeon.getCurrRoom();
+    return room instanceof com.megacrit.cardcrawl.rooms.RestRoom && room.phase != AbstractRoom.RoomPhase.COMPLETE;
+  }
+
+  /** Whether the mouse is in the box. */
+  private static boolean under(float x, float y, float w, float h) {
+    return InputHelper.mX >= x && InputHelper.mX <= x + w && InputHelper.mY >= y && InputHelper.mY <= y + h;
+  }
 
   /** The control panel ({@link ControlPanel#layout}) at the window's right edge, its top at {@code anchor}; its bottom. */
   private float renderControls(SpriteBatch sb, ControlPanel.State st, BitmapFont header, BitmapFont body, float anchor) {
@@ -892,55 +991,107 @@ public class HudOverlay implements RenderSubscriber {
    * a title line, then the last rooms' lines in three columns (the floor, the room, what happened) and, where the
    * agent tells it, a fourth at the right (the win probability at the floor's end and its change: version 17), the
    * newest floor's at full strength and the older ones dimmer. Not drawn over a full screen (the map, a reward, the shop,
-   * a card grid: it would cover what is being chosen) unless the payload says so. In a fight that surrounds the
+   * a card grid: it would cover what is being chosen) unless the payload says so, or asks for it {@code faint}: transparent
+   * there and at a campfire's options until the mouse is on it while the network plays, as the control panel is (version 35;
+   * the user tried it, 2027-01-01, and kept it hidden; off by default), still not over the player's own views, nor where the
+   * advisor's lines are ({@code lines}), which need its place. In a fight that surrounds the
    * player it stands over the monster on the left (version 16; until then it was not drawn there: the user, 2026-11-19,
    * "it's actually fine to show the whole thing. After all, it could be toggled easily with `L`").
    */
-  private void renderLog(SpriteBatch sb, LogPanel lp, BitmapFont header, BitmapFont text) {
-    if (AbstractDungeon.isScreenUp && !lp.onScreens) {
+  private void renderLog(SpriteBatch sb, LogPanel lp, BitmapFont header, BitmapFont text, boolean lines) {
+    boolean screen = AbstractDungeon.isScreenUp && !lp.onScreens;
+    if (screen && (!lp.faint || lines || ownView())) {
       return;
     }
+    boolean rest = screen || (lp.faint && atCampfire());
+    logFaint = screen;
     float s = Settings.scale;
     float k = s * FONT_SCALE;
-    float padX = 20.0F * k;
+    float padX = 30.0F * k;  // (the frame's inner edge is at about 17: at 20 the floors and the changes touched it)
     float gap = 12.0F * k;
     float lineH = 25.0F * k;
     float titleH = lp.title == null ? 0.0F : 31.0F * k;
     final BitmapFont font = text;
-    lp.layout(t -> FontHelper.getWidth(font, drawable(font, t), 1.0F), Math.min(lp.width * k, Settings.WIDTH * 0.48F), padX, gap, k);
+    float panelW = Math.min(lp.width * k, Settings.WIDTH * 0.48F);
+    float gutter = 16.0F * k;  // (the scroll bar's, between the text and the frame, whether there is something to scroll or not)
+    lp.layout(t -> FontHelper.getWidth(font, drawable(font, t), 1.0F), panelW - gutter, padX, gap, k, Advisor.hintsShown);
     if (lp.drawn.isEmpty()) {
       return;
     }
+    int total = lp.drawn.size();
+    List<LogPanel.Drawn> shown = lp.view(LOG_SCROLL.from(total, lp.maxLines));
     String hint = "   " + Advisor.logKeyName + Words.now().hide;
     float titleW = lp.title == null ? 0.0F
         : FontHelper.getWidth(header, drawable(header, Words.now().title(lp.title)), 1.0F) + FontHelper.getWidth(text, hint, 1.0F);
     float winCol = lp.winW > 0.0F ? gap + lp.winW + lp.winGap + lp.changeW : 0.0F;
-    float w = 2.0F * padX + Math.max(titleW, lp.floorW + gap + lp.roomW + gap + lp.textW + winCol);
-    float h = 16.0F * k + titleH + lp.drawn.size() * lineH + 12.0F * k;
+    // Always as wide as it may be, whatever its lines hold: it does not move as rooms come and go (the user, 2027-01-01). More only for a
+    // word longer than a line.
+    float w = Math.max(panelW, 2.0F * padX + gutter + Math.max(titleW, lp.floorW + gap + lp.roomW + gap + lp.textW + winCol));
+    float h = 16.0F * k + titleH + shown.size() * lineH + 12.0F * k;
     float x = 24.0F * s;
     float top = lp.y >= 0.0F ? Settings.HEIGHT * Math.min(1.0F, lp.y)
         : Math.min(Settings.HEIGHT * 0.85F, Settings.HEIGHT - 160.0F * s);
     float y = top - h;
     logBox = new DeckPanel.Box(x, y, w, h);
+    // (Not under a player's mouse while they choose: it would hide the card they are about to take.)
+    boolean ours = Advisor.autoplay || !(AbstractDungeon.isScreenUp || atCampfire());
+    boolean over = ours && under(x, y, w, h);
+    logLit.toward(!rest || over);
+    long tick = System.nanoTime();
+    LOG_SCROLL.tick(over, Math.min(1.0F, (tick - logTick) / 1.0e9F));
+    logTick = tick;
+    float alpha = ControlPanel.box(logLit.lit, false);
+    float ink = ControlPanel.ink(logLit.lit, false);
     float edge = Math.min(32.0F * s, h / 2.0F);
-    sb.setColor(0.0F, 0.0F, 0.0F, 0.85F * 0.5F);
+    sb.setColor(0.0F, 0.0F, 0.0F, alpha * 0.5F);
     drawBox(sb, x + 9.0F * s, y - 14.0F * s, w, h, edge);
-    sb.setColor(1.0F, 1.0F, 1.0F, 0.85F);
+    sb.setColor(1.0F, 1.0F, 1.0F, alpha);
     drawBox(sb, x, y, w, h, edge);
     float ty = top - 16.0F * k;
     if (lp.title != null) {
       scratch.set(Settings.GOLD_COLOR);
+      scratch.a = ink;
       String title = drawable(header, Words.now().title(lp.title));
       FontHelper.renderFontLeftTopAligned(sb, header, title, x + padX, ty, scratch);
       scratch.set(DIM);
-      FontHelper.renderFontLeftTopAligned(sb, text, hint, x + padX + FontHelper.getWidth(header, title, 1.0F), ty, scratch);
+      scratch.a *= ink;
+      // (At the right, over the scroll bar, as the control panel has its own: the user, 2027-01-01.)
+      FontHelper.renderFontRightTopAligned(sb, text, hint.trim(), x + w - 21.0F * k, ty, scratch);
       ty -= titleH;
     }
-    logDrawn = lp.drawn.size();
+    logDrawn = shown.size();
+    LogBar bar = null;
+    if (ours && total > lp.maxLines && !ControlClicks.broken()) {
+      // The game's own scroll bar (J:screens/mainMenu/ScrollBar.java, renderTrack and renderCursor: 54 wide, the gem 38 by 60, its
+      // end caps showing 22), smaller: beside the lines, the gem where they stand in the run.
+      float u = 22.0F * k / 54.0F;
+      float cap = 54.0F * u;
+      float gemW = 38.0F * u;
+      float gemH = 60.0F * u;
+      float mid = x + w - 31.0F * k;
+      float y1 = ty + 2.0F * k - 22.0F * u;
+      float y0 = ty - shown.size() * lineH + 22.0F * u;
+      bar = new LogBar();
+      bar.box = logBox;
+      bar.x0 = mid - cap / 2.0F;
+      bar.x1 = mid + cap / 2.0F;
+      bar.top = y1 + gemH / 4.0F;
+      bar.track = y1 - y0 + gemH / 2.0F;
+      bar.high = gemH;
+      bar.total = total;
+      bar.shown = lp.maxLines;
+      sb.setColor(1.0F, 1.0F, 1.0F, ink);
+      sb.draw(ImageMaster.SCROLL_BAR_MIDDLE, bar.x0, y0, cap, y1 - y0);
+      sb.draw(ImageMaster.SCROLL_BAR_TOP, bar.x0, y1, cap, cap);
+      sb.draw(ImageMaster.SCROLL_BAR_BOTTOM, bar.x0, y0 - cap, cap, cap);
+      sb.draw(ImageMaster.SCROLL_BAR_TRAIN, mid - gemW / 2.0F, bar.top - LOG_SCROLL.thumbAt(bar.track, gemH, total, lp.maxLines) - gemH, gemW, gemH);
+      sb.setColor(Color.WHITE);
+    }
+    logBar = bar;
     float roomX = x + padX + lp.floorW + gap;
     float textX = roomX + lp.roomW + gap;
-    for (LogPanel.Drawn d : lp.drawn) {
-      float a = d.fresh ? 1.0F : 0.62F;
+    for (LogPanel.Drawn d : shown) {
+      float a = ink * (d.fresh ? 1.0F : 0.62F);
       if (d.floor != null) {
         scratch.set(Settings.CREAM_COLOR);  // (gold is what was chosen: the floor and the room are plain for every room)
         scratch.a = a;
@@ -962,7 +1113,7 @@ public class HudOverlay implements RenderSubscriber {
       if (d.win != null) {
         // The win probability at the floor's end, and its change in the gain's or the loss's colour: a column at the
         // panel's right, the values' right edges in line.
-        float right = x + w - padX;
+        float right = x + w - padX - gutter;
         scratch.set(Settings.CREAM_COLOR);
         scratch.a = a;
         FontHelper.renderFontRightTopAligned(sb, text, d.win, right - lp.changeW - lp.winGap, ty, scratch);
@@ -1289,14 +1440,18 @@ public class HudOverlay implements RenderSubscriber {
     float right = 24.0F * s + w;
     float top = clearOfIntents(right - w, anchor, w, h, 8.0F * s);
     WPanel.Layout l = wp.layout(right, top, k);
-    float alpha = stale ? 0.45F : 0.85F;
+    // (Under a log panel that is transparent over a full screen it is so too, except at the map, where the value is told.)
+    winLit.toward(!logFaint || AbstractDungeon.screen == AbstractDungeon.CurrentScreen.MAP
+        || (Advisor.autoplay && under(l.x, l.y, l.w, l.h)));
+    float ink = ControlPanel.ink(winLit.lit, false);
+    float alpha = Math.min(stale ? 0.45F : 0.85F, ControlPanel.box(winLit.lit, false));
     float edge = Math.min(32.0F * s, l.h / 2.0F);
     sb.setColor(0.0F, 0.0F, 0.0F, alpha * 0.5F);
     drawBox(sb, l.x + 9.0F * s, l.y - 14.0F * s, l.w, l.h, edge);
     sb.setColor(1.0F, 1.0F, 1.0F, alpha);
     drawBox(sb, l.x, l.y, l.w, l.h, edge);
 
-    float a = stale ? 0.7F : 1.0F;
+    float a = ink * (stale ? 0.7F : 1.0F);
     scratch.set(stale ? DIM : Settings.CREAM_COLOR);
     scratch.a = a;
     String lab = Words.now().title(wp.label) + " ";

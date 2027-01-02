@@ -1,4 +1,4 @@
-"""Launches the real game through ModTheSpire with BaseMod and CommunicationMod, runs one job of
+"""Launches the real game through ModTheSpire with BaseMod and our own mod, runs one job of
 the agent in it, and closes the game when the agent writes its result.
 
     uv run python -m sts_bridge.launch --mode shadow --seed 1A2B3C [--ascension 0] [--policy random]
@@ -463,6 +463,12 @@ def command_path(path: str | Path) -> str:
     return s
 
 
+def agent_argv(job: Path, python: str | None = None) -> list[str]:
+    """`agent_command` as the list our own mod starts (``-Dselfsts.agent``: a file with it as JSON): a path may hold a space."""
+    agent = [str(python or sys.executable), "-m", "sts_bridge.agent", str(job)]
+    return ["/usr/bin/arch", "-arm64", *agent] if sys.platform == "darwin" and platform.machine() == "arm64" else agent
+
+
 def agent_command(job: Path, python: str | None = None) -> str:
     """The agent's command line, which CommunicationMod runs from the game's JVM (`gamedir.prepare` writes it into the
     mod's config), its two paths written by `command_path`. On Apple silicon the game's Java 8 is x86_64 (run by
@@ -565,8 +571,8 @@ LAUNCH_CLASS = "selfsts.launch.Launch"
 
 def jvm_command(files: gamedir.GameFiles, game: Path, overlay_port: int | None, open_portal: bool = False,
                 autoplay: bool = True, rng_fix: bool = False, continue_save: bool = False, hints: bool = True,
-                panels: dict | None = None, animation_speed: float = 1.0, watch: bool = False,
-                own_hands: bool = False, quick_logging: Path | None = None) -> list[str]:
+                panels: dict | None = None, animation_speed: float = 1.0, watch: bool = False, say: bool = False,
+                own_hands: bool = False, quick_logging: Path | None = None, agent_file: Path | None = None) -> list[str]:
     """The game's JVM command: the game's own Java by its path, ModTheSpire's jar and the launcher's on the class path,
     and the launcher (`LAUNCH_CLASS`) told where the game's jar and the game folder's ``mods/`` are: it sets
     ModTheSpire's ``Loader.STS_JAR`` and ``Loader.MOD_DIR`` and calls ``Loader.main`` with the arguments after
@@ -598,7 +604,9 @@ def jvm_command(files: gamedir.GameFiles, game: Path, overlay_port: int | None, 
         *([] if hints else ["-Dselfsts.hints=off"]),
         *(f"-Dselfsts.{k}={'on' if shown else 'off'}" for k, shown in (panels or {}).items()),
         *(["-Dselfsts.watch=on"] if watch else []),
+        *(["-Dselfsts.say=beside"] if say else []),
         *(["-Dselfsts.hands=own"] if own_hands else []),
+        *([f"-Dselfsts.agent={jvm_path(agent_file)}"] if agent_file else []),
         *([f"-Dselfsts.animation.speed={animation_speed}"] if animation_speed != 1.0 else []),
         *([f"-Dlog4j.configurationFile={quick_logging.absolute().as_uri()}"] if quick_logging else []),
         *([CONTINUE_PROPERTY] if continue_save else []),
@@ -612,7 +620,7 @@ def jvm_command(files: gamedir.GameFiles, game: Path, overlay_port: int | None, 
         "--",
         "--skip-intro",
         "--mods",
-        "basemod,CommunicationMod,selfstsbridge" + (",rngFix" if rng_fix else ""),  # (--rng-fix: the RNG Fix mod)
+        "basemod," + ("" if agent_file else "CommunicationMod,") + "selfstsbridge" + (",rngFix" if rng_fix else ""),  # (--rng-fix: the RNG Fix mod)
     ]
 
 
@@ -942,6 +950,12 @@ def _actions(spec: str | None) -> list[int]:
     return [int(a) for a in (v["actions"] if isinstance(v, dict) else v)]
 
 
+# What a run says that ended before the game's first word to the agent (the user, 2027-01-02: no second start by itself; a line anybody can act on,
+# or hand to whoever helps them).
+WAY_BACK = ("[launch] the game never reached the bot. If this happens again, play through CommunicationMod, as before version 2.2: add "
+            "--bridge communicationmod to the same command (CommunicationMod 1.2.1 has to be installed, and setup_game.py run again after that)")
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """The command line, with the run's mode resolved: ``stop`` (``none``, the whole run, unless
     ``--act1``), ``final_act`` (unless ``--act3-only``), the timeout's default, ``rng_fix`` (`resolve_rng_fix`;
@@ -1002,7 +1016,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                          "(P, --advise); with --keep-open the launch ends and the game stays")
     ap.add_argument("--keep-open", action="store_true", help="leave the game running after the result")
     ap.add_argument("--verbose-game-log", action="store_true",
-                    help="CommunicationMod logs every message it sends and receives into game.log (its 'verbose' option; "
+                    help="with --bridge communicationmod: it logs every message it sends and receives into game.log (its 'verbose' option; "
                          "off by default since 2026-12-05). For a short diagnosis only: the mod loader keeps the whole "
                          "log in the game's memory, and about 168 MB of it exhausts the game's 1 GB. A run you play "
                          "yourself (--advise, P) gets there in under half an hour, then the game freezes or dies. "
@@ -1145,14 +1159,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                     help="show what the network would do on the cards, while you play and before its own moves; --no-hints starts "
                          "without them, so only the win probability is left (no spoilers: try --advise --no-hints). The T key "
                          "in the game window hides and shows them")
-    ap.add_argument("--bridge", choices=["communicationmod", "direct"], default="communicationmod",
-                    help="who makes the network's moves in the game: CommunicationMod (the default), or direct, Direct Play: our own "
-                         "mod, each move held against the whole state of the game (experimental; CommunicationMod stays installed)")
+    ap.add_argument("--bridge", choices=["direct", "communicationmod"], default="direct",
+                    help="what connects the network and the game: direct (the default), our own mod alone, each move held against the whole "
+                         "state of the game; or communicationmod, the way before version 2.2, for where the other does not start "
+                         "(CommunicationMod 1.2.1 has to be installed)")
     ap.add_argument("--fast-start", action=argparse.BooleanOptionalAction, default=None,
                     help="start the game without its logging library's search through the whole game file, and from the classes ModTheSpire "
                          "patched at the last start while the game, the mods and their settings are the same (--no-fast-start: neither, the "
-                         "start as the game and ModTheSpire have it). On Windows the second part only where --fast-start is given: it has "
-                         "not been seen there yet")
+                         "start as the game and ModTheSpire have it)")
+    ap.add_argument("--pipe", action="store_true", help=argparse.SUPPRESS)  # (--bridge direct's name while it was being built)
+    ap.add_argument("--say-beside", action="store_true",
+                    help=argparse.SUPPRESS)  # (a test: our mod's own message beside each of CommunicationMod's, which then speaks; 66 KB each)
     ap.add_argument("--watch", action=argparse.BooleanOptionalAction, default=True,
                     help="the bridge mod works out by itself where the game stands and what is legal there, and the run's "
                          "watch.ndjson holds it against the engine (sts_bridge.watch prints it; the bridge mod's version 32; it "
@@ -1182,6 +1199,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                          "waits longer tells a reply that comes a little later from a moment the mod never answers at; "
                          "each line of recover_check.ndjson says how many polls its reply took")
     args = ap.parse_args(argv)
+    if args.pipe:
+        args.bridge = "direct"
+    args.pipe = args.bridge == "direct" and not args.say_beside  # (our own mod starts the agent and carries the lines)
     if args.resume == PICK:
         args = picked(ap, args)
     resume_error = resume_refusal(args)
@@ -1272,6 +1292,11 @@ def delays(delay: float | None, macro: float | None, kept: dict) -> tuple[float,
 
 
 def main(argv: list[str] | None = None) -> int:
+    for s in (sys.stdout, sys.stderr):
+        # (On Windows a console takes every letter, but a file or a pipe only those of the system's code page: a path it does not hold, in a
+        # message, ended the launch with a UnicodeEncodeError in place of the message.)
+        if hasattr(s, "reconfigure"):
+            s.reconfigure(errors="backslashreplace")
     args = parse_args(argv)
     if args.rng_fix_recorded:
         print(f"[launch] the RNG Fix mod on: the run resumed played with it (its job.json); {RNG_FIX_OPT_OUT}", flush=True)
@@ -1443,6 +1468,8 @@ def main(argv: list[str] | None = None) -> int:
         job["open_portal"] = True  # the JVM opens Secret Portal's gate (agent.run_shadow logs an older jar)
     if args.bridge == "direct":
         job["own_hands"] = True
+        if args.pipe:
+            job["pipe"] = True  # (our own mod starts the agent and carries the lines: `say.Ours`)
     if args.show_packs and args.policy == "net":
         job["show_packs"] = True  # (`sts_bridge.packs`)
     if args.rng_fix:
@@ -1483,6 +1510,8 @@ def main(argv: list[str] | None = None) -> int:
         job["advisor"] = True  # sts_bridge.advisor; left out under --no-advisor, the bridge as before
         job["advisor_port"] = port
         job["advisor_style"] = str(root / ADVISOR_STYLE)
+        if args.language != "eng":
+            job["language"] = args.language  # (the panels' own words: `names.words`)
         if kept_file is not None:
             job["controls_file"] = str(kept_file)  # (`advisor.Kept`: what the player sets in the game window)
     if w_model:
@@ -1517,8 +1546,6 @@ def main(argv: list[str] | None = None) -> int:
             args.recover_check = args.recover_adopt_every = 0
             for k in ("recover", "recover_check", "recover_adopt_every", "canon_port"):
                 job.pop(k, None)
-    (out / "job.json").write_text(json.dumps(job, indent=2) + "\n")
-
     # Where the game's files are (`gamedir.game_files`: game.json, else a development checkout's ext-tools/), with a
     # development checkout's own game directory and bridge mod jar (SELFSTS_GAME_DIR, SELFSTS_MOD_JAR,
     # SELFSTS_LAUNCH_JAR): a worktree tries a mod build without touching the installed jar or a game the main checkout runs.
@@ -1527,6 +1554,9 @@ def main(argv: list[str] | None = None) -> int:
     except SystemExit as e:
         print(f"[launch] {e}", flush=True)
         return 2
+    if advisor:
+        job["game_jar"] = str(files.game_jar)  # (the game's own names, read where they are: `names.Names`)
+    (out / "job.json").write_text(json.dumps(job, indent=2) + "\n")
     game = files.game_dir
     mod_jar = files.bridge_mod if os.environ.get("SELFSTS_MOD_JAR") else None
     if resume is not None:
@@ -1553,10 +1583,10 @@ def main(argv: list[str] | None = None) -> int:
             return 2
     agent_python = job.get("search_python")  # (--search full, lite: the interpreter that has torch; None: this one)
     spaced = spaced_path(agent_python or sys.executable, out / "job.json")
-    if spaced:
+    if spaced and not args.pipe:  # (CommunicationMod splits its command at spaces; our own mod is given a list, `agent_argv`)
         print(f"[launch] {spaced_message(spaced)}", flush=True)
         return 2
-    agent = agent_command(out / "job.json", agent_python)
+    agent = "" if args.pipe else agent_command(out / "job.json", agent_python)
     ready = ""
     if (name := job.get("search")) in networks.SEARCHES:
         # The search built before the game starts, as the agent will build it (`search_torch.check`, in the search's
@@ -1574,7 +1604,12 @@ def main(argv: list[str] | None = None) -> int:
                             mod_jar=mod_jar, window=pinned if args.window == "default" else args.window,
                             verbose=args.verbose_game_log, rng_fix=args.rng_fix,
                             screen_shake=args.turn_on_screen_shake, **({"fullscreen": True} if args.fullscreen else {}),
-                            **({"language": args.language} if args.language != "eng" else {}))
+                            **({"language": args.language} if args.language != "eng" else {}), **({"alone": True} if args.pipe else {}))
+    agent_file = None
+    if args.pipe:
+        agent_file = game / "agent.json"
+        game.mkdir(parents=True, exist_ok=True)
+        agent_file.write_text(json.dumps(agent_argv(out / "job.json", agent_python)) + "\n", encoding="utf-8")
     if resume is not None:
         # (After `prepare` emptied saves/: the name the game reads for the save's class, slot 0.)
         saves.place(resume["raw"], game, resume["facts"]["class"])
@@ -1589,7 +1624,9 @@ def main(argv: list[str] | None = None) -> int:
                           **({"continue_save": True} if resume is not None else {}), **({} if args.hints else {"hints": False}),
                           panels={k: kept[k] for k in ("log", "deck") if k in kept} if advisor else None,
                           **({"watch": True} if args.watch and args.mode == "shadow" else {}),
+                          **({"say": True} if args.say_beside else {}),
                           **({"own_hands": True} if args.bridge == "direct" else {}),
+                          **({"agent_file": agent_file} if agent_file else {}),
                           **({"quick_logging": quick} if quick else {}),
                           **({"animation_speed": args.animation_speed} if args.animation_speed != 1.0 else {}))
         if canon:
@@ -1621,7 +1658,7 @@ def main(argv: list[str] | None = None) -> int:
           f"{', the hints hidden' if advisor and not args.hints else ''}"
           f"{f', a pace of {args.delay:g} s in fights and {args.macro_delay:g} s out of them' if args.delay or args.macro_delay else ''}"
           f"{', full screen' if args.fullscreen else ''}"
-          f"{', Direct Play (our own mod makes the moves)' if args.bridge == 'direct' else ''}"
+          f"{'' if args.bridge == 'direct' else ', through CommunicationMod'}"
           f"{', the recovery after losing track on' + (' under autoplay too' if recovery == 'always' else '') if recovery else ''}"
           f"{f', the mod state checked every {args.recover_check} decisions' if args.recover_check else ''}"
           f"{f', the mod state adopted every {args.recover_adopt_every} decisions' if args.recover_adopt_every else ''}"
@@ -1636,7 +1673,7 @@ def main(argv: list[str] | None = None) -> int:
 
     checkpoints = Checkpoints(game / "saves", out / "saves", inherited=inherited_checkpoints(resume, out / "saves")).start()
     # The patched classes of the last start with the same game and mods (`sts_bridge.startup`), else ModTheSpire's own way.
-    keep = args.fast_start if args.fast_start is not None else not gamedir.windows()
+    keep = args.fast_start is not False
     classes = startup.ready(files, game, cmd, LAUNCH_CLASS, env, jvm_path) if keep else None
     if classes is not None and classes.why:
         print(f"[launch] the game starts ModTheSpire's way: {classes.why}", flush=True)
@@ -1715,9 +1752,19 @@ def main(argv: list[str] | None = None) -> int:
             time.sleep(0.5)
     finally:
         agent_log.poll()
+        # (The game's own end, before this launch closes it: a player who closed it, or an agent that stopped with a reason of its own, is no
+        # fault of the connection's. That the game closed its line is no reason of its own: a crash before the first word leaves that.)
+        try:
+            reason = str(json.loads(result_path.read_text(encoding="utf-8")).get("why"))
+        except (OSError, ValueError, AttributeError):
+            reason = ""
+        unheard = args.pipe and not (out / startup.HEARD).exists() and (not reason or reason.startswith("the game closed stdin")) \
+            and proc.poll() not in startup.BY_HAND
         if not args.keep_open and proc.poll() is None:
             stop_game(proc)
         checkpoints.stop()
+    if unheard:
+        print(WAY_BACK, flush=True)
     if args.summary:
         try:
             from . import summary

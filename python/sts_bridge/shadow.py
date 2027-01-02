@@ -276,14 +276,14 @@ class Shadow:
         then one the mask leaves out (`step`'s ``unmasked``)."""
         return network_mask(self.env, self._obs["mask"][0])
 
-    def cap_name(self) -> str | None:
+    def cap_name(self, say=str) -> str | None:
         """The play cap that binds at the current decision, in words for the advisor's display, or None."""
         if not self.env.play_capped():
             return None
         hard = int(self.cfg.get("turn_card_plays") or 0)
         if hard and len(self.replica_state()["am"]["cards_played_this_turn"]) >= hard:
-            return f"{hard}-card limit"
-        return f"{self.cfg['invincible_turn_plays']}-card Heart limit"
+            return say("{}-card limit").format(hard)
+        return say("{}-card Heart limit").format(self.cfg["invincible_turn_plays"])
 
     def ruled(self) -> int | None:
         """The one action a rule of the network's leaves at the current decision, else None: END_TURN where a play cap binds,
@@ -464,6 +464,24 @@ class Shadow:
             if armed and env.tail_cut() != {"left": None, "cut": True}:
                 raise RuntimeError(f"the rebuilt env's action {j} did not end a fight under its tail cut")
         return env
+
+    def take_back(self) -> None:
+        """The last action undone: one of the network's own of whose inputs the replica has applied none, which never reached the real game (the
+        player moved first). The env stands at the replica's decision again. Raises, and changes nothing, where it cannot be."""
+        if not self.actions:
+            raise RuntimeError("no action since the last adoption")
+        action = self.actions.pop()
+        how = self.unmasked.pop(len(self.actions), None)
+        try:
+            env = self._replay(self.unseeded_overrides)
+            if env.inputs() != self.env.inputs()[: self.replica.step]:
+                raise RuntimeError(f"without action {action} the env's inputs are not the replica's {self.replica.step}")
+        except BaseException:
+            if how is not None:
+                self.unmasked[len(self.actions)] = how
+            self.actions.append(action)
+            raise
+        self.use_env(env, self.unseeded_overrides)
 
     def use_env(self, env: EnvEpisode, overrides: list[tuple[int, int]]) -> None:
         """Adopts ``env`` (`rebuild_env`'s, under ``overrides``): its inputs past the replica's

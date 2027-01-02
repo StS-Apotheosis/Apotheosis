@@ -8,6 +8,7 @@ agent's log panel.
 
 from __future__ import annotations
 
+from .names import english
 from .summary import campfire
 
 MAX_LABEL = 26  # characters of one label
@@ -40,11 +41,11 @@ def _target(gs: dict, t: int) -> str:
     return f" > {_name(m)}" if m else ""
 
 
-def _map_node(ss: dict, k: int) -> str:
+def _map_node(ss: dict, k: int, say=english) -> str:
     if ss.get("boss_available"):
-        return "Boss"
+        return say("Boss")
     node = _at(ss.get("next_nodes"), k) or {}
-    name = MAP_SYMBOLS.get(node.get("symbol"), clean(node.get("symbol") or "Node"))
+    name = say(MAP_SYMBOLS.get(node.get("symbol"), clean(node.get("symbol") or "Node")))
     x = node.get("x")
     xs = sorted({n["x"] for n in ss.get("next_nodes") or [] if n.get("x") is not None})
     if x is None or len(xs) < 2:
@@ -52,21 +53,22 @@ def _map_node(ss: dict, k: int) -> str:
     # The path's place among those that can be taken, by where the map draws them (public issue #17: "left" said
     # which way from the current node, not which of three rooms side by side); the game's own order is left as it is.
     n = xs.index(x) + 1
-    return f"{name} ({n}{ {1: 'st', 2: 'nd', 3: 'rd'}.get(n, 'th')} from left)"
+    nth = f"{n}{ {1: 'st', 2: 'nd', 3: 'rd'}.get(n, 'th')}" if say is english else n
+    return say("{} ({} from left)").format(name, nth)
 
 
-def _reward(item: dict) -> str:
+def _reward(item: dict, say=english) -> str:
     t = item.get("reward_type", "")
     if t in ("GOLD", "STOLEN_GOLD"):
-        return f"{item.get('gold', '?')} gold"
+        return say("{} gold").format(item.get("gold", "?"))
     if t == "RELIC":
         return _name(item.get("relic"))
     if t == "POTION":
         return _name(item.get("potion"))
-    return REWARDS.get(t, clean(t.replace("_", " ").title()))
+    return say(REWARDS.get(t, clean(t.replace("_", " ").title())))
 
 
-def _shop_item(slot: int, eng: dict, ss: dict) -> str:
+def _shop_item(slot: int, eng: dict, ss: dict, say=english) -> str:
     sh = eng["ui"]["shop"]
     n_cards = len(sh["colored_cards"]) + len(sh["colorless_cards"])
     n_relics, n_potions = len(sh["relics"]), len(sh["potions"])
@@ -77,24 +79,24 @@ def _shop_item(slot: int, eng: dict, ss: dict) -> str:
     elif slot < n_cards + n_relics + n_potions:
         item = _at(ss.get("potions"), slot - n_cards - n_relics)
     else:
-        return "Remove a card"
+        return say("Remove a card")
     if not item:
         return f"Shop item {slot}"
     price = item.get("price")
     return _name(item) + (f" ({price}g)" if price is not None else "")
 
 
-def describe(inp: str, kind: str, gs: dict, eng=None) -> str:
+def describe(inp: str, kind: str, gs: dict, eng=None, say=english) -> str:
     """The label of engine input ``inp`` at the replica's decision ``kind``, the game showing
     ``gs`` (CommunicationMod's ``game_state``); ``eng`` (the canonical state, or a function giving
-    it) is read at the shop only. Falls back to the input itself, never raises."""
+    it) is read at the shop only; ``say``: our own words in the game's language (`names.words`). Falls back to the input itself, never raises."""
     try:
-        return _describe(inp, kind, gs or {}, eng)
+        return _describe(inp, kind, gs or {}, eng, say)
     except Exception:  # noqa: BLE001 - a label must never stop the bridge
         return clean(inp)
 
 
-def _describe(inp: str, kind: str, gs: dict, eng) -> str:
+def _describe(inp: str, kind: str, gs: dict, eng, say=english) -> str:
     from .translate import to_command
 
     tok = inp.split()
@@ -102,7 +104,7 @@ def _describe(inp: str, kind: str, gs: dict, eng) -> str:
     cs = gs.get("combat_state") or {}
     ss = gs.get("screen_state") or {}
     if verb == "end":
-        return "End turn"
+        return say("End turn")
     if verb == "play":
         name = _name(_at(cs.get("hand"), int(tok[1])), "Card")
         return name + ("" if tok[2] == "tn" else _target(gs, int(tok[2][1:])))
@@ -110,11 +112,11 @@ def _describe(inp: str, kind: str, gs: dict, eng) -> str:
         name = _name(_at(gs.get("potions"), int(tok[1])), "Potion")
         return name + ("" if tok[2] == "tn" else _target(gs, int(tok[2][1:])))
     if verb == "discard_potion":
-        return "Discard " + _name(_at(gs.get("potions"), int(tok[1])), "potion")
+        return say("Discard {}").format(_name(_at(gs.get("potions"), int(tok[1])), "potion"))
     if verb == "confirm":
-        return "Confirm" if kind in ("HAND_SELECT", "GRID_SELECT", "DECK_SELECT") else "Proceed"
+        return say("Confirm") if kind in ("HAND_SELECT", "GRID_SELECT", "DECK_SELECT") else say("Proceed")
     if verb == "skip":
-        return {"HAND_SELECT": "Cancel", "GRID_SELECT": "Cancel", "DECK_SELECT": "Cancel", "SHOP": "Leave"}.get(kind, "Skip")
+        return say({"HAND_SELECT": "Cancel", "GRID_SELECT": "Cancel", "DECK_SELECT": "Cancel", "SHOP": "Leave"}.get(kind, "Skip"))
     if verb == "pick":
         i = int(tok[2])
         if tok[1] == "hand":
@@ -125,26 +127,26 @@ def _describe(inp: str, kind: str, gs: dict, eng) -> str:
     st = gs.get("screen_type")
     i = int(tok[1])
     if kind == "MATCH_GAME":
-        return "Flip a card"
+        return say("Flip a card")
     if kind == "SHOP" and st == "SHOP_SCREEN":
-        return _shop_item(i, eng() if callable(eng) else eng, ss)
+        return _shop_item(i, eng() if callable(eng) else eng, ss, say)
     cmd = to_command(inp, kind, eng if not callable(eng) else None, gs) if kind != "SHOP" else f"choose {i}"
     k = int(cmd.split()[1]) if cmd.startswith("choose ") else i
     if st == "MAP":
-        return _map_node(ss, k)
+        return _map_node(ss, k, say)
     if st == "CARD_REWARD":
         card = _at(ss.get("cards"), k)
-        return ("Take " + _name(card)) if card else "Singing Bowl"
+        return say("Take {}").format(_name(card)) if card else say("Singing Bowl")
     if st == "COMBAT_REWARD":
-        return _reward(_at(ss.get("rewards"), k) or {})
+        return _reward(_at(ss.get("rewards"), k) or {}, say)
     if st == "BOSS_REWARD":
         return _name(_at(ss.get("relics"), k), "Boss relic")
     if st == "SHOP_ROOM":
-        return "Open the shop"
+        return say("Open the shop")
     if st == "REST":
-        return clean(campfire(gs, _at(ss.get("rest_options"), k) or "Campfire"))
+        return clean(campfire(gs, _at(ss.get("rest_options"), k) or say("Campfire")))
     if st == "CHEST":
-        return "Open the chest"
+        return say("Open the chest")
     if st == "EVENT":
         for o in ss.get("options") or []:
             if o.get("choice_index") == k:

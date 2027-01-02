@@ -139,11 +139,15 @@ def unsettled(folder: Path, made_from: dict) -> bool:
     return len(last) == UNSETTLED and not any(last)
 
 
+# How a game ends that a player ended: its window closed, or by force (a signal).
+BY_HAND = (0, -15, -9, -2)
+
+
 def failed(rc: int | None, heard: bool, seconds: float) -> str | None:
     """Why a start from the kept classes has to be begun again ModTheSpire's way, or None: it ended by itself with an error (``rc``: `Kept`'s
     own two codes, or the Java's) or hangs, and the game was never heard of (``heard``: its first message). A player who closes the window
     ends it with 0, one who ends it by force with a signal: no failures."""
-    if heard or rc in (0, -15, -9, -2):
+    if heard or rc in BY_HAND:
         return None
     if rc is not None:
         return f"the last start from the kept classes failed before the game was there (rc {rc})"

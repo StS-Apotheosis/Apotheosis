@@ -351,6 +351,7 @@ import torch.utils.checkpoint
 from torch import nn
 from torch.optim.optimizer import register_optimizer_step_post_hook
 
+from .. import combat_numbers as CN
 from .. import valuedist
 from . import bags as fused_bags
 from . import fused_attn as FA
@@ -1771,6 +1772,37 @@ class OptionAHead(nn.Module):
         return x[b, j]
 
 
+class CombatNumbers(nn.Module):
+    """The combat numbers' vector on the card plays' and END TURN's ACTION tokens (`sts_train.combat_numbers`: what they are and
+    where they enter): ``flat + f(encode(numbers))``, ``f`` two linear layers with a GELU between, the last one born at zero (a
+    network given the module plays bit for bit as before until it is trained)."""
+
+    def __init__(self, featurizer, vocab_names: dict, d: int, version: str):
+        super().__init__()
+        if version != CN.VERSION:
+            raise ValueError(f"combat_numbers={version!r}: this code computes {CN.VERSION!r} alone (sts_train.combat_numbers)")
+        from .card_defs import card_defs
+
+        t = CN.tables(vocab_names, card_defs(), featurizer.col, {k: list(featurizer.enum[k]) for k in ("decision_kind", "loc")})
+        self.version, self.ints = version, t["ints"]
+        for name, a in t["arrays"].items():
+            self.register_buffer(name, torch.from_numpy(a), persistent=False)
+        self.names = tuple(t["arrays"])
+        self.f = nn.Sequential(nn.Linear(CN.ENCODED, CN.WIDTH), nn.GELU(), nn.Linear(CN.WIDTH, d, bias=False))
+        nn.init.zeros_(self.f[-1].weight)
+        self.ops = CN.TorchOps()
+
+    def tables(self) -> dict:
+        return {"arrays": {n: getattr(self, n) for n in self.names}, "ints": self.ints}
+
+    def forward(self, flat: torch.Tensor, obs: dict, bags: Bags) -> torch.Tensor:
+        at = bags.slices["ACTION"]
+        z, active = CN.numbers(self.ops, self.tables(), obs, bags.b[at], bags.action[at])
+        add = self.f(CN.encode(self.ops, z, active))
+        add = torch.where(active[:, None], add, 0.0).to(flat.dtype)
+        return torch.cat((flat[: at.start], flat[at] + add, flat[at.stop:]), 0)
+
+
 class TransformerAgent(nn.Module):
     """Observation tables -> ``(logits [B, 256], value [B])`` (module docs)."""
 
@@ -1810,6 +1842,7 @@ class TransformerAgent(nn.Module):
         v_tower: int = 0,
         w_boss: int = 0,
         w_map: int = 0,
+        combat_numbers: str = "",
     ):
         super().__init__()
         w_tower = int(w_tower)
@@ -1882,6 +1915,8 @@ class TransformerAgent(nn.Module):
         self.featurizer = Featurizer(schema, layout, static_tables, vocab_names, self.cfg)
         self.cfg = self.featurizer.cfg  # resolved against the schema (draft 11's `wing`)
         self.encoder = TokenEncoder(self.featurizer.rows, d_model, self.cfg)
+        # ``combat_numbers`` (a version of `sts_train.combat_numbers`; "": none): the numbers on the combat moves' tokens.
+        self.combat_numbers = CombatNumbers(self.featurizer, vocab_names, d_model, combat_numbers) if combat_numbers else None
         unknown = sorted(set(arch or {}) - set(ARCH))
         if unknown:
             raise ValueError(f"unknown architecture switches {unknown} (have: {sorted(ARCH)})")
@@ -3201,6 +3236,8 @@ class TransformerAgent(nn.Module):
         if macro_norm:
             small = self._small_macro_mixers if self._small_macro_mixers is not None else ("PLAYER", "ROOM")
         flat = self.encoder.embed(bags, w, amp=enc >= 1, share=self.amp and self.indexed_bags, small_mixers=small)
+        if self.combat_numbers is not None:
+            flat = self.combat_numbers(flat, obs, bags)
         if gunits is not None:  # ``--gauntlet``: the evaluator's projected features (`gauntlet.inject`)
             flat = G.inject(self, flat, bags, gfeat, gunits)
         # The block mask at the block of the attention kernel this pass runs (`use_kernels`; `kernels_in_use` with the pass's amp,
@@ -3350,6 +3387,8 @@ class TransformerAgent(nn.Module):
                 sink = [] if xin is not None else None
                 ew = self.encoder.weight()
             flat = self.encoder.embed(bags) if ew is None else self.encoder.embed(bags, ew)
+            if self.combat_numbers is not None:
+                flat = self.combat_numbers(flat, obs, bags)
             if self.gauntlet is not None and bags.gauntlet is not None:  # ``--gauntlet``: the evaluator's projected features
                 flat = G.inject(self, flat, bags, G.evaluate(self, bags.gauntlet))
         B = bags.batch

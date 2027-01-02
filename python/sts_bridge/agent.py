@@ -64,10 +64,29 @@ PORTAL_MARGIN = {"game": 1.0, "wall": 30.0}
 PORTAL_WAIT_FRAMES = 300  # the longest single `wait` (5 s at 60 fps)
 PORTAL_LOG_EVERY = 30.0  # seconds between the hold's log lines after its first (launch echoes them)
 
+# How many requests in a row for the game's state may fail with nobody touching the game before `_play`'s ``followed`` gives up (each waits
+# some five seconds for an answer, or half a second after one that says no state can be taken here: about four seconds for a choice left open;
+# while the player keeps pressing or has a view open there is no end to it: `launch.IdleWatch` closes a game left alone).
+FOLLOW_QUIET = 6
+# How many choices the player left open it makes for them before it gives up (``way_out``), and which: what stands open in the middle of a card
+# or a relic, where no state can be taken. Never a turn's end, a way on the map, a purchase.
+WAYS_OUT = 12
+WAY_OUT = frozenset({"HAND_SELECT", "GRID_SELECT", "CARD_CHOICE"})
+# After how many looks at a state that differs (`WAIT_FRAMES` each) the player's own move is thought of, where they pressed something: a card
+# of the network's may only be landing still, and they clicked at nothing.
+PRESSED_WAITS = 4
+# How long a press of the player's may still be at work: the game keeps some for later (End Turn, pressed while a choice stands open, comes after
+# it), so what fails within as many seconds or moves of the network's may be by it; and how often in a row it is looked into without a new one.
+PRESS_SECONDS = 10.0
+PRESS_MOVES = 4
+PRESS_LOOKS = 3
+TAKEN = "the player took the run over"  # (the beginning of each such reason)
+
 # The screens a player opens to look at something, from which the game returns to where it stood (CommunicationMod's
 # ``screen_name``, `AbstractDungeon.CurrentScreen`): the advisor's pause loop waits on them (`_play`'s `advise`).
 PEEK_SCREENS = frozenset({"MASTER_DECK_VIEW", "SETTINGS", "INPUT_SETTINGS", "GAME_DECK_VIEW", "DISCARD_VIEW",
-                          "EXHAUST_VIEW", "MAP", "CARD_REWARD", "FTUE"})
+                          "EXHAUST_VIEW", "MAP", "CARD_REWARD", "FTUE",
+                          "RELIC_VIEW", "CARD_VIEW", "PEEK"})  # (the last three: our own mod's words, java/bridge-mod Say.view)
 
 # Of these, the views nothing but a player opens (the map is one too where the run does not stand at it: `_play`'s
 # ``looking``). Under autoplay the agent waits for as long as one is open: the game stands still behind it and takes no card.
@@ -131,6 +150,15 @@ UNREADABLE_CHOICE = ("the resumed save opens at a choice of cards at the fight's
                      "use --advise and make that choice yourself (the bot takes over at the next decision it can read), or "
                      "resume from another floor")
 OPENING_CHOICES = {"HAND_SELECT": "Gambling Chip", "CARD_REWARD": "Toolbox"}
+
+
+class _Theirs(BaseException):
+    """The player moved while the network plays, and the engine knows the move (`_play`'s ``theirs``): the loop goes on at the decision they made it
+    at, with ``moves`` (`advise`'s) to make there, and the game's message ``msg``. A BaseException as `_Adopted` is."""
+
+    def __init__(self, msg: dict, moves: list):
+        super().__init__()
+        self.msg, self.moves = msg, moves
 
 
 class _Adopted(BaseException):
@@ -256,6 +284,7 @@ class Link:
         self.t_recv: float | None = None  # the wall clock when the last message arrived (`SoulRace`)
         self.inbox: queue.Queue = queue.Queue()
         self.out = out
+        self.ours = None  # (`say.Ours`: our own mod's line, or None: CommunicationMod's)
         self.canons: dict[int, tuple[dict, dict]] = {}
         threading.Thread(target=self._read, name="link", daemon=True).start()
 
@@ -282,7 +311,7 @@ class Link:
 
     def send(self, command: str) -> None:
         self.messages.command(round(time.monotonic() - self.t0, 3), command)
-        sys.stdout.write(command + "\n")
+        sys.stdout.write((command if self.ours is None else self.ours.command(command)) + "\n")
         sys.stdout.flush()
 
     def pace(self, seconds: float) -> None:
@@ -298,6 +327,8 @@ class Link:
             return None
         self.t_recv = t
         msg = json.loads(line)
+        if self.ours is not None:
+            msg = self.ours.made(msg)
         self.watch.take(msg, round(t - self.t0, 3))
         self.stand.take(msg)
         self.messages.message(round(t - self.t0, 3), msg)
@@ -318,7 +349,10 @@ class Link:
         return msg
 
     def recv(self) -> dict | None:
-        return self._take(self.inbox.get())
+        msg = self._take(self.inbox.get())
+        while self.ours is not None and msg is not None and self.ours.early():
+            msg = self._take(self.inbox.get())
+        return msg
 
     def drain(self, msg: dict | None = None) -> dict | None:
         """The newest message already received, or ``msg`` when none waits (each one read goes to the record)."""
@@ -551,7 +585,9 @@ def _hands(msg: dict) -> dict:
 
 def _without_mod(msg: dict) -> dict:
     """CommunicationMod's own state in a message: without our mod's block and the clock, which move by themselves."""
-    return {k: v for k, v in (msg.get("game_state") or {}).items() if k not in ("selfsts", "playtime")}
+    gs = msg.get("game_state") or {}
+    echo = (gs.get("selfsts") or {}).get("echo")  # (`say.Ours.made`: what stood before, said again: equal to nothing)
+    return {**{k: v for k, v in gs.items() if k not in ("selfsts", "playtime")}, **({"echo": object()} if echo else {})}
 
 
 def run_shadow(job: dict, link: Link) -> dict:
@@ -943,6 +979,7 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
     from . import recover
     from .mirror import TURN
     from .recent import Recent
+    from .view import Log
     from .compare import card_costs, compare
     from .recover import decision_index, input_index
     from .translate import CANCEL_VERBS, Translator, Unsupported, offered
@@ -1032,9 +1069,11 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
                  f"channelled and the last card's type are not compared (version {CHARS_MOD_VERSION} reports them: rebuild "
                  "it with java/bridge-mod/build.sh); the class, the orbs and the cards' misc are, and the run plays on")
     # The run's last rooms for the overlay's log panel (`sts_bridge.recent`): fed every command and state below.
-    recent = Recent() if adv is not None else None
+    recent = Recent(say=adv.say) if adv is not None else None
     if recent is not None:
-        recent.state(msg)
+        logged = Log(recent, adv.view, sh.replica_state)
+        if not attach:  # (a resumed run's engine is at Neow until it has joined: below)
+            logged.state(msg)
     # The recovery (`sts_bridge.recover`; `_play`'s docs): ``recover`` ``human`` (while a human holds the run: launch's
     # default with the advisor), ``always`` (a divergence under autoplay too), absent or ``off``; the state checks and
     # adoptions at every Nth decision under autoplay, for verifying the mod's state writer.
@@ -1202,6 +1241,230 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
                        exhaust_any_order=ethereal.active if any_order is None else any_order,
                        character=sh.character) + costs(st, ep.kind)
 
+    def based(m: dict | None, sure: bool = False) -> bool:
+        """On our own mod's line: the network's next move is for the decision ``m`` shows, where that is the one the engine stands at
+        (``sure``: compared already). A move for another is refused by the mod: a player's click came first. Whether it is that one."""
+        ours = getattr(link, "ours", None)
+        if ours is None or m is None or "n" not in m:
+            return False
+        if not sure and m["n"] != ours.basis and differs_safely(sh.replica, m):
+            return False
+        ours.basis = m["n"]
+        noted(m)
+        return True
+
+    press = {"n": 0, "at": 0.0, "moves": 0, "looks": 0}  # the newest of their presses: the count, the game's clock, the network's moves and looks since
+    pressed = [0]  # their presses in the newest message read (``msg`` can be an older one: `await_reply`)
+
+    def touches(m: dict | None) -> int:
+        return int((((m or {}).get("game_state") or {}).get("selfsts") or {}).get("touches") or 0)
+
+    def clock(m: dict | None) -> float:
+        return float(((m or {}).get("game_state") or {}).get("playtime") or 0.0)
+
+    def noted(m: dict | None) -> None:
+        """The presses the message counts, and when the newest of them was first seen."""
+        pressed[0] = max(pressed[0], touches(m))
+        if touches(m) > press["n"]:
+            press.update(n=touches(m), at=clock(m), moves=0, looks=0)
+
+    def meddled(m: dict | None) -> bool:
+        """While the network plays, on our own mod's line: the player's hand may be in what the game shows. They have taken the run over (P) in the
+        middle of a move, or pressed something a short while ago (`PRESS_SECONDS`, `PRESS_MOVES`; looked into `PRESS_LOOKS` times at most)."""
+        if in_hand or getattr(link, "ours", None) is None:
+            return False
+        noted(m)
+        return (adv is not None and not autoplay(m)) or (press["n"] > 0 and press["looks"] < PRESS_LOOKS
+                                                         and (press["moves"] <= PRESS_MOVES or clock(m) - press["at"] <= PRESS_SECONDS))
+
+    def taken_over(m: dict | None) -> bool:
+        """On our own mod's line: whether the message says the player holds the run now (P)."""
+        return adv is not None and getattr(link, "ours", None) is not None and m is not None and "game_state" in m and not autoplay(m)
+
+    def run_over(outcome: str, last: dict | None = None) -> dict:
+        """The result of a run that is over; ``last``: the game's own last state, where the player's move ended it (the engine never saw that
+        one): its HP, and whether it was won."""
+        st = sh.replica_state()
+        result = {"ok": True, "outcome": outcome, "decisions": decision_index(sh), "inputs": input_index(sh), "floor": st["run"]["floor"],
+                  "hp": st["player"]["hp"] if last is None else int(last.get("current_hp") or 0), "predicted": predicted, "hazards": hazards,
+                  "resyncs": sh.resyncs}
+        if last is not None:
+            result["by_player"] = True
+        if sh.character != "ironclad":
+            result["character"] = sh.character
+        if rq is not None:
+            result.update(rq.result(sh, bool(check_every)))
+        if full:
+            result.update(act=st["run"]["act"], portal_wait=round(portal_wait, 1), mod=mod.get("version", 1), portal_open=bool(mod.get("portal_open")))
+        if final_act:
+            from .shadow import heart_killed
+
+            killed = heart_killed(st) if last is None else last.get("act") == 4
+            result.update(final_act=True, keys=_keys_held(st), heart_killed=outcome == "VICTORY" and killed)
+        return result
+
+    def followed(x: str, cmd: str, why: str, **extra) -> dict | None:
+        """The player moved themselves while the network plays (an end of turn, a card: a streamer's hand, a cat): their move stands, the game's
+        state is taken (`adopt_reply`) and the network decides on from there (`_Adopted`), as often as they do it and however long they keep the
+        game busy (the monsters' turns they bring on, the map and the deck opened and closed: the mod writes no state then). What failed because
+        they moved again is no failure of the recovery's (`recover.MAX_FAILURES`). First, though, what they did is looked for among the moves of the
+        engine's own decision, one or two (`theirs`), and made there as any player's is (`_Theirs`): nothing is forgotten by it, and it works in
+        the middle of a card too, where no state can be taken (a discard to choose). Where neither goes and nobody makes the choice that stands
+        open, it is made for them (`way_out`), so that there is a state again. A report where the run is over by it; None where the state cannot be
+        had though nobody touches the game: the caller says what it would have.
+
+        ``why`` it was looked into, and ``extra`` (the differences), stay in the run's records: in the resync, and as a divergence's evidence
+        (`report`'s file, the resync's ``evidence``, or the result's where the run ends here). The file goes only where nothing is left to ask: a
+        divergence or a refusal the player's move explains whole (or the game's own pace did), with no state taken in between. A bug of ours may
+        lie under a press that had nothing to do with it, and an error in our code is never the player's."""
+        nonlocal msg
+        if rq is None or rq.stopped:
+            return None
+        press["looks"] += 1
+        report(why, input=x, command=cmd, **extra)
+        evidence = out / ("divergence.json" if reports[0] == 1 else f"divergence_{reports[0]}.json")
+        said = {"why": why[:300], **({"diffs": extra["diffs"][:8]} if extra.get("diffs") else {})}
+        answered = not extra.get("trace") and why.startswith(("divergence", "the game refused", "the game does not offer", TAKEN))
+
+        def done_there(found: list[tuple], m: dict) -> None:
+            """The player's moves ``found`` (`theirs`) are made in the engine too, and explain what the game shows now (`_Theirs`)."""
+            kept = {} if answered else {"evidence": evidence.name}
+            if answered:
+                evidence.unlink(missing_ok=True)
+                reports[0] -= 1
+            rq.back_in_step()
+            if found or kept:
+                sh.resyncs.append({"class": "player", "how": "move", "stream": None, "input": input_index(sh), "decision": decision_index(sh),
+                                   "kind": sh.replica.kind, "engine_input": x, "command": cmd, "theirs": [f[2] for f in found], **said, **kept})
+            link.log(f"the player's move: {', '.join(f[2] for f in found) or 'none that changed anything'}")
+            based(m, sure=True)
+            raise _Theirs(m, [(*f, None) for f in found])
+
+        link.log(f"the player moved while the network plays (its {x!r} at decision {decision_index(sh)}): following the game from there")
+        if rq.pending is not None:
+            rq.drop("superseded")
+        # (The game's state at the decision, where the replica still stands at it: which of two like cards they played is read against its hand.)
+        before = shown if unsent_own and isinstance(shown, dict) else None
+        quiet, seen, tried, ways, settling = 0, -1, set(), 0, 0
+        while not rq.stopped:
+            if quiet >= FOLLOW_QUIET:
+                if ways >= WAYS_OUT or not way_out():
+                    break
+                quiet, ways = 0, ways + 1
+            if (msg.get("game_state") or {}).get("screen_type") == "GAME_OVER":
+                if (found := theirs(msg, before, False)) is not None:
+                    done_there(found, msg)
+                link.log("the run ended by the player's own move while the network played")
+                last = msg["game_state"]
+                return {**run_over("VICTORY" if (last.get("screen_state") or {}).get("victory") else "DEATH", last), "looked_into": {**said, "evidence": evidence.name}}
+            over = adv is not None and not autoplay(msg)  # (they took the run over: what they did is looked for once, then it is the pause loop's)
+            if over and not (idle(msg) and recover.ready(msg)) and quiet < FOLLOW_QUIET - 1:
+                nxt = poll(POLL_FRAMES)
+                if nxt is None or "error" in nxt or "game_state" not in nxt or not nxt.get("in_game", True):
+                    return lost_run(f"{TAKEN} in the middle of a move", input=x, command=cmd)
+                msg = nxt
+                noted(msg)
+                settling += 1
+                quiet = settling // 30
+                continue
+            if looking(msg):
+                now = look_over(msg)
+                if now is None:
+                    return view_end(input=x, command=cmd)
+                msg = now
+                noted(msg)
+                continue
+            for pair in (False, True):
+                if idle(msg) and recover.ready(msg) and (pair, shows(msg)) not in tried and (not pair or not recover.narrow(msg)):
+                    tried.add((pair, shows(msg)))
+                    if (found := theirs(msg, before, pair)) is not None:
+                        done_there(found, msg)
+            if over:
+                return lost_run(f"{TAKEN} in the middle of a move", input=x, command=cmd)
+            if pressed[0] > seen:
+                quiet = rq.failures = 0
+            quiet, seen = quiet + 1, pressed[0]
+            rq.ask("player", decision_index(sh), msg, lost="the player moved", command=cmd)
+            got = await_reply(RECOVER_POLLS)
+            if got is None:
+                rq.drop("no_reply")
+                nxt = poll(POLL_FRAMES)  # (the newest word: `await_reply` may have gone back to an older one, or have asked nothing at all)
+                if nxt is None:
+                    return view_end(input=x, command=cmd)
+                if "error" in nxt:
+                    continue
+                if "game_state" not in nxt or not nxt.get("in_game", True):
+                    left[0] = True
+                    return view_end(input=x, command=cmd)
+                msg = nxt
+                noted(msg)
+                continue
+            if theirs(got[1], None, False) == []:
+                done_there([], got[1])  # (the game wrote its state where the engine stands: what they pressed did nothing)
+            outcome, moved = adopt_reply(*got, msg)
+            answered = answered and outcome in ("unsupported", "failed")  # (a state was taken: what a later move explains is not what was asked)
+            if outcome in ("adopted", "repeat") and not moved:
+                sh.resyncs.append({"class": "player", "how": "state", "stream": None, **said, "evidence": evidence.name, "input": input_index(sh), "decision": decision_index(sh), "kind": sh.replica.kind,
+                                   "engine_input": x, "command": cmd})
+                based(msg, sure=True)
+                resume(msg, moved)
+            # (They moved again while the state was on its way: asked anew.)
+            if outcome == "unsupported":
+                nxt = poll(30)  # (half a second: they may be choosing)
+                if nxt is not None and "error" not in nxt and "game_state" in nxt and nxt.get("in_game", True):
+                    msg = nxt
+                    noted(msg)
+        press["looks"] = PRESS_LOOKS  # (looked into: what fails next is not put down to these presses again)
+        return None
+
+    def theirs(m: dict, before: dict | None, pair: bool) -> list[tuple] | None:
+        """What the player did at the engine's decision, as `one_move`'s (``pair``: `two_moves`'), from the game's message ``m``: [] where the game
+        still stands there, None where it is none of these. The network's own action that never reached the game is taken back first."""
+        nonlocal unsent_own
+        if adv is None or sh.done or sh.replica.kind == "TERMINAL":
+            return None
+        try:
+            if unsent_own:
+                if sh.replica.step != action_start:
+                    return None
+                sh.take_back()
+                unsent_own = False
+            if len(sh.inputs) != sh.replica.step:
+                return None  # (steps of the env's own are still to come)
+            if not pair and not unexplained(sh.replica, m):
+                return []
+            eng = sh.replica_state()
+            open_moves = moves(sh, eng)
+            found = two_moves(m, open_moves, before) if pair else one_move(m, open_moves, before, sh.replica.kind, eng, None)[:1]
+            return found or None
+        except Exception:  # noqa: BLE001 - the game's state is asked for then
+            link.log("the player's move was not looked for: " + traceback.format_exc())
+            return None
+
+    def way_out() -> bool:
+        """The choice that stands open in the game, in the middle of something the engine knows nothing of, made by the first move there is: only so
+        does the game come to a state that can be taken. On our own line alone (the mod says what is legal). Whether one was made."""
+        nonlocal msg
+        ours = getattr(link, "ours", None)
+        if ours is None or ours.decision is None:
+            return False
+        kind, legal = ours.decision
+        if kind not in WAY_OUT:
+            return False
+        x = next((x for first in ("confirm", "pick", "") for x in legal if x.startswith(first) and "potion" not in x), None)
+        if x is None:
+            return False
+        link.log(f"the player left {kind} open and it cannot be taken over: {x!r} is chosen")
+        based(msg, sure=True)  # (the mod's own decision, whatever the engine stands at)
+        link.send(f"do {kind} {x}")
+        nxt = link.recv()
+        if nxt is not None and "error" in nxt:
+            nxt = state_message()
+        if nxt is None or "game_state" not in nxt:
+            return False
+        msg = nxt
+        return True
+
     def settled_diffs(hazard: str | None = None, courier: tuple | None = None,
                       replay: tuple | None = None, tail: dict | None = None, hand: int = 0) -> tuple[list[str], int]:
         """Compares; while the states differ, lets the game run a few frames (``wait``) and
@@ -1305,6 +1568,8 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
             if not diffs and not unsettled or over or \
                     sh.replica.kind == "TERMINAL" and "wait" not in msg.get("available_commands", []):
                 return diffs, waits
+            if diffs and waits >= PRESSED_WAITS and meddled(msg):
+                return diffs, waits  # (the player moved: waiting longer would only let more happen, `followed`)
             # WAIT_FRAMES at 60 fps; as many seconds at another frame cap.
             frames = POLL_FRAMES if hand else max(2, round(WAIT_FRAMES * job.get('fps', 60) / 60))
             now = msg.get("game_state") or {}
@@ -1418,13 +1683,36 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
                     or nxt["game_state"].get("screen_type") == "GAME_OVER":
                 return rep
             adv.keyed(nxt)
+            if getattr(link, "ours", None) is not None and autoplay(nxt):
+                return given_back(nxt, why) or rep
             recover_poll(nxt, why)  # (the recovery: raises `_Adopted` once the shadow took the game's state)
 
+    def given_back(m: dict, why: str) -> dict | None:
+        """On our own mod's line: the run is given back (P) while the agent is lost (``why``), the game at ``m``: nobody's hand to wait for any more.
+        The network finds its way as it does after any move of theirs, a choice left open made for them (`followed`, which goes on by `_Theirs` or
+        `_Adopted`). None: it cannot, and the run ends as one that failed under autoplay."""
+        nonlocal in_hand, msg
+        in_hand, msg = False, m
+        link.log("advisor: the run was given back while the agent was lost")
+        adv.mode(True)
+        if rq is not None:
+            rq.stopped, rq.failures = False, 0
+        press["looks"] = 0
+        return followed("-", "-", f"given back while lost: {why}")
+
     def fail(why: str, **extra) -> dict:
-        """`report`, or under the human's hand `lost_run`: nothing closes the game on the human. Under autoplay with
-        ``recover`` ``always``: `recover_autoplay` (the report, then the game's state adopted if it can be)."""
+        """`report`, or under the human's hand `lost_run`: nothing closes the game on the human. Under autoplay, whatever it was that failed, the
+        player's hand is thought of first (`meddled`): where they pressed something since the game and the engine last agreed, they are followed
+        (`followed`). Else with ``recover`` ``always``: `recover_autoplay` (the report, then the game's state adopted if it can be)."""
         if in_hand:
             return lost_run(why, **extra)
+        if meddled(msg):
+            link.log(f"{why}, and the player has pressed something")
+            rep = followed(str(extra.get("input")), str(extra.get("command")), why, **{k: v for k, v in extra.items() if k not in ("input", "command")})
+            if rep is not None:
+                return rep
+            if adv is not None and not autoplay(msg):
+                return lost_run(why, **extra)
         return recover_autoplay(why, **extra) if recovery == "always" else report(why, **extra)
 
     # ---- the recovery (`sts_bridge.recover`; `_play`'s docs) ------------------------------------------------------
@@ -1478,7 +1766,8 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
         opened.update(recover.STATIC_SCREENS.values())  # (the static screens' fields are the game's own from here)
         unsent_own = False
         sh.adoptions[-1]["why"] = p["why"]  # (lost, autoplay or adopt_every: the summary tells them apart)
-        tracker, ethereal, soul, tr = HazardTracker(), EtherealOrder(), SoulRace(), Translator()
+        tracker, ethereal, soul = HazardTracker(), EtherealOrder(), SoulRace()
+        tr = Translator(ours=getattr(link, "ours", None) is not None)
         resets = (PileResets("discard"), PileResets("exhaust"))
         diffs = [got.why] if got.outcome == "mismatch" else explained(carrier)
         event = "mismatch" if diffs else "adopted"
@@ -1579,6 +1868,7 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
             if nxt is None or "error" in nxt or "game_state" not in nxt:
                 return False
             msg = nxt
+            noted(nxt)
             if recover.ready(nxt):
                 settled = nxt
             return True
@@ -1680,6 +1970,12 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
         floor = sh.replica_state()["run"]["floor"]
         offers = list(msg.get("available_commands") or [])
         said = said or refused_said(cmd, x, kind, floor, offers, error)  # (``said``: `show_packs`, the player's own move)
+        if meddled(msg):
+            rep = followed(x, cmd, said)
+            if rep is not None:
+                return rep
+            if adv is not None and not autoplay(msg):
+                return lost_run(said, input=x, command=cmd)
 
         def stop(reason: str) -> dict:
             why = refused_why(said, reason, cmd, floor, error, advisor=adv is not None)
@@ -2038,6 +2334,59 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
             return None
         return refusal(x, "proceed", sh.replica.kind, said="the player moved at the rewards while a card reward was shown")
 
+    def unexplained(ep, m: dict) -> list[str]:
+        """What engine episode ``ep`` leaves different from the game's message ``m`` (none: it explains it)."""
+        return differs_safely(ep, m) or extra_diffs(json.loads(ep.state_json()), m)
+
+    def shows(m: dict) -> str:
+        """What a message shows, for "the same as before": the game's state, its playtime apart."""
+        return json.dumps({k: v for k, v in m["game_state"].items() if k != "playtime"}, sort_keys=True)
+
+    def one_move(nxt: dict, open_moves: list, before: dict | None, kind: str, eng: dict, top: int | None) -> list[tuple]:
+        """The moves of ``open_moves`` (`advisor.moves`) after which the replica is the game ``nxt`` shows, as ``(action, masked, input, nxt,
+        override)``, the network's own first (``top`` before all): the player made the first of them. ``before``: the game's state at the decision
+        (None: not known, no hand to read a play against)."""
+        found, drifted = [], []
+        # What the message says of the click itself narrows the moves (which of several identical cards); when it
+        # leaves none, every move is tried on the state alone.
+        for a, x, masked, override in [m for m in open_moves if hinted(m[1], nxt, before)] or open_moves:
+            ep = sh.replica.copy()
+            try:
+                ep.act(x)
+                d = unexplained(ep, nxt)
+            except Exception:  # noqa: BLE001 - an input the copy or the comparator refuses explains nothing
+                continue
+            if not d:
+                found.append((a, masked, x, nxt, override))
+            elif rng_only(d, HAZARD_STREAMS.get(copy.deepcopy(tracker).check(kind, eng, x), frozenset())):
+                drifted.append((a, masked, x, nxt, override))  # (a frame-time hazard's stream alone: resynced below)
+        found = found or (drifted if len(drifted) == 1 else [])
+        # The network's own moves first, its choice before all.
+        found.sort(key=lambda f: (f[4], f[1], f[0] != top))
+        if len(found) > 1:
+            # Several moves explain the message: one move unless their states differ, which the comparator
+            # then cannot see (recorded in advisor_ambiguous.ndjson: the shadow follows the first; so far two
+            # copies of a card selected in a grid, and two plays that both end a fight under an older mod).
+            ends = []
+            for f in found[:2]:
+                ep = sh.replica.copy()
+                ep.act(f[2])
+                ends.append(json.loads(ep.state_json()))
+            if not same_state(*ends):
+                with open(out / "advisor_ambiguous.ndjson", "a") as f:
+                    f.write(json.dumps({"decision": decision_index(sh), "kind": kind, "floor": eng["run"]["floor"],
+                                        "moves": [m[2] for m in found], "followed": found[0][2]}) + "\n")
+        return found
+
+    def two_moves(nxt: dict, open_moves: list, before: dict | None) -> list[tuple]:
+        """Two clicks the game told as one state, as `one_move`'s (the first's message None), or none."""
+        pair = two_steps(sh, lambda ep, x1, x2: hinted_pair(x1, x2, nxt, before) and not unexplained(ep, nxt),
+                         open_moves) or two_steps(sh, lambda ep, x1, x2: not unexplained(ep, nxt), open_moves)
+        if not pair:
+            return []
+        (a1, x1, m1, o1), (a2, x2, m2, o2) = pair
+        return [(a1, m1, x1, None, o1), (a2, m2, x2, nxt, o2)]
+
     def advise(relost: str | None = None):
         """The human's decision (`_play`'s docs). Returns None when the agent plays this decision (autoplay is on, or
         came back on: ``msg`` is then the game's latest), the human's moves as a list of ``(action, masked, x,
@@ -2057,10 +2406,6 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
 
         def command(x: str) -> str | None:
             return command_of(x, kind, eng, gs)
-
-        def unexplained(ep, m: dict) -> list[str]:
-            """What engine episode ``ep`` leaves different from the game's message ``m`` (none: it explains it)."""
-            return differs_safely(ep, m) or extra_diffs(json.loads(ep.state_json()), m)
 
         # The game's state at this decision: the message in hand when it is the replica's (after a human's last input
         # the settle may have left a later one: a click already made, which the loop below explains), else the first
@@ -2119,64 +2464,26 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
                 continue
             if not idle(nxt):
                 continue  # a click still resolves: its state comes with a later message
-            found, drifted = [], []
-            # What the message says of the click itself narrows the moves (which of several identical cards); when it
-            # leaves none, every move is tried on the state alone.
-            before = gs  # (None until a message was this decision's: no hand to read a play against)
-            for a, x, masked, override in [m for m in open_moves if hinted(m[1], nxt, before)] or open_moves:
-                ep = sh.replica.copy()
-                try:
-                    ep.act(x)
-                    d = unexplained(ep, nxt)
-                except Exception:  # noqa: BLE001 - an input the copy or the comparator refuses explains nothing
-                    continue
-                if not d:
-                    found.append((a, masked, x, nxt, override))
-                elif rng_only(d, HAZARD_STREAMS.get(copy.deepcopy(tracker).check(kind, eng, x), frozenset())):
-                    drifted.append((a, masked, x, nxt, override))  # (a frame-time hazard's stream alone: resynced below)
-            found = found or (drifted if len(drifted) == 1 else [])
-            if found:
-                top = adv.rec["top"] if adv.rec else None
-                # The network's own moves first, its choice before all.
-                found.sort(key=lambda f: (f[4], f[1], f[0] != top))
-                if len(found) > 1:
-                    # Several moves explain the message: one move unless their states differ, which the comparator
-                    # then cannot see (recorded in advisor_ambiguous.ndjson: the shadow follows the first; so far two
-                    # copies of a card selected in a grid, and two plays that both end a fight under an older mod).
-                    ends = []
-                    for f in found[:2]:
-                        ep = sh.replica.copy()
-                        ep.act(f[2])
-                        ends.append(json.loads(ep.state_json()))
-                    if not same_state(*ends):
-                        with open(out / "advisor_ambiguous.ndjson", "a") as f:
-                            f.write(json.dumps({"decision": decision_index(sh), "kind": kind, "floor": eng["run"]["floor"],
-                                                "moves": [m[2] for m in found], "followed": found[0][2]}) + "\n")
-            else:
+            found = one_move(nxt, open_moves, gs, kind, eng, adv.rec["top"] if adv.rec else None)
+            if not found:
                 # Two clicks in one report: tried once per state the game shows (its playtime apart).
-                sig = json.dumps({k: v for k, v in nxt["game_state"].items() if k != "playtime"}, sort_keys=True)
+                sig = shows(nxt)
                 if sig != searched:
                     searched = sig
-                    pair = two_steps(sh, lambda ep, x1, x2: hinted_pair(x1, x2, nxt, before) and not unexplained(ep, nxt),
-                                     open_moves) or two_steps(sh, lambda ep, x1, x2: not unexplained(ep, nxt), open_moves)
-                    if pair:
-                        (a1, x1, m1, o1), (a2, x2, m2, o2) = pair
-                        found = [(a1, m1, x1, None, o1), (a2, m2, x2, nxt, o2)]
+                    found = two_moves(nxt, open_moves, gs)
             if found:
                 if rq is not None:
                     rq.back_in_step()  # (followed again by a move: a reply on its way dropped, the failures start again)
                 steps_ = found if found[0][3] is None else found[:1]
-                from .labels import describe
-
                 # Out of a fight, a choice of the human's that is not the network's is said in the log panel's row (not
                 # drawn while the hints are hidden: `advisor.without_notes`); on the map, which has no row of its own, with the
                 # node the human took.
                 rec, note = adv.rec, None
-                label = describe(steps_[0][2], kind, gs, eng) if gs is not None else None
+                label = adv.label(steps_[0][2], kind, gs, eng) if gs is not None else None
                 if rec and rec["options"] and rec["top"] != steps_[0][0] and eng["room"]["phase"] != "COMBAT":
-                    note = [list(NOTE), [rec["options"][0]["label"], "adv"], [f" {pct(rec['options'][0]['p'])}", "dim"]]
+                    note = [[adv.say(NOTE[0]), NOTE[1]], [rec["options"][0]["label"], "adv"], [f" {pct(rec['options'][0]['p'])}", "dim"]]
                     if kind == "MAP" and label:
-                        note = [[label, "gold"], [". ", "text"]] + note
+                        note = [[label, "gold"], [adv.say(". "), "text"]] + note
                 for n, (a, masked, x, _, override) in enumerate(steps_):
                     adv.played(a, x, label if n == 0 else None)
                     if masked:
@@ -2185,6 +2492,8 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
                 return [(*f, note if n == 0 else None) for n, f in enumerate(steps_)]
             if nxt["game_state"].get("screen_type") == "GAME_OVER" and lost is not None:
                 return report(f"the run ended in the game after the agent lost track: {lost}", **{"class": "advisor"})
+            if lost is not None and getattr(link, "ours", None) is not None and autoplay(nxt):
+                return given_back(nxt, lost) or report(f"the agent lost track while you played: {lost}", **{"class": "advisor"})
             if lost is not None:
                 # (Only for a message no move explains: the recovery; raises `_Adopted` once the shadow took the game's
                 # state.)
@@ -2281,8 +2590,8 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
                         said = where
                         link.log(f"attach: the game shows {where}, which the bot cannot read yet: waiting while you "
                                  "play; the bot takes over at the next decision it can read")
-                        adv.mode(False, [[["Joining the resumed run", "bad"]], [[f"The bot cannot read this screen yet ({where})", "dim"]],
-                                         [["Play it (P gives it to you): the bot takes over at the next decision it can read", "dim"]]])
+                        adv.mode(False, [[[adv.say("Joining the resumed run"), "bad"]], [[adv.say("The bot cannot read this screen yet ({})").format(where), "dim"]],
+                                         [[adv.say("Play it (P gives it to you): the bot takes over at the next decision it can read"), "dim"]]])
             if rq.stopped:
                 return given_up({"ok": False, "class": "attach", "why": f"the game's state could not be adopted "
                                  f"({recover.MAX_FAILURES} failures in a row: recover.ndjson)", **rq.result(sh)})
@@ -2313,6 +2622,8 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
         joined = attach_adopt()
         if isinstance(joined, dict):
             return joined
+        if recent is not None:
+            logged.state(msg, joined[0] is None)
         if job.get("search") in SEARCHES:
             from . import before_fight
 
@@ -2326,7 +2637,7 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
             return report("divergence at the run's start", diffs=diffs, waits=waits)
     if joined is None or joined[0] is None:  # (still lost after the join: the engine is not where the game is)
         watched("start" if joined is None else "adopted")
-    tr = Translator()
+    tr = Translator(ours=getattr(link, "ours", None) is not None)
     saw_screens(sh.replica_state()["ui"])
     pending = sh.take_inputs()
     searched = None  # the search at the last decision (its first input's step says so)
@@ -2372,6 +2683,14 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
                 kind = sh.replica.kind
                 if x not in sh.replica.legal:
                     return fail(f"the env's input {x!r} is not legal on the replica", input=x)
+                if not by_human and not in_hand and not unseen_view():
+                    return view_end(input=x)
+                if not by_human and not in_hand and taken_over(msg):
+                    if unsent_own and sh.replica.step == action_start:
+                        # (P before the network's move went out: it is taken back, and the decision is theirs.)
+                        rep = followed(x, "-", f"{TAKEN} before a move went out")
+                        return rep if rep is not None else lost_run(f"{TAKEN} before a move went out", input=x)
+                    in_hand = True  # (the env's own steps behind a move already made: by the human's rules, as whenever they play)
                 if in_hand and not by_human:
                     fresh = None
                     if confirm_auto:
@@ -2390,8 +2709,6 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
                         return lost_run(first, input=x)
                     if first is not None:  # the human made the env's own next step themselves
                         by_human, after_human, human_how, note = True, first, "auto", None
-                if not by_human and not in_hand and not unseen_view():
-                    return view_end(input=x)
                 eng = sh.replica_state()
                 h = tracker.check(kind, eng, x)
                 hazard_at = {"floor": eng["run"]["floor"], "input": input_index(sh)}
@@ -2472,21 +2789,33 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
                     if own_hands and wire == cmd and not no_hands:
                         no_hands.append(1)
                         link.log("own hands: the bridge mod does not say it has any: the moves go as CommunicationMod's commands")
+                    based(msg)
                     link.send(wire)
                     pace.sent()
                     msg = link.recv()
+                    tries = 2
                     while msg is not None and "error" in msg and not in_hand:
                         # (A view opened as the command arrived: it goes again once the view is closed.)
                         seen = state_message()
+                        if taken_over(seen):
+                            break  # (P: the move that had not begun is not made, `refusal`)
                         again = map_again(seen)  # (put away in the moment the command went out)
                         if again is not None:
+                            based(again)
+                            link.send(wire)
+                            msg = link.recv()
+                            continue
+                        if seen is not None and not looking(seen) and tries and based(seen):
+                            tries -= 1  # (our own line: the decision is still this one, told anew since something harmless of it changed)
                             link.send(wire)
                             msg = link.recv()
                             continue
                         if seen is None or not looking(seen):
                             break
-                        if look_over(seen) is None:
+                        seen = look_over(seen)
+                        if seen is None:
                             return view_end(input=x, command=cmd)
+                        based(seen)
                         link.send(wire)
                         msg = link.recv()
                     if msg is not None and (failed := _hands(msg).get("failed")):
@@ -2499,14 +2828,17 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
                         if again is not None:
                             if ledger is not None:
                                 ledger.at = None
+                            based(again)
                             link.send(wire)
                             msg = link.recv()
                         if msg is not None and wire != cmd and _without_mod(msg) == _without_mod({"game_state": shown}):
-                            # (Nothing has moved: this one goes CommunicationMod's way. Else the comparison below says what it made of it.)
-                            link.log(f"own hands: the game stands where it stood: {cmd!r} instead")
+                            # (Nothing has moved: this one goes CommunicationMod's way, or, where our own mod speaks, the same way again. Else the
+                            # comparison below says what it made of it.)
+                            again = cmd if getattr(link, "ours", None) is None else wire
+                            link.log(f"own hands: the game stands where it stood: {again!r} " + ("instead" if again == cmd else "again"))
                             if ledger is not None:
                                 ledger.at = None  # (its word was of the move before)
-                            link.send(cmd)
+                            link.send(again)
                             msg = link.recv()
                     if msg is None:
                         return report("the game closed stdin", input=x, command=cmd)
@@ -2595,13 +2927,16 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
                     step["search"] = searched
                     searched = None
                 steps.write(json.dumps(step) + "\n")
+                if not diffs and not unseen and "error" not in msg:
+                    based(msg, sure=True)
+                    press["moves"] += not by_human
                 if not diffs and not unseen:
                     watched("human" if by_human else "own")
                 if recent is not None:
                     try:  # (the log panel is for reading: never the run's problem)
-                        recent.command(cmd, shown, note)
+                        logged.command(cmd, shown, note, eng)
                         if not unseen:
-                            recent.state(msg)
+                            logged.state(msg, not diffs)
                         if recent.changed:
                             adv.rooms(recent.rows(_floor_wins(wtrack)))
                     except Exception:  # noqa: BLE001
@@ -2642,25 +2977,7 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
                 # The env's own end (a cap, the stall rule) while the game goes on: no result that would close the game.
                 return lost_run("the env ended its episode by a rule of its own (a cap or the stall rule) while the game goes on")
             if sh.replica.kind == "TERMINAL" or sh.done:
-                st = sh.replica_state()
-                result = {"ok": True,
-                          "outcome": sh.replica.outcome if sh.replica.kind == "TERMINAL" else "TRUNCATED",
-                          "decisions": decision_index(sh), "inputs": input_index(sh),
-                          "floor": st["run"]["floor"], "hp": st["player"]["hp"], "predicted": predicted,
-                          "hazards": hazards, "resyncs": sh.resyncs}
-                if sh.character != "ironclad":
-                    result["character"] = sh.character
-                if rq is not None:
-                    result.update(rq.result(sh, bool(check_every)))
-                if full:
-                    result.update(act=st["run"]["act"], portal_wait=round(portal_wait, 1), mod=mod.get("version", 1),
-                                  portal_open=bool(mod.get("portal_open")))
-                if final_act:
-                    from .shadow import heart_killed
-
-                    result.update(final_act=True, keys=_keys_held(st),
-                                  heart_killed=result["outcome"] == "VICTORY" and heart_killed(st))
-                return result
+                return run_over(sh.replica.outcome if sh.replica.kind == "TERMINAL" else "TRUNCATED")
             if wtrack is not None and tracked != decision_index(sh):
                 point = wtrack.decision(sh)  # (a map selection screen's W, a turn start's V; reads the shadow only, never raises)
                 tracked = decision_index(sh)  # (once a decision: the key pressed while the agent thought comes back here)
@@ -2676,11 +2993,11 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
                     if isinstance(got, dict):
                         return got
                     humans = list(got or [])
+                    if humans and not in_hand:
+                        (out / "human").touch()  # (launch: a run a human plays takes a human's time)
                 if humans:  # the human's move: the action's own input is theirs, already played in the game
                     a, masked, x, after, override, note = humans.pop(0)
                     human = (x, after, "copy" if override else "masked" if masked else "own", note)
-                    if not in_hand:
-                        (out / "human").touch()  # (launch: a run a human plays takes a human's time)
                     in_hand = True
                     action_start = sh.replica.step
                     sh.step(a, masked, x if override else None)
@@ -2760,6 +3077,9 @@ def _play(job, link, sh, choose, out, steps, full, final_act, predicted, player=
             unsent_own = bool(pending)  # (an action with no engine input has nothing to reach the game)
             if player is not None and hasattr(player, "prepare") and may:
                 player.prepare(sh)  # (the full search thinks on while the game plays the action out: `search_torch` "Thinking ahead")
+        except _Theirs as e:
+            msg, pending, humans, human, searched = e.msg, [], e.moves, None, None
+            continue
         except _Adopted as e:
             # The shadow adopted the game's state (`adopt_reply`): the loop starts again at the adopted decision, as
             # after a step: the env's auto chain there (`take_inputs`) is sent and checked as any, by the human's rules
@@ -2803,7 +3123,7 @@ def refused_why(said: str, reason: str, cmd: str, floor, error: str | None = Non
     verb = (cmd.split() or [cmd])[0]
     race = error is None or error.startswith(f"Invalid command: {verb}.")
     meaning = ("The game shows its buttons otherwise than the shadow (a frame-timing race in the game, or a button "
-               "CommunicationMod has no command for)" if race else f"The game's own check of the command answered: {error}")
+               "the bot has no command for)" if race else f"The game's own check of the command answered: {error}")
     move = ("make this move in the game window (the button the game shows, e.g. Skip or Proceed; at a shop's reward "
             "screen Proceed leaves the shop)") if race else "make this decision in the game window"
     how = (f"press P before this screen (--resume this run's folder with --floor {floor} plays it again from its save), "
@@ -4027,12 +4347,18 @@ def main() -> int:
     except SystemExit as e:  # (this environment's engine has no such mode: the run's result says so)
         (out / "result.json").write_text(json.dumps({"ok": False, "why": f"--rng-fix: {e}"}, indent=2) + "\n")
         raise
+    from .say import ours_of
+
     link = Link(out)
+    link.ours = ours_of(job)  # (our own mod speaks: what it says is made the message read below, `say`)
     link.log(f"agent up: {job}")
     if job.get("rng_fix"):
         link.log(f"the RNG Fix mod's seeding: {rng_fix}")
-    sys.stdout.write("ready\n")
-    sys.stdout.flush()
+    if link.ours is None:
+        sys.stdout.write("ready\n")  # (CommunicationMod waits for a word)
+        sys.stdout.flush()
+    else:
+        link.send("state")  # (a first answer, wherever the game is: a resumed run may open where no decision stands)
     try:
         result = {"log": run_log, "shadow": run_shadow}[job["mode"]](job, link)
     except Exception:

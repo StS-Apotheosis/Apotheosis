@@ -135,6 +135,8 @@ def tower_rep(agent, obs: dict[str, torch.Tensor]) -> torch.Tensor:
     tower = agent._tower("macro")
     bags = agent.featurizer(obs)
     flat = agent.encoder.embed(bags)
+    if getattr(agent, "combat_numbers", None) is not None:
+        flat = agent.combat_numbers(flat, obs, bags)
     B = bags.batch
     meta = (bags.kind, bags.creature, bags.src, bags.action)
     k = max(1, min(agent.buckets, B // agent.min_bucket))

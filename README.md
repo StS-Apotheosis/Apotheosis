@@ -19,16 +19,14 @@ The model was trained with deep RL, using a transformer-backed architecture; mor
 - The following mods:
   - [ModTheSpire](https://github.com/kiooeht/ModTheSpire) (3.30.0)
   - [BaseMod](https://github.com/daviscook477/BaseMod)
-  - [CommunicationMod](https://github.com/ForgottenArbiter/CommunicationMod), version 1.2.1
 - [uv](https://docs.astral.sh/uv/)
 
 ## Installation
-On macOS and Linux, please use a **folder without spaces** for the checkout.
 ```sh
 git clone https://github.com/StS-Apotheosis/Apotheosis.git self-sts
 cd self-sts
 uv sync
-uv run python setup_game.py  # finds your game and the three mods, and writes where they are to game.json
+uv run python setup_game.py  # finds your game and the two mods, and writes where they are to game.json
 ./play                       # Ironclad by default: a whole Ascension 20 run on a random seed
 ./play --character silent    # the Silent
 ./play --search lite         # a much cheaper search (you'll need to download the PyTorch checkpoints; see below)
@@ -57,8 +55,8 @@ Most of these are also in **the control panel** at the top right of the game win
 ./play --fullscreen          # full screen, for this run
 ./play --animation-speed 1.5 # the fights half as fast again (also a slider in the control panel)
 ./play --no-show-packs       # leave the card rewards the bot skips closed (it opens them for you to see, then moves on)
-./play --bridge direct       # Direct Play (experimental): the bot plays through our own mod instead of CommunicationMod
-./play --no-fast-start       # start the game the slow way, if the fast start gives you trouble (on Windows: --fast-start turns all of it on)
+./play --no-fast-start       # start the game the slow way, if the fast start gives you trouble
+./play --bridge communicationmod  # play through CommunicationMod, as before version 2.2, if the bot doesn't start (see "Troubleshooting")
 ./play --language zhs        # the game in simplified Chinese, for this run (zht: traditional)
 ./play --ascension 0         # another ascension (the network was trained at 20)
 ./play --rng-fix             # with the RNG Fix mod (subscribe to it in the Workshop, then run setup_game.py again)
@@ -113,7 +111,7 @@ Please file issues if you encounter bugs or setup problems. I will try to help, 
 - **The network plays** the whole run: Neow, the map, fights, rewards, shops, events, the three keys, and Act 4.
 - **The win probability** (top left): a second network estimates at every map screen, and for the Ironclad a third at every turn
   of a fight, the chance that the run kills the Heart. It is drawn as a line over the run.
-- **The log panel** (`L` hides it) lists what happened in the last rooms: the cards offered and the one picked, what
+- **The log panel** (`L` hides it; the wheel scrolls it back through the run) lists what happened in each room: the cards offered and the one picked, what
   the shop sold, the campfire's choice. The choices between fights go by fast; this panel lets you read them.
 - **The deck panel** (`C` shows it): your cards by name.
 - **The control panel** (top right; it lights up under your cursor, and `H` hides it for this run): who plays, the
@@ -138,12 +136,11 @@ Please file issues if you encounter bugs or setup problems. I will try to help, 
     so when the run starts: the bridge has not yet been tested on it. The agent compares every step with its simulator
     and stops the run at the first difference, so a change in the rules would end the run rather than mislead the
     agent.
-- **Three mods**:
+- **Two mods**:
   - [ModTheSpire](https://github.com/kiooeht/ModTheSpire) (3.30.0) and [BaseMod](https://github.com/daviscook477/BaseMod):
     from the Steam Workshop (subscribe, then start the game once from Steam so they download). Their GitHub release
     pages point to the Workshop, so without Steam, build them from source (Maven, JDK 8).
-  - [CommunicationMod](https://github.com/ForgottenArbiter/CommunicationMod), version **1.2.1**: the Workshop or its
-    GitHub releases.
+  - CommunicationMod is no longer needed (since version 2.2). If you have it, you can leave it installed.
 - **[uv](https://docs.astral.sh/uv/)** (Python 3.11 or later; uv fetches one if needed). Nothing is compiled: the
   engine comes prebuilt for Windows (x64), macOS (Apple silicon) and
   Linux (x86_64, glibc 2.17 or later), and `uv sync` picks yours. Any other platform, Intel Macs included, builds it from
@@ -151,15 +148,15 @@ Please file issues if you encounter bugs or setup problems. I will try to help, 
 - About 310 MB of disk (more as a git clone, which holds the earlier versions too): the networks (275 MB, with this repository), the engine and numpy (30 MB). For the searches only:
   the character's two PyTorch checkpoints (120 MB, from the Releases page) and PyTorch itself (about 1 GB; on Windows its CUDA
   build, about 2 GB to download).
-- **On macOS and Linux, a folder path without spaces** for the release folder: CommunicationMod starts the agent with a
-  command it splits at spaces. (On Windows the bridge uses the path's short name, so spaces are fine there.)
+- **On Windows, a folder path in letters your system's language knows**: the game's Java cannot read others (Chinese letters on an
+  English Windows, for example), unless the drive keeps short names. Spaces are fine.
 
 ## Install
 
 ```sh
 git clone https://github.com/StS-Apotheosis/Apotheosis.git self-sts && cd self-sts
 uv sync                      # numpy and the prebuilt engine for your platform (seconds, once)
-uv run python setup_game.py  # finds your game and the three mods, and writes where they are to game.json
+uv run python setup_game.py  # finds your game and the two mods, and writes where they are to game.json
 ./play                       # a whole Ascension 20 run on a random seed
 ```
 
@@ -177,11 +174,11 @@ is, and also looks for a GOG install). Otherwise, point it at them:
 
 ```sh
 uv run python setup_game.py --game "/path/to/SlayTheSpire"   # the folder holding desktop-1.0.jar (macOS: SlayTheSpire.app)
-uv run python setup_game.py --mods ~/Downloads/sts-mods      # a folder holding the three jars
+uv run python setup_game.py --mods ~/Downloads/sts-mods      # a folder holding the two jars
 ```
 
-It copies nothing, links nothing and changes nothing in your install: it writes `game.json`, a list of five paths (the
-game's `desktop-1.0.jar`, the game's own Java, and the three mods' jars) that you can also edit by hand; it is JSON,
+It copies nothing, links nothing and changes nothing in your install: it writes `game.json`, a list of paths (the
+game's `desktop-1.0.jar`, the game's own Java, and the mods' jars) that you can also edit by hand; it is JSON,
 so on Windows write a path's backslashes twice (`C:\\Games\\...`) or use forward slashes. `./play` starts the game's
 Java from where it is, and runs the game in `bridge-game/` here with its own profile, its own settings and small
 copies of the mods' jars, so your saves, your unlocks and your ModTheSpire settings are never touched. Run
@@ -246,9 +243,9 @@ then stays in hand, unless something that plays cards off the draw pile by itsel
 it. Your own moves are free. A resumed run keeps its ban; `--ban=` drops it. The networks never trained with banned
 cards, so the bot plays worse, and the win probability, which does not know of the ban, reads too high.
 
-**Don't click in the game window while the network plays**, the control panel apart (the game never sees those clicks).
-The agent drives the game through CommunicationMod, and a click of yours can end the run. Opening the deck, a pile or
-the map to look is fine: the network waits until you close it (within `--idle-timeout`, above). To take over, press P.
+**You can step in while the network plays:** play a card, end the turn, take a reward, choose a room. The network goes on from
+wherever you leave it. While you have the deck, a pile, the map or a relic open, it waits until you close it (within
+`--idle-timeout`, above). To take over, press P. The one thing we know it cannot follow: buying the Prismatic Shard.
 
 ## Playing with the search
 
@@ -332,14 +329,15 @@ job:
 
 ## How it works
 
-- **The mod** (`java/bridge-mod`, prebuilt as `mod/SelfStsBridge.jar`) runs beside
-  [CommunicationMod](https://github.com/ForgottenArbiter/CommunicationMod). CommunicationMod sends the game's state to
-  the agent and carries out its commands. Our mod adds to that state what the agent needs to follow the game exactly
-  (the random number generators' states, among others), and draws the panels.
+- **The mod** (`java/bridge-mod`, prebuilt as `mod/SelfStsBridge.jar`) starts the agent, sends it the game's state (the
+  random number generators' states among it, which the agent needs to follow the game exactly), makes its moves through
+  the game's own buttons, and draws the panels. It grew up beside
+  [CommunicationMod](https://github.com/ForgottenArbiter/CommunicationMod), which did the first three until version 2.2.
 - **The agent** (`python/sts_bridge`) keeps a *shadow* of the run in our engine (`crates/`, Rust). Every action is
   played in the shadow and in the game, and the two are compared after every step. The network (`models/`, run in
-  numpy) reads the shadow's state and picks the next action. If the game and the shadow ever disagree, the agent stops
-  the run and writes `divergence.json` in the run's folder, rather than play on from a state it misreads.
+  numpy) reads the shadow's state and picks the next action. If the game and the shadow ever disagree though nobody
+  touched the game, the agent stops the run and writes `divergence.json` in the run's folder, rather than play on from a
+  state it misreads.
 - **The networks** (`models/`; `python/sts_bridge/networks.json` says which one plays which character): each is a
   transformer, 8 layers of width 256, over the game's entities (cards, monsters, relics, potions, the map). Those
   named `w_...` and `v_...` are the win-probability panel's estimates at map screens and inside fights. The search
@@ -351,31 +349,34 @@ job:
 Nothing about how the game plays, with one exception: Secret Portal's playtime gate. The game offers the Secret Portal
 event only after 800 seconds of play, and our simulator has no clock, so the mod opens that gate for the event's roll.
 `./play --no-open-portal` keeps the game's rule; the agent then waits on the Act 3 map until the clock passes 800 s.
-Everything else the mod does is reading state, drawing panels, and making CommunicationMod's targeted commands face
-the player toward the target in the Shield and Spear fight, as the game's own clicks do.
+Everything else the mod does is reading state, drawing panels, making the network's moves through the game's own
+buttons and keys, and, where you ask for it, showing the fights faster.
 
 ## Troubleshooting
 
 - **"older than V2.2" or "its version cannot be read"**: `./play` plays V2.2 and newer. `./play --no-check-jar` plays
   any build; if it differs from V2.2 in a way that matters, the agent stops the run at the first difference.
-- **The game doesn't start, or closes at once**: read `game.log` in the run's folder. The usual causes are another
-  CommunicationMod version than 1.2.1, or, on Apple silicon, Rosetta missing for the game's own (Intel) Java
-  (`softwareupdate --install-rosetta`).
+- **The game doesn't start, or closes at once**: read `game.log` in the run's folder. The usual cause on Apple silicon is
+  Rosetta missing for the game's own (Intel) Java (`softwareupdate --install-rosetta`). Otherwise try `--no-fast-start`.
+- **The game starts, but the bot doesn't**: play through CommunicationMod, as before version 2.2. Install
+  [CommunicationMod](https://github.com/ForgottenArbiter/CommunicationMod), version **1.2.1** (the Workshop or its GitHub
+  releases), run `uv run python setup_game.py` again, and add `--bridge communicationmod` to your command. And please tell us.
 - **"missing ..." when `./play` starts**: a path in `game.json` is no longer there (the game or a mod moved): run
   `setup_game.py` again, or correct the path in `game.json`.
-- **A folder path with spaces**: CommunicationMod splits the agent's command at spaces. On macOS and Linux `./play`
-  refuses such a path: move the folder. On Windows it uses the folder's short (8.3) name instead, and refuses only
-  where the drive keeps none; then move the folder to a path without spaces, such as `C:\self-sts`.
-- **Windows**: the code paths for Windows (finding Steam, starting and stopping the game, the mods' settings kept in
-  `bridge-game\home`) are written and unit-tested but have not yet been run on a Windows machine. If something
-  fails, `game.log` and `agent.log` in the run's folder say where.
+- **"cannot read ... on its command line" on Windows**: the folder's path holds letters your system's language does not
+  know. Move the folder to a path of plain letters, such as `C:\self-sts`.
+- **A folder path with spaces** is a problem only with `--bridge communicationmod`, which splits the agent's command there: on
+  macOS and Linux `./play` refuses such a path then; move the folder.
+- **Windows**: we have no Windows computer with the game. Starting and stopping the game and the agent is tested on one
+  with a stand-in for the game; the rest for Windows (finding Steam, the mods' settings kept in `bridge-game\home`) is
+  unit-tested. If something fails, `game.log` and `agent.log` in the run's folder say where.
 - **The search on an NVIDIA card**: if the search stops with a CUDA error, or its first line says that the fast passes failed, add
   `--search-plain`: the same search at full precision, two to three times slower on an RTX card. It falls back to that by itself where it
   notices that the card computes wrong or has too little free memory (then only until the memory is free again), and says so in `agent.log`. `--search-device cpu` leaves the
   card alone.
 - **The mod jars**: `mod/SelfStsBridge.jar` (the mod) and `mod/SelfStsLaunch.jar` (a small launcher that tells
   ModTheSpire where your game's jar is, so nothing has to be linked or copied) are prebuilt. To build them yourself (a
-  JDK 9 or later, bash), run `java/bridge-mod/build.sh` after `setup_game.py`; it replaces the two jars in `mod/`
+  JDK 9 or later, bash), install CommunicationMod 1.2.1 (the build needs its jar), run `setup_game.py`, then `java/bridge-mod/build.sh`; it replaces the two jars in `mod/`
   (`git checkout mod` puts the prebuilt ones back).
 
 ## Repository layout
@@ -393,4 +394,4 @@ the player toward the target in the Shield and Spear fight, as the game's own cl
 
 ## License
 
-MIT (`LICENSE`). Slay the Spire belongs to Mega Crit, and the three mods belong to their authors: see `NOTICE.md`.
+MIT (`LICENSE`). Slay the Spire belongs to Mega Crit, and the mods belong to their authors: see `NOTICE.md`.

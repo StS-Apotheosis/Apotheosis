@@ -80,9 +80,10 @@ MODS = ("BaseMod.jar", "CommunicationMod.jar", "SelfStsBridge.jar")
 LAUNCHER = "SelfStsLaunch.jar"
 # ``game.json``'s keys (module docs): the required paths, then the optional ones.
 GAME_JSON = "game.json"
-GAME_JSON_KEYS = ("game_jar", "java", "modthespire", "basemod", "communicationmod")
-# ("rngfix": the RNG Fix mod's rngFix.jar, for `launch --rng-fix`.)
-GAME_JSON_OPTIONAL = ("bridge_mod", "launcher", "game_dir", "rngfix")
+GAME_JSON_KEYS = ("game_jar", "java", "modthespire", "basemod")
+# ("rngfix": the RNG Fix mod's rngFix.jar, for `launch --rng-fix`; "communicationmod": CommunicationMod's, for `launch --bridge communicationmod`,
+# required before version 2.2.)
+GAME_JSON_OPTIONAL = ("bridge_mod", "launcher", "game_dir", "rngfix", "communicationmod")
 # The game's profile directory by build (SaveHelper.getSaveDir, J:helpers/SaveHelper.java:35-37): GOG's and the betas'
 # ``betaPreferences``, every other build's (Steam's) ``preferences``. `prepare` writes the pinned profile into both, so
 # whichever build runs reads it (a Steam build given only the GOG directory starts from a fresh, locked profile).
@@ -152,23 +153,27 @@ class GameFiles:
     java: Path
     modthespire: Path
     basemod: Path
-    communicationmod: Path
     bridge_mod: Path
     launcher: Path
     game_dir: Path
     rngfix: Optional[Path] = None
+    communicationmod: Optional[Path] = None  # (for ``--bridge communicationmod`` alone)
     source: str = ""
 
-    def mods(self, rng_fix: bool = False) -> dict[str, Path]:
-        """`MODS`' names -> the jars copied into the game folder's ``mods/`` (``rng_fix``: the RNG Fix mod's too)."""
-        jars = {"BaseMod.jar": self.basemod, "CommunicationMod.jar": self.communicationmod, "SelfStsBridge.jar": self.bridge_mod}
+    def mods(self, rng_fix: bool = False, alone: bool = False) -> dict[str, Path]:
+        """`MODS`' names -> the jars copied into the game folder's ``mods/`` (``rng_fix``: the RNG Fix mod's too; ``alone``: without
+        CommunicationMod's, where our own mod speaks to the agent)."""
+        jars = {"BaseMod.jar": self.basemod, **({} if alone else {"CommunicationMod.jar": self.communicationmod}), "SelfStsBridge.jar": self.bridge_mod}
         if rng_fix and self.rngfix is not None:
             jars["rngFix.jar"] = self.rngfix
         return jars
 
-    def needed(self) -> list[Path]:
+    def needed(self, alone: bool = False) -> list[Path]:
         """The files a launch needs (the game's jar aside: `jar_check` reports it)."""
-        return [self.modthespire, self.basemod, self.communicationmod, self.bridge_mod, self.launcher, self.java]
+        if not alone and self.communicationmod is None:
+            raise SystemExit(f"{self.source}: no CommunicationMod.jar in it, which --bridge communicationmod plays through: install CommunicationMod "
+                             "1.2.1 and run setup_game.py again, or leave --bridge out")
+        return [self.modthespire, self.basemod, *([] if alone else [self.communicationmod]), self.bridge_mod, self.launcher, self.java]
 
 
 def ext_files(ext: Path) -> GameFiles:
@@ -515,7 +520,7 @@ def prepare(game: Path, files: GameFiles, agent_command: str, *, check_jar: bool
             final_act: bool = False, mod_jar: Path | None = None,
             window: tuple[int, int] | None = None, verbose: bool = False,
             rng_fix: bool = False, screen_shake: bool = False, fullscreen: bool = False,
-            language: str = "eng") -> tuple[tuple[int, int], str]:
+            language: str = "eng", alone: bool = False) -> tuple[tuple[int, int], str]:
     """Materializes ``game`` (creating it, or reusing one marked by ``MARKER``) for one launch with ``files``
     (`game_files`: the game's jar and Java stay where they are; the three mods' jars are copied in, `copy_mods`).
     ``fps`` overrides the profile's frame cap (and turns vsync off): at 10 fps the game's frame
@@ -555,7 +560,7 @@ def prepare(game: Path, files: GameFiles, agent_command: str, *, check_jar: bool
     profile = pinned_profile(profile_dir)
     if mod_jar is not None:
         files = dataclasses.replace(files, bridge_mod=Path(mod_jar))
-    for need in files.needed():
+    for need in files.needed(alone):
         if not need.exists():
             raise SystemExit(f"missing {need}: find your game and the mods first: uv run python setup_game.py "
                              "(README.md)")
@@ -569,7 +574,7 @@ def prepare(game: Path, files: GameFiles, agent_command: str, *, check_jar: bool
             (game / old).unlink()
     if rng_fix and (files.rngfix is None or not files.rngfix.exists()):
         raise SystemExit('--rng-fix: game.json names no "rngfix" (the RNG Fix mod\'s rngFix.jar), or the file is gone')
-    copy_mods(game, files.mods(rng_fix))
+    copy_mods(game, files.mods(rng_fix, alone))
 
     for d in ("saves", "runs", *PREFS_DIRS):
         shutil.rmtree(game / d, ignore_errors=True)
@@ -591,6 +596,13 @@ def prepare(game: Path, files: GameFiles, agent_command: str, *, check_jar: bool
         display[2], display[5] = str(fps), "false"
     (game / "info.displayconfig").write_text("".join(f"{line}\n" for line in display))
 
+    if alone:  # (our own mod starts the agent, ``launch --pipe``: a copy of CommunicationMod's an earlier launch left here goes)
+        old = game / "mods" / "CommunicationMod.jar"
+        try:
+            old.unlink(missing_ok=True)
+        except PermissionError as e:  # (Windows: a game that runs holds it)
+            raise SystemExit(f"cannot remove {old} ({e}): is a game started from this folder still running?") from None
+        return size, source
     cfg = game / "home" / mts_config() / "CommunicationMod"
     cfg.mkdir(parents=True, exist_ok=True)
     # java.util.Properties: '\' escapes, so the command must not contain one (`launch.command_path` writes a Windows

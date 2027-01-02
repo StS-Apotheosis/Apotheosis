@@ -39,6 +39,7 @@ import os
 import re
 import shutil
 import sys
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -362,72 +363,78 @@ def _card(c: dict) -> Span:
     return (c["name"], "red" if c.get("type") == "CURSE" else "")
 
 
-def _listed(label: str, items: list[Span]) -> list[Span]:
+def english(text: str) -> str:
+    """The panels' words as they stand here (``say``'s default). `names.words` gives another language's, and is never imported here: this
+    file goes into the public sts-trace on its own."""
+    return text
+
+
+def _listed(label: str, items: list[Span], say=english) -> list[Span]:
     """``label`` and the items, repeats counted ("Strike x5")."""
     counts = Counter(items)
-    out: list[Span] = [(label, "")]
+    out: list[Span] = [(say(label), "")]
     for i, (text, style) in enumerate(dict.fromkeys(items)):
-        out.append((" " if i == 0 else ", ", ""))
+        out.append((say(" ") if i == 0 else say(", "), ""))
         n = counts[(text, style)]
         out.append((text if n == 1 else f"{text} x{n}", style))
     return out
 
 
-def _join(parts: list[list[Span]], sep: str = ". ") -> list[Span]:
+def _join(parts: list[list[Span]], sep: str = ". ", say=english) -> list[Span]:
     out: list[Span] = []
     for p in parts:
         if not p:
             continue
         if out:
-            out.append((sep, ""))
+            out.append((say(sep), ""))
         out += p
     return out
 
 
-def _effects(d: Diff, potions: bool = True) -> list[list[Span]]:
+def _effects(d: Diff, potions: bool = True, say=english) -> list[list[Span]]:
     """The generic outcome: max HP, the deck, relics and potions."""
     out: list[list[Span]] = []
     if d.max_hp:
-        out.append([(f"Max HP {d.max_hp:+d}", "green" if d.max_hp > 0 else "red")])
+        out.append([(say("Max HP {}").format(f"{d.max_hp:+d}"), "green" if d.max_hp > 0 else "red")])
     if d.upgraded:
-        out.append(_listed("Upgraded:", [(f"{a['name']} -> {b['name']}", "") for a, b in d.upgraded]))
+        out.append(_listed("Upgraded:", [(f"{a['name']} -> {b['name']}", "") for a, b in d.upgraded], say=say))
     if d.added:
-        out.append(_listed("Added:", [_card(c) for c in d.added]))
+        out.append(_listed("Added:", [_card(c) for c in d.added], say=say))
     if d.removed:
-        out.append(_listed("Removed:", [(c["name"], "gone red") for c in d.removed]))
+        out.append(_listed("Removed:", [(c["name"], "gone red") for c in d.removed], say=say))
     if d.relics_added:
-        out.append(_listed("Relic:", [(r, "") for r in d.relics_added]))
+        out.append(_listed("Relic:", [(r, "") for r in d.relics_added], say=say))
     if d.relics_lost:
-        out.append(_listed("Lost relic:", [(r, "red") for r in d.relics_lost]))
+        out.append(_listed("Lost relic:", [(r, "red") for r in d.relics_lost], say=say))
     if potions and d.potions_added:
-        out.append(_listed("Potion:", [(p, "") for p in d.potions_added]))
+        out.append(_listed("Potion:", [(p, "") for p in d.potions_added], say=say))
     if d.keys_added:
-        out.append(_listed("Key:", [(k, "bold cyan") for k in d.keys_added]))
+        out.append(_listed("Key:", [(say(k), "bold cyan") for k in d.keys_added], say=say))
     return out
 
 
-def _potion_uses(p: Phase) -> list[list[Span]]:
+def _potion_uses(p: Phase, say=english) -> list[list[Span]]:
     out = []
     if p.potions_used:
-        out.append(_listed("Potions used:", [(n, "magenta") for n in p.potions_used]))
+        out.append(_listed("Potions used:", [(n, "magenta") for n in p.potions_used], say=say))
     if p.potions_discarded:
-        out.append(_listed("Discarded:", [(n, "pass") for n in p.potions_discarded]))
+        out.append(_listed("Discarded:", [(n, "pass") for n in p.potions_discarded], say=say))
     return out
 
 
-def _offered(names: list[str], pick: str | None) -> list[Span]:
+def _offered(names: list[str], pick: str | None, say=english) -> list[Span]:
     """An offer with the pick in bold and the rest gray (all gray when skipped)."""
-    out = _listed("Offered:", [(n, "pick" if n == pick else "pass") for n in names])
+    out = _listed("Offered:", [(n, "pick" if n == pick else "pass") for n in names], say=say)
     if pick == "bowl":
-        out += [(". ", ""), ("Singing Bowl: Max HP +2", "pick")]
+        out += [(say(". "), ""), (say("Singing Bowl: Max HP +2"), "pick")]
     elif pick not in names:
         out.append((" (skipped)", "plain"))
     return out
 
 
-def _offer_lines(p: Phase) -> list[list[Span]]:
+def _offer_lines(p: Phase, say=english) -> list[list[Span]]:
     """The phase's card offers (card rewards, Neow's, Dream Catcher's), one line each."""
-    return [_offered(o["names"], o["pick"]) for o in p.card_offers.values()]
+    return [_offered(o["names"], o["pick"], say=say) for o in p.card_offers.values()]
 
 
 def _net(d: Diff, p: Phase) -> Diff:
@@ -441,8 +448,8 @@ def _net(d: Diff, p: Phase) -> Diff:
     return Diff(**{**d.__dict__, "added": added, "max_hp": d.max_hp - 2 * bowls})
 
 
-def _monsters(names: list[str]) -> str:
-    return "".join(t for t, _ in _listed("", [(n, "") for n in names])).strip()
+def _monsters(names: list[str], say=english) -> str:
+    return "".join(t for t, _ in _listed("", [(n, "") for n in names], say=say)).strip()
 
 
 _ROOMS = {
@@ -459,7 +466,7 @@ _ROOMS = {
 _FIGHTS = {"MonsterRoomBoss": ("Boss", "bold red"), "MonsterRoomElite": ("Elite", "bold yellow")}
 
 
-def _reward_lines(p: Phase, d: Diff) -> list[list[Span]]:
+def _reward_lines(p: Phase, d: Diff, say=english) -> list[list[Span]]:
     """A reward screen's items (a fight's, a chest's): the card offers, then a line for the
     potions and one for the relics, taken in the normal color and left in gray. A card reward
     the agent proceeded past without opening its screen is an offer skipped like any other (the
@@ -475,10 +482,10 @@ def _reward_lines(p: Phase, d: Diff) -> list[list[Span]]:
         key = tuple(c.get("uuid") for c in held)
         told.add(key)
         offer = p.card_offers.get(key) or {"names": [c["name"] for c in held], "pick": None}
-        lines.append(_offered(offer["names"], offer["pick"]))
-    lines += [_offered(o["names"], o["pick"]) for key, o in p.card_offers.items() if key not in told]
+        lines.append(_offered(offer["names"], offer["pick"], say=say))
+    lines += [_offered(o["names"], o["pick"], say=say) for key, o in p.card_offers.items() if key not in told]
     cards = sum(1 for r in p.rewards or [] if r.get("reward_type") == "CARD")
-    lines += [[("Card reward skipped (cards not recorded)", "dim")]] * max(0, cards - len(lines))
+    lines += [[(say("Card reward skipped (cards not recorded)"), "dim")]] * max(0, cards - len(lines))
     nd = _net(d, p)
     relics, potions = list(nd.relics_added), list(nd.potions_added)
     got: dict[str, list[Span]] = {"POTION": [], "RELIC": []}
@@ -491,9 +498,9 @@ def _reward_lines(p: Phase, d: Diff) -> list[list[Span]]:
             name = t.split("_")[0].title()
             took = name in keys
             keys.discard(name)
-            line: list[Span] = [("Key: ", ""), (name, "bold cyan" if took else "left")]
+            line: list[Span] = [(say("Key:") + say(" "), ""), (say(name), "bold cyan" if took else "left")]
             if t == "SAPPHIRE_KEY" and (r.get("link") or {}).get("name"):
-                line.append((f" (instead of {r['link']['name']})", "dim"))
+                line.append((say(" (instead of {})").format(r["link"]["name"]), "dim"))
             other.append(line)
         elif t in got:
             name = r["relic" if t == "RELIC" else "potion"]["name"]
@@ -504,10 +511,10 @@ def _reward_lines(p: Phase, d: Diff) -> list[list[Span]]:
             got[t].append((name, "" if took else "left"))
         elif t not in ("GOLD", "STOLEN_GOLD", "CARD"):
             other.append([(str(t).replace("_", " ").title(), "")])
-    potion_line = _join(([_listed("Potion:", got["POTION"])] if got["POTION"] else []) + _potion_uses(p))
-    lines += [ln for ln in (potion_line, _listed("Relic:", got["RELIC"]) if got["RELIC"] else []) if ln]
+    potion_line = _join(([_listed("Potion:", got["POTION"], say=say)] if got["POTION"] else []) + _potion_uses(p, say=say), say=say)
+    lines += [ln for ln in (potion_line, _listed("Relic:", got["RELIC"], say=say) if got["RELIC"] else []) if ln]
     rest = Diff(0, nd.max_hp, 0, nd.added, nd.removed, nd.upgraded, relics, nd.relics_lost, potions, [], sorted(keys))
-    lines += other + [ln for ln in [_join(_effects(rest))] if ln]
+    lines += other + [ln for ln in [_join(_effects(rest, say=say), say=say)] if ln]
     return lines
 
 
@@ -524,7 +531,8 @@ def _act_title(gs: dict) -> Row:
     return Row(None, ("", ""), gs.get("current_hp", 0), gs.get("max_hp", 0), gs.get("gold", 0), 0, [title], act=act)
 
 
-def rows(ps: list[Phase]) -> list[Row]:
+def rows(ps: list[Phase], say=english) -> list[Row]:
+    """The table's rows; ``say``: the words in another language (`names.words`; the log panel's: the table is English)."""
     out: list[Row] = []
     last_floor = None
     last_act = 1
@@ -541,41 +549,41 @@ def rows(ps: list[Phase]) -> list[Row]:
                     room = ("Boss 2", room[1])
             style = "name bold" if room[0] in ("Boss", "Elite") else ""
             turns = f" ({p.turns} turn{'s' * (p.turns != 1)})"
-            parts = [[(_monsters(p.monsters) or "?", style), (turns, "dim")]] + _potion_uses(p)
+            parts = [[(_monsters(p.monsters, say) or "?", style), (turns, "dim")]] + _potion_uses(p, say=say)
             # A potion gone without a command (Fairy in a Bottle).
             _, gone = _multiset_diff(p.potions_used + p.potions_discarded, d.potions_lost)
             if gone:
-                parts.append(_listed("Potions consumed:", [(n, "magenta") for n in gone]))
-            parts += _effects(d, potions=False)
+                parts.append(_listed("Potions consumed:", [(n, "magenta") for n in gone], say=say))
+            parts += _effects(d, potions=False, say=say)
             if p.died:
-                parts.append([("DIED", "bold red")])
-            lines.append(_join(parts))
+                parts.append([(say("DIED"), "bold red")])
+            lines.append(_join(parts, say=say))
         elif p.kind == "rewards" and p.rewards is None and not p.card_offers and \
                 p.start.get("screen_type") == "COMPLETE" and p.start.get("room_type") == "MonsterRoomBoss":
             # The Act-3 boss room: no reward screen, only its Proceed (on to A20's second boss or
             # the VictoryRoom). A row only for what happened there (a potion).
-            parts = _potion_uses(p) + _effects(d)
+            parts = _potion_uses(p, say=say) + _effects(d, say=say)
             if not parts:
                 continue
-            lines.append(_join(parts))
+            lines.append(_join(parts, say=say))
         elif p.kind == "rewards":
-            lines += _reward_lines(p, d)
+            lines += _reward_lines(p, d, say=say)
         elif p.kind == "victory" and _act(p.end) == 4:
             # SpireHeart's pages, then the door (the three keys): Act 4 follows.
             room = ("Spire Heart", "bold cyan")
-            lines.append([("The keys open the door", "bold cyan")])
+            lines.append([(say("The keys open the door"), "bold cyan")])
         elif p.kind == "victory":
             room = ("Victory", "bold green")
             final = (p.start.get("selfsts") or {}).get("final_act") or keys_held(p.start)
-            lines.append([("The Heart: the run is won", "bold green")])
+            lines.append([(say("The Heart: the run is won"), "bold green")])
             if final:  # a heart run without all three keys: the door stays shut
                 held = keys_held(p.start)
-                lines.append([(f"The door stays shut (keys: {', '.join(k.title() for k in held) or 'none'})", "dim")])
+                lines.append([(say("The door stays shut (keys: {})").format(say(", ").join(say(k.title()) for k in held) or say("none")), "dim")])
         elif p.kind == "true_victory":
-            lines.append([("Heart killed: the run is won", "bold green")])
+            lines.append([(say("Heart killed: the run is won"), "bold green")])
         elif p.kind == "chest":
-            lines += [[("Skipped", "dim")]] if not p.opened else []
-            lines += _reward_lines(p, d) or ([[("Opened", "")]] if p.opened else [])
+            lines += [[(say("Skipped"), "dim")]] if not p.opened else []
+            lines += _reward_lines(p, d, say=say) or ([[(say("Opened"), "")]] if p.opened else [])
         elif p.kind in ("neow", "event"):
             head: list[Span] = []
             if p.kind == "event":
@@ -584,47 +592,47 @@ def rows(ps: list[Phase]) -> list[Row]:
             choices = [c for c in p.choices if not re.fullmatch(r"card\d+", c)]
             flips = len(p.choices) - len(choices)
             if flips:
-                choices = [f"{flips} cards flipped"]
+                choices = [say("{} cards flipped").format(flips)]
             if choices:
-                head += [(": " if head else "", "")] + [(" -> ".join(choices), "choice")]
+                head += [(say(": ") if head else "", "")] + [(" -> ".join(choices), "choice")]
             # An effect the chosen option's label already states (Neow's "Max HP +7").
-            said = " ".join(p.choices).lower()
-            effects = [e for e in _effects(_net(d, p)) if "".join(t for t, _ in e).lower() not in said]
-            lines.append(_join([head] + effects + _potion_uses(p)))
-            lines += _offer_lines(p)
+            said = " ".join(p.choices).lower().replace("最大生命值", "最大生命")  # (the game writes it both ways)
+            effects = [e for e in _effects(_net(d, p), say=say) if "".join(t for t, _ in e).lower() not in said]
+            lines.append(_join([head] + effects + _potion_uses(p, say=say), say=say))
+            lines += _offer_lines(p, say=say)
         elif p.kind == "campfire":
-            lines.append(_join([[(p.rest or "Left", "choice bold")]] + _effects(_net(d, p)) + _potion_uses(p)))
-            lines += _offer_lines(p)  # Dream Catcher's
+            lines.append(_join([[(p.rest or say("Left"), "choice bold")]] + _effects(_net(d, p), say=say) + _potion_uses(p, say=say), say=say))
+            lines += _offer_lines(p, say=say)  # Dream Catcher's
         elif p.kind == "shop":
             nd = _net(d, p)
             bought = [(t, s or "choice") for t, s in map(_card, nd.added)] + \
                 [(x, "choice") for x in nd.relics_added + nd.potions_added]
-            parts = [[(f"Spent {-d.gold} gold", "")]] if d.gold < 0 else []
+            parts = [[(say("Spent {} gold").format(-d.gold), "")]] if d.gold < 0 else []
             if nd.removed:
-                parts.append(_listed("Removed:", [(c["name"], "choice red") for c in nd.removed]))
+                parts.append(_listed("Removed:", [(c["name"], "choice red") for c in nd.removed], say=say))
             if bought:
-                parts.append(_listed("Bought:", bought))
+                parts.append(_listed("Bought:", bought, say=say))
             if not bought and not nd.removed:
-                parts.append([("Bought nothing", "dim")])
-            parts += _effects(Diff(0, nd.max_hp, 0, [], [], nd.upgraded, [], nd.relics_lost, [], []))
-            lines.append(_join(parts + _potion_uses(p)))
-            lines += _offer_lines(p)
+                parts.append([(say("Bought nothing"), "dim")])
+            parts += _effects(Diff(0, nd.max_hp, 0, [], [], nd.upgraded, [], nd.relics_lost, [], []), say=say)
+            lines.append(_join(parts + _potion_uses(p, say=say), say=say))
+            lines += _offer_lines(p, say=say)
         elif p.kind == "boss_relic":
             rest = Diff(**{**d.__dict__, "relics_added": [r for r in d.relics_added if r != p.relic_pick]})
             if p.relic_offer:
                 pick = None if p.relic_pick == "skip" else p.relic_pick
-                lines.append(_join([_offered(p.relic_offer, pick)] + _effects(rest)))
+                lines.append(_join([_offered(p.relic_offer, pick, say=say)] + _effects(rest, say=say), say=say))
             else:
-                lines.append(_join([[("Chest not opened", "dim")]] + _effects(rest)))
+                lines.append(_join([[(say("Chest not opened"), "dim")]] + _effects(rest, say=say), say=say))
         elif p.kind == "map":
-            uses = _potion_uses(p)
+            uses = _potion_uses(p, say=say)
             if not uses:
                 continue
-            lines.append(_join(uses + _effects(d, potions=False)))
+            lines.append(_join(uses + _effects(d, potions=False, say=say), say=say))
         else:
-            lines.append(_join(_effects(d)))
+            lines.append(_join(_effects(d, say=say), say=say))
         if (p.end.get("act") or 1) > (p.start.get("act") or 1):
-            lines.append([(f"Entered Act {p.end['act']} (heal)", "dim")])
+            lines.append([(say("Entered Act {} (heal)").format(p.end["act"]), "dim")])
         if _act(p.start) > last_act:
             out.append(_act_title(p.start))
             last_floor = None
@@ -685,8 +693,13 @@ def _paint(text: str, style: str, color: bool) -> str:
     return f"\x1b[{codes}m{text}\x1b[0m"
 
 
+def _columns(text: str) -> int:
+    """How many of a terminal's columns ``text`` takes: a Chinese character or mark takes two."""
+    return len(text) if text.isascii() else sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in text)
+
+
 def _wrap(spans: list[Span], width: int) -> list[list[Span]]:
-    """Greedy word wrap of styled text into lines of at most ``width`` characters. A piece with
+    """Greedy word wrap of styled text into lines of at most ``width`` columns. A piece with
     no space before it stays with the word it follows (the comma after a styled item never
     starts a line)."""
     words: list[tuple[str, str, bool]] = []  # (word, style, space before)
@@ -708,7 +721,7 @@ def _wrap(spans: list[Span], width: int) -> list[list[Span]]:
     lines: list[list[Span]] = [[]]
     n = 0
     for unit in units:
-        if n and n + (1 if unit[0][2] else 0) + sum(len(w) for w, _, _ in unit) > width:
+        if n and n + (1 if unit[0][2] else 0) + sum(_columns(w) for w, _, _ in unit) > width:
             lines.append([])
             n = 0
         for w, style, sp in unit:
@@ -720,12 +733,12 @@ def _wrap(spans: list[Span], width: int) -> list[list[Span]]:
                 if gap:
                     line.append((gap, ""))
                 line.append((w, style))
-            n += len(gap) + len(w)
+            n += len(gap) + _columns(w)
     return lines
 
 
 def _plain_len(spans: list[Span]) -> int:
-    return sum(len(t) for t, _ in spans)
+    return sum(_columns(t) for t, _ in spans)
 
 
 _EIGHTHS = " ▏▎▍▌▋▊▉"
@@ -769,7 +782,7 @@ def render(rs: list[Row], color: bool = False, width: int = 160, extra: str | No
     heads = ["Floor", "Room", "HP"] + (["Win"] if wins else []) + ["Gold"] + ([extra] if extra else []) + ["What happened"]
     w = [
         max([len("Floor")] + [len(str(r.floor)) for r in rooms if r.floor is not None]),
-        max([len("Room")] + [len(r.room[0]) for r in rooms]),
+        max([len("Room")] + [_columns(r.room[0]) for r in rooms]),
         max([len("HP")] + [_plain_len(c) for c in hp_cells]),
     ]
     if wins:

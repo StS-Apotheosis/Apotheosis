@@ -8,8 +8,6 @@ import com.megacrit.cardcrawl.core.CardCrawlGame;
 import com.megacrit.cardcrawl.dungeons.AbstractDungeon;
 import com.megacrit.cardcrawl.helpers.input.InputAction;
 import com.megacrit.cardcrawl.helpers.input.InputHelper;
-import communicationmod.GameStateListener;
-import communicationmod.InvalidCommandException;
 import java.util.HashSet;
 import java.util.Set;
 import selfsts.decisions.Decisions;
@@ -33,7 +31,7 @@ import selfsts.decisions.Quiet;
  */
 public final class OwnHands implements Hands {
   public static final String PROPERTY = "selfsts.hands";
-  public static final boolean ON = "own".equalsIgnoreCase(System.getProperty(PROPERTY));
+  public static final boolean ON = "own".equalsIgnoreCase(System.getProperty(PROPERTY)) || Pipe.ON;
   static final String VERB = "do ";
   /** Frames a step may wait for what it waits for (ten seconds). */
   static final int PATIENCE = 600;
@@ -61,17 +59,38 @@ public final class OwnHands implements Hands {
   private static boolean keptDown;
   private static boolean keptUp;
   private static final Set<Integer> keys = new HashSet<>();
+  /**
+   * What the player's own hands have done that the game has taken: a mouse button pressed and let go, each (the game acts on the one or the
+   * other: End Turn, a dragged card and a room on the map on the release), off our panels; the game's keys; a controller's buttons.
+   */
+  private static long touches;
+  /** A move ended with its button down: the release the game then sees is no one's. */
+  private static boolean ownRelease;
   /** CommunicationMod's commands not read yet; null: not to be had. */
-  private static java.lang.reflect.Field unread = ON ? queue() : null;
+  private static java.lang.reflect.Field unread = ON && !Pipe.ON ? queue() : null;
 
   private OwnHands() {}
+
+  static long touches() {
+    return touches;
+  }
+
+  /** The moves made so far. */
+  static int made() {
+    return done;
+  }
+
+  /** These hands, for a look that moves nothing ({@link Say}). */
+  static Hands hands() {
+    return HANDS;
+  }
 
   // ------------------------------------------------------------------ the move
 
   /** The move {@code in} begins: its first step runs with the next update. */
-  static void begin(String in) throws InvalidCommandException {
+  static void begin(String in) throws NoMove {
     if (act != null) {
-      throw new InvalidCommandException("Invalid command: do. " + input + " is not done yet");
+      throw new NoMove("Invalid command: do. " + input + " is not done yet");
     }
     if (decisions == null) {
       decisions = new Decisions(HANDS, true);
@@ -84,14 +103,17 @@ public final class OwnHands implements Hands {
   }
 
   /** The steps of {@code in} at the decision the game stands at now. */
-  private static Decisions.Act look(String in) throws InvalidCommandException {
+  private static Decisions.Act look(String in) throws NoMove {
     String b = Quiet.live();
+    if (b == null && Pipe.ON && Say.view() != null) {
+      b = "the player, who looks at something (" + Say.view() + ")";
+    }
     Decisions.Decision d = b == null ? decisions.detect() : null;
     // (The kind first: a map the player opens on a finished room is a MAP decision to `detect`, and "opt 0" a way to go there.)
     int cut = in.indexOf(' ');
     Decisions.Act a = d == null || cut < 0 || !d.kind.equals(in.substring(0, cut)) ? null : d.legal.get(in.substring(cut + 1));
     if (a == null) {
-      throw new InvalidCommandException("Invalid command: do. " + in + " is no move " + (b != null ? "while the game waits for " + b
+      throw new NoMove("Invalid command: do. " + in + " is no move " + (b != null ? "while the game waits for " + b
           : d == null ? "here: no decision stands" : "at " + d.kind + ": " + String.join(",", d.legal.keySet())));
     }
     return a;
@@ -121,9 +143,9 @@ public final class OwnHands implements Hands {
         begin(((String) head).substring(VERB.length()).trim());
         q.remove();
         Watch.Command.Prefix((String) head);
-        GameStateListener.registerCommandExecution();
+        Theirs.taken();
       }
-    } catch (InvalidCommandException e) {
+    } catch (NoMove e) {
       return;
     } catch (Throwable t) {
       unread = null; // (they come by the Door then)
@@ -217,6 +239,7 @@ public final class OwnHands implements Hands {
     input = null;
     begun = false;
     placed = false;
+    ownRelease = down;
     down = false;
     keys.clear();
     done++;
@@ -232,7 +255,9 @@ public final class OwnHands implements Hands {
       }
     }
     held = 0;
-    GameStateListener.registerStateChange(); // (CommunicationMod reports the move's outcome: once the game stands, `holds`)
+    if (!Pipe.ON) {
+      Theirs.changed();
+    } // (CommunicationMod reports the move's outcome: once the game stands, `holds`)
   }
 
   /**
@@ -261,6 +286,25 @@ public final class OwnHands implements Hands {
     return false;
   }
 
+  /**
+   * After a move to a room: the game walks there only while the map is open (its node's short wait, J:map/MapRoomNode.java:178-203), and a
+   * player may put the map away in that very moment; nothing would happen then until somebody opened it again. So it is opened again, by the
+   * game's own key for it, once nothing of the player's lies over the room (the monkey's find, bridge_1798855079).
+   */
+  static void mapAgain() {
+    AbstractDungeon.CurrentScreen s = AbstractDungeon.screen;
+    boolean looking = Say.view() != null || AbstractDungeon.isScreenUp && s != AbstractDungeon.CurrentScreen.COMBAT_REWARD;
+    if (act != null || s == AbstractDungeon.CurrentScreen.MAP || !"mapNodeWait".equals(Quiet.live())) {
+      away = 0;
+    } else if (!looking && ++away % AWAY == 0) {
+      System.out.println("selfsts hands: the map was put away on the way to a room: opened again");
+      keys.add(com.megacrit.cardcrawl.helpers.input.InputActionSet.map.getKey()); // (for the next update: cleared as it ends)
+    }
+  }
+
+  private static int away;
+  private static final int AWAY = 30;
+
   /** {@code selfsts.hands}: the moves made, and why the last one failed (told once). */
   static java.util.Map<String, Object> report() {
     java.util.LinkedHashMap<String, Object> m = new java.util.LinkedHashMap<>();
@@ -281,6 +325,17 @@ public final class OwnHands implements Hands {
       decisions = new Decisions(HANDS, true);
     }
     Stand.put(mod, decisions, done);
+  }
+
+  /** CommunicationMod's listener, where it speaks (loaded only then). */
+  private static final class Theirs {
+    static void taken() {
+      communicationmod.GameStateListener.registerCommandExecution();
+    }
+
+    static void changed() {
+      communicationmod.GameStateListener.registerStateChange();
+    }
   }
 
   // ------------------------------------------------------------------ the mouse and the keys
@@ -312,23 +367,27 @@ public final class OwnHands implements Hands {
 
   // ------------------------------------------------------------------ the patches
 
-  @SpirePatch(cls = "communicationmod.CommandExecutor", method = "executeCommand", paramtypez = {String.class})
+  @SpirePatch(requiredModId = "CommunicationMod", cls = "communicationmod.CommandExecutor", method = "executeCommand", paramtypez = {String.class})
   public static class Door {
     @SpirePrefixPatch
-    public static SpireReturn<Boolean> Prefix(String command) throws InvalidCommandException {
+    public static SpireReturn<Boolean> Prefix(String command) throws communicationmod.InvalidCommandException {
       if (!ON || command == null || !command.startsWith(VERB)) {
         return SpireReturn.Continue();
       }
-      begin(command.substring(VERB.length()).trim());
+      try {
+        begin(command.substring(VERB.length()).trim());
+      } catch (NoMove e) {
+        throw new communicationmod.InvalidCommandException(e.getMessage());
+      }
       return SpireReturn.Return(true);
     }
   }
 
-  @SpirePatch(cls = "communicationmod.GameStateListener", method = "hasDungeonStateChanged")
+  @SpirePatch(requiredModId = "CommunicationMod", cls = "communicationmod.GameStateListener", method = "hasDungeonStateChanged")
   public static class Report {
     @SpirePrefixPatch
     public static SpireReturn<Boolean> Prefix() {
-      return ON && holds() ? SpireReturn.Return(false) : SpireReturn.Continue();
+      return Pipe.ON || (ON && holds()) ? SpireReturn.Return(false) : SpireReturn.Continue(); // (mute, where this mod speaks itself)
     }
   }
 
@@ -338,7 +397,11 @@ public final class OwnHands implements Hands {
     public static void Prefix(CardCrawlGame __instance) {
       if (ON) {
         CanonReply.prepare(); // (once: the field list is read in the menu, before the first move's word, `Stand`)
-        take();
+        if (Pipe.ON) {
+          Pipe.before();
+        } else {
+          take();
+        }
         step();
       }
     }
@@ -347,6 +410,9 @@ public final class OwnHands implements Hands {
     public static void Postfix(CardCrawlGame __instance) {
       if (ON) {
         stepped();
+        if (Pipe.ON) {
+          Pipe.after();
+        }
       }
     }
   }
@@ -383,6 +449,26 @@ public final class OwnHands implements Hands {
         InputHelper.mX = x;
         InputHelper.mY = y;
       }
+      if (begun) {
+        return;
+      }
+      // (A press on our own panels never gets here: `ControlClicks`.)
+      if (InputHelper.justReleasedClickLeft && !ownRelease || InputHelper.justClickedLeft || InputHelper.justClickedRight
+          || InputHelper.justReleasedClickRight) {
+        touches++;
+      }
+      ownRelease = false;
+    }
+  }
+
+  @SpirePatch(clz = com.megacrit.cardcrawl.helpers.controller.CInputAction.class, method = "isJustPressed")
+  public static class Controller {
+    @SpirePostfixPatch
+    public static boolean Postfix(boolean __result) {
+      if (__result) {
+        touches++;
+      }
+      return __result;
     }
   }
 
@@ -390,6 +476,9 @@ public final class OwnHands implements Hands {
   public static class Key {
     @SpirePostfixPatch
     public static boolean Postfix(boolean __result, InputAction __instance) {
+      if (__result) {
+        touches++;
+      }
       return __result || (ON && !keys.isEmpty() && keys.contains(__instance.getKey()));
     }
   }

@@ -43,7 +43,7 @@ public final class TipPatch {
     }
   }
 
-  @SpirePatch(cls = "communicationmod.CommandExecutor", method = "executeClickCommand", paramtypez = {String[].class})
+  @SpirePatch(requiredModId = "CommunicationMod", cls = "communicationmod.CommandExecutor", method = "executeClickCommand", paramtypez = {String[].class})
   public static class Click {
     @SpirePrefixPatch
     public static SpireReturn<Void> Prefix(String[] tokens) {

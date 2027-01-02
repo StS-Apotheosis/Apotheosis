@@ -173,6 +173,8 @@ NEG = np.float32(-1e9)  # the trainer's logit off the mask (`sts_train.models.NE
 TIE = 1e-4  # `greedy_action`'s tie band (module docs; `sts_train.export_numpy.TIE`)
 FORMAT = "sts-numpy-agent"
 FORMAT_VERSION = 1
+# An export with the combat numbers: a bridge that cannot compute them refuses it by this version, never plays it without them.
+NUMBERS_FORMAT_VERSION = 2
 
 # The derived values this module computes, per token type: a group naming another one belongs to
 # an encoding this port does not know (`Net.__init__` refuses it).
@@ -410,8 +412,9 @@ class Net:
     """The exported agent (module docs). Build it with `Net.load`."""
 
     def __init__(self, cfg: dict, arrays: dict[str, np.ndarray]):
-        if cfg.get("format") != FORMAT or cfg.get("format_version") != FORMAT_VERSION:
-            raise ValueError(f"not a {FORMAT} v{FORMAT_VERSION} export: {cfg.get('format')!r} v{cfg.get('format_version')!r}")
+        if cfg.get("format") != FORMAT or cfg.get("format_version") not in (FORMAT_VERSION, NUMBERS_FORMAT_VERSION):
+            raise ValueError(f"not a {FORMAT} v{FORMAT_VERSION} or v{NUMBERS_FORMAT_VERSION} export: {cfg.get('format')!r} "
+                             f"v{cfg.get('format_version')!r}")
         self.cfg = cfg
         m, enc, f = cfg["model"], cfg["encoding"], cfg["featurizer"]
         # Draft 16 (module docs): an export of before the switch (encoder draft 15) has no ORB token type and reads another
@@ -537,6 +540,20 @@ class Net:
             }
 
         self.blocks = [block(f"trunk.blocks.{i}") for i in range(int(m["layers"]))]
+        # The combat numbers (`sts_train.combat_numbers`; the export's ``combat_numbers``): None without the module.
+        self.numbers, spec = None, cfg.get("combat_numbers")
+        if not bool(spec) == ("combat_numbers.f.0.weight" in arrays) == (cfg["format_version"] == NUMBERS_FORMAT_VERSION):
+            raise ValueError("the export's agent.json, its arrays and its format version disagree about the combat numbers: export the "
+                             "checkpoint again")
+        if spec:
+            from sts_train import combat_numbers as cn  # (numpy alone: nothing of torch)
+
+            if spec["version"] != cn.VERSION:
+                raise ValueError(f"the network reads the combat numbers {spec['version']!r}; this bridge computes {cn.VERSION!r}")
+            p = "combat_numbers."
+            self.numbers = {"arrays": {k: arrays[p + k] for k in ("card_facts", "power_places", "relic_places")}, "ints": spec["ints"]}
+            self.numbers_in = Linear(np.ascontiguousarray(arrays[p + "f.0.weight"].T), arrays[p + "f.0.bias"])
+            self.numbers_out = Linear(np.ascontiguousarray(arrays[p + "f.2.weight"].T), None)
         self.ln = (f32("trunk.ln.weight"), f32("trunk.ln.bias"))
         # The policy matrix: the one shared W_pi, or (kind3, module docs) one per group of decisions.
         self.policy_heads = str(m.get("policy_heads") or "shared")
@@ -686,6 +703,17 @@ class Net:
             # A schema may append columns; `cards` may not grow, as `cards_b` is read after it.
             raise ValueError(f"table {name!r}: {x.shape[-1]} columns, the checkpoint's schema has {want[-1]}")
         return x.astype(np.int64)
+
+    def _add_combat_numbers(self, obs: dict, tok: "Tokens", x: np.ndarray) -> np.ndarray:
+        """The tokens with the combat numbers' vector on the combat moves' (`sts_train.combat_numbers`, the lines the trainer
+        runs; `encoding.model.CombatNumbers`)."""
+        from sts_train import combat_numbers as cn  # (numpy alone: nothing of torch)
+
+        at = np.flatnonzero(tok.action >= 0)
+        z, active = cn.numbers(cn.NumpyOps, self.numbers, {t: self._table(obs, t)[None] for t in cn.TABLES}, np.zeros(at.size, np.int64),
+                               tok.action[at])
+        x[at[active]] += self.numbers_out(gelu(self.numbers_in(cn.encode(cn.NumpyOps, z, active)[active])))
+        return x
 
     # ---- the featurizer (`sts_train.encoding.featurizer`, one sample) --------------------------
     def _bag(self, name: str, x: np.ndarray | None, derived: dict[str, np.ndarray], m: int) -> np.ndarray:
@@ -1126,6 +1154,8 @@ class Net:
         without a tower the trunk's own readout; None with a tower and ``tower`` False (the tower is not run)."""
         tok, frac = self.encode(obs, mask)
         x = self._embed(tok, frac)
+        if self.numbers is not None:
+            x = self._add_combat_numbers(obs, tok, x)
         rel = self._relations(tok)
         for blk in self.blocks:
             x = self._block(blk, x, rel)

@@ -23,6 +23,8 @@ import javassist.expr.MethodCall;
  * later). Nothing here writes a flag of the game's results, and {@code updateFirst} only ever raises them, so a click of
  * the agent's in the very frame of a press on the panel is the game's as ever.
  *
+ * <p>The log panel's scroll bar ({@link LogPanel.Scroll}; version 35) is held the same way, and the wheel over that panel is its own.
+ *
  * <p>A failure here lets every click through from then on: the panel is off, the game is as without it. The edit fails
  * loudly if {@code updateFirst} ever reads the buttons otherwise; build.sh applies it to the pinned jar and requires both
  * reads (check/AnchorCheck.java).
@@ -43,8 +45,15 @@ public final class ControlClicks {
       return down;
     }
     try {
-      boolean over = !CardCrawlGame.isPopupOpen && HudOverlay.overControls(InputHelper.mX, InputHelper.mY);
+      boolean over = !CardCrawlGame.isPopupOpen
+          && (HudOverlay.overControls(InputHelper.mX, InputHelper.mY) || HudOverlay.overLogBar(InputHelper.mX, InputHelper.mY));
       if (which == 0) {
+        // (The wheel over the log panel scrolls it, and not the map or the list under it.)
+        if ((InputHelper.scrolledUp || InputHelper.scrolledDown) && !CardCrawlGame.isPopupOpen
+            && HudOverlay.logWheel(InputHelper.mX, InputHelper.mY, InputHelper.scrolledUp)) {
+          InputHelper.scrolledUp = false;
+          InputHelper.scrolledDown = false;
+        }
         if (!LEFT.step(down, InputHelper.touchDown, InputHelper.touchUp, over)) {
           if (LEFT.ended) {
             HudOverlay.controlsLetGo();

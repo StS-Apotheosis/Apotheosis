@@ -48,7 +48,7 @@ import java.util.LinkedHashMap;
  * pinned to: the game does not start with another). Version 11 adds {@code souls} ({@link SoulsReport}). Version 18
  * adds the other characters' state CommunicationMod leaves out ({@link #characterState}: the stance and four counters).
  */
-@SpirePatch(cls = "communicationmod.GameStateConverter", method = "getGameState")
+@SpirePatch(requiredModId = "CommunicationMod", cls = "communicationmod.GameStateConverter", method = "getGameState")
 public class RngStatePatch {
   /**
    * This mod's state additions: 1 the streams; 2 playtime and this marker (with the O6 patch's flag,
@@ -124,8 +124,11 @@ public class RngStatePatch {
    * death, the shop's rug, the Proceed that pops out late, an event's text box ({@code Decisions}' {@code live}; 2027-01-01);
    * and the network's moves by this mod's own hands, where asked for ({@link OwnHands}; {@code selfsts.hands}).
    * 34 after each of those moves, once: where the game stands, its legal inputs and its whole state ({@link Stand}; {@code selfsts.at}).
+   * 35 the log panel's width stays the same, its text clear of the frame, it scrolls through the run, and it can be transparent over a full screen ({@code faint}) where it is otherwise not drawn ({@link HudOverlay}; drawing only; 2027-01-01).
+   * 36 {@code own} in {@code selfsts} under {@code -Dselfsts.say=beside} ({@link Say}: what the game shows in this mod's own words, for the agent to
+   * hold against CommunicationMod's message; reads only; step 4b of a bridge of our own, 2027-01-01).
    */
-  public static final int VERSION = 34;
+  public static final int VERSION = 36;
 
   public static java.util.HashMap<String, Object> Postfix(java.util.HashMap<String, Object> __result) {
     // The recovery's side value shop_seen: the shop screen is looked for at every message built, as at every
@@ -193,7 +196,9 @@ public class RngStatePatch {
     mod.put("panels", Advisor.panels());
     if (OwnHands.ON) {
       mod.put("hands", OwnHands.report());  // (version 33: the moves this mod makes itself)
-      OwnHands.stand(mod);  // (version 34: and where the game stands after each)
+      if (!Pipe.ON) {
+        OwnHands.stand(mod);  // (version 34: and where the game stands after each; on our own line `Say` says it once)
+      }
     }
     mod.put("idle", Advisor.idle());
     mod.put("played", Advisor.played());
@@ -222,6 +227,9 @@ public class RngStatePatch {
       CanonReply.reply(mod); // version 20: the canonical state, when asked and the moment allows (21: more moments)
     } catch (Throwable e) {
       mod.remove("canon");
+    }
+    if (Say.BESIDE) {
+      mod.put("own", Say.now(OwnHands.hands(), true)); // (version 36: the whole message in this mod's own words, beside CommunicationMod's)
     }
     __result.put("selfsts", mod);
     return __result;

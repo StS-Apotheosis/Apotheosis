@@ -141,7 +141,8 @@ class Translator:
     The translator keeps each current card's construction index, removing the two it flipped
     when the board shrinks after a pair resolves."""
 
-    def __init__(self) -> None:
+    def __init__(self, ours: bool = False) -> None:
+        self.ours = ours  # our own mod's line (`say`): the move goes in the engine's words, and Match and Keep's cards are listed in its order
         self.board: list[int] | None = None  # construction index of each current group card
         self.flipped: list[int] = []  # group positions flipped since the last resolution
 
@@ -160,6 +161,8 @@ class Translator:
         if not inp.startswith("opt "):
             # A potion verb at the board: not a flip.
             return to_command(inp, kind, eng, cm_state)
+        if self.ours:
+            return f"choose {[x for x in legal if x.startswith('opt ')].index(inp)}"
         cards = eng["room"]["event"]["f"]["cards"]
         if self.board is None:
             if len(cards) != 12:

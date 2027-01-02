@@ -1,23 +1,24 @@
 #!/usr/bin/env python3
-"""Finds your Slay the Spire install and the three mods it needs, and writes where they are to ``game.json``, which
+"""Finds your Slay the Spire install and the two mods it needs, and writes where they are to ``game.json``, which
 ``./play`` (``play.cmd`` on Windows) reads.
 
     uv run python setup_game.py                     # finds a Steam install and the Workshop mods by itself
     uv run python setup_game.py --game PATH         # the game's folder (the one holding desktop-1.0.jar), or SlayTheSpire.app
-    uv run python setup_game.py --mods DIR          # a folder holding ModTheSpire.jar, BaseMod.jar and CommunicationMod.jar
-    uv run python setup_game.py --mts JAR --basemod JAR --commod JAR
+    uv run python setup_game.py --mods DIR          # a folder holding ModTheSpire.jar and BaseMod.jar
+    uv run python setup_game.py --mts JAR --basemod JAR
 
 (``uv run python`` is the same on every system; any Python 3.9 or later runs it too.) Nothing of the game is copied or linked and nothing in your install
 changes. ``game.json`` holds absolute paths, and you may edit it by hand (JSON: on Windows write a path's backslashes twice, or use forward slashes)::
 
     {"game_jar": ".../desktop-1.0.jar",            the game's jar
      "java": ".../jre/bin/java",                   the game's own Java 8 (jre\\bin\\java.exe on Windows)
-     "modthespire": ".../ModTheSpire.jar", "basemod": ".../BaseMod.jar", "communicationmod": ".../CommunicationMod.jar"}
+     "modthespire": ".../ModTheSpire.jar", "basemod": ".../BaseMod.jar"}
 
 and optionally ``bridge_mod`` and ``launcher`` (default ``mod/SelfStsBridge.jar`` and ``mod/SelfStsLaunch.jar`` here),
-``game_dir`` (default ``bridge-game/`` here) and ``rngfix`` (the RNG Fix mod's ``rngFix.jar``, for ``./play --rng-fix``:
-written when the jar is found beside the others). ``./play`` runs the game from that folder with its own profile and
-settings and small copies of the three mods' jars, so your saves, your profile and your ModTheSpire settings are never
+``game_dir`` (default ``bridge-game/`` here), ``rngfix`` (the RNG Fix mod's ``rngFix.jar``, for ``./play --rng-fix``) and
+``communicationmod`` (CommunicationMod 1.2.1's jar, for ``./play --bridge communicationmod``, the way before version 2.2): these two are
+written when the jar is found beside the others (or named, ``--commod JAR``). ``./play`` runs the game from that folder with its own profile and
+settings and small copies of the mods' jars, so your saves, your profile and your ModTheSpire settings are never
 read or written (``sts_bridge.gamedir``).
 
 Run it again after the game or a mod moves (an update in place needs nothing). macOS, Linux and Windows; the standard
@@ -36,8 +37,9 @@ import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-MODS = {"mts": "ModTheSpire.jar", "basemod": "BaseMod.jar", "commod": "CommunicationMod.jar"}
-MOD_KEYS = {"mts": "modthespire", "basemod": "basemod", "commod": "communicationmod"}  # game.json's keys
+MODS = {"mts": "ModTheSpire.jar", "basemod": "BaseMod.jar"}
+MOD_KEYS = {"mts": "modthespire", "basemod": "basemod"}  # game.json's keys
+COMMOD = "CommunicationMod.jar"  # optional since version 2.2, for ./play --bridge communicationmod
 RNG_FIX = "rngFix.jar"  # the RNG Fix mod (Steam Workshop 2181005326): optional, for ./play --rng-fix
 COMMOD_VERSION = "1.2.1"  # the bridge mod patches CommunicationMod 1.2.1's command executor
 STS_APP_ID = "646570"
@@ -156,7 +158,7 @@ def find_game(libraries: list[Path], home: Path | None = None, environ=None) -> 
 
 
 def find_mods(dirs: list[Path]) -> dict[str, Path]:
-    """The three mods' jars in ``dirs`` (each searched two levels deep: a Workshop item is a folder of its own)."""
+    """`MODS`' jars in ``dirs`` (each searched two levels deep: a Workshop item is a folder of its own)."""
     found = {}
     for d in dirs:
         if not d.exists():
@@ -193,7 +195,7 @@ def discover(game_arg: Path | None, mod_dirs: list[Path], given: dict[str, Path 
              libraries: list[Path] | None = None, home: Path | None = None) -> tuple[dict | None, str | None]:
     """``(game.json's required entries, None)``, or ``(None, what was not found)``: the game from ``game_arg`` or
     `find_game`, the mods from ``mod_dirs``, the Steam Workshop's folders, the game's folder and its ``mods/``, each
-    replaced by a jar named in ``given``. With them ``rngfix`` when the RNG Fix mod's jar is in one of those folders."""
+    replaced by a jar named in ``given``. With them ``rngfix`` and ``communicationmod`` when those mods' jars are in one of those folders."""
     libraries = steam_libraries() if libraries is None else libraries
     game = game_folder(game_arg.expanduser().absolute()) if game_arg else find_game(libraries, home)
     if game is None:
@@ -210,12 +212,15 @@ def discover(game_arg: Path | None, mod_dirs: list[Path], given: dict[str, Path 
             mods[key] = given[key].expanduser().absolute()
     missing = [MODS[k] for k in MODS if k not in mods or not mods[k].is_file()]
     if missing:
-        return None, (f"not found: {', '.join(missing)}. Subscribe to ModTheSpire, BaseMod and CommunicationMod "
+        return None, (f"not found: {', '.join(missing)}. Subscribe to ModTheSpire and BaseMod "
                       "in the Steam Workshop (start the game once from Steam so they download), or pass --mods DIR, a "
-                      "folder holding the three jars (README.md says where to get them without Steam).")
+                      "folder holding the two jars (README.md says where to get them without Steam).")
     rng_fix = find_jar(dirs, RNG_FIX)
+    commod = given["commod"].expanduser().absolute() if given.get("commod") else find_jar(dirs, COMMOD)
+    if commod is not None and not commod.is_file():
+        return None, f"no CommunicationMod.jar at {commod}"
     return {"game_jar": game / "desktop-1.0.jar", "java": java, **{MOD_KEYS[k]: mods[k] for k in MODS},
-            **({"rngfix": rng_fix} if rng_fix else {})}, None
+            **({"rngfix": rng_fix} if rng_fix else {}), **({"communicationmod": commod} if commod else {})}, None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -226,11 +231,11 @@ def main(argv: list[str] | None = None) -> int:
                     help="a folder holding the mods' jars (searched two levels deep; may be given more than once)")
     ap.add_argument("--mts", type=Path, help="ModTheSpire.jar")
     ap.add_argument("--basemod", type=Path, help="BaseMod.jar")
-    ap.add_argument("--commod", type=Path, help="CommunicationMod.jar (version 1.2.1)")
+    ap.add_argument("--commod", type=Path, help="CommunicationMod.jar (version 1.2.1; optional, for ./play --bridge communicationmod)")
     ap.add_argument("--out", type=Path, default=HERE / "game.json", help="the file to write (default game.json here)")
     args = ap.parse_args(argv)
 
-    found, why = discover(args.game, args.mods, {k: getattr(args, k) for k in MODS})
+    found, why = discover(args.game, args.mods, {k: getattr(args, k) for k in (*MODS, "commod")})
     if found is None:
         print(f"setup_game.py: {why}")
         return 2
@@ -244,6 +249,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{MODS[key] + ':':<18} {found[MOD_KEYS[key]]}")
     if found.get("rngfix"):
         print(f"{RNG_FIX + ':':<18} {found['rngfix']} (optional: ./play --rng-fix)")
+    if found.get("communicationmod"):
+        version = commod_version(found["communicationmod"])
+        print(f"{COMMOD + ':':<18} {found['communicationmod']} (optional: ./play --bridge communicationmod"
+              + (")" if version == COMMOD_VERSION else f", which needs its version {COMMOD_VERSION}; this is {version})"))
     print(f"written to {args.out}")
 
     ok = True
@@ -257,11 +266,6 @@ def main(argv: list[str] | None = None) -> int:
     else:
         ok = ok and playable
         print(f"desktop-1.0.jar:   {note}")
-    version = commod_version(files.communicationmod)
-    if version != COMMOD_VERSION:
-        ok = False
-        print(f"CommunicationMod:  version {version}, not {COMMOD_VERSION}: the bridge mod patches 1.2.1's command "
-              "executor; with another version the game may refuse to start (game.log in the run's folder says why)")
     try:
         res = subprocess.run([str(files.java), "-version"], capture_output=True, text=True, timeout=30)
         line = (res.stderr or res.stdout).strip().splitlines()[:1]

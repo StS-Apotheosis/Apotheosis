@@ -97,7 +97,7 @@ public class SurroundedFacingPatch {
     return lines;
   }
 
-  @SpirePatch(cls = "communicationmod.CommandExecutor", method = "executePlayCommand")
+  @SpirePatch(requiredModId = "CommunicationMod", cls = "communicationmod.CommandExecutor", method = "executePlayCommand")
   public static class Play {
     @SpireInsertPatch(locator = Locator.class)
     public static void Insert(String[] tokens) {
@@ -114,7 +114,7 @@ public class SurroundedFacingPatch {
     }
   }
 
-  @SpirePatch(cls = "communicationmod.CommandExecutor", method = "executePotionCommand")
+  @SpirePatch(requiredModId = "CommunicationMod", cls = "communicationmod.CommandExecutor", method = "executePotionCommand")
   public static class Potion {
     @SpireInsertPatch(locator = Locator.class)
     public static void Insert(String[] tokens) {

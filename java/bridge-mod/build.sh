@@ -136,6 +136,10 @@ else
   mod_install="$ext/_ModTheSpire/mods/SelfStsBridge.jar"; launch_install="$ext/lib/SelfStsLaunch.jar"
   work="$ext/bridge-mod-build"
 fi
+if [ "$commod_jar" = None ]; then
+  echo "building the mod needs CommunicationMod 1.2.1 (playing does not: mod/SelfStsBridge.jar is built already): install it, and run setup_game.py again" >&2
+  exit 2
+fi
 cp="$sts_jar:$mts_jar:$commod_jar:$basemod_jar"
 for f in "$sts_jar" "$mts_jar" "$commod_jar" "$basemod_jar"; do
   [ -f "$f" ] || { echo "missing $f (find your game and the mods first: uv run python setup_game.py; README.md)" >&2; exit 2; }
@@ -163,8 +167,11 @@ javac --release 8 -encoding UTF-8 -nowarn -cp "$cp:$out/classes" -d "$out/classe
 javac -nowarn -cp "$cp:$out/classes" -d "$out/check" "$here/check/AnchorCheck.java"
 java -cp "$cp:$out/classes:$out/check" AnchorCheck "$sts_jar" "$out/classes" "$commod_jar" "$out/patched"
 # The HUD overlay's channel (its listener and parser; the drawing needs the game).
-javac -encoding UTF-8 -nowarn -cp "$cp:$out/classes" -d "$out/check" "$here/check/HudCheck.java" "$here/check/DeckCheck.java" "$here/check/ControlCheck.java"
+javac -encoding UTF-8 -nowarn -cp "$cp:$out/classes" -d "$out/check" "$here/check/HudCheck.java" "$here/check/DeckCheck.java" "$here/check/ControlCheck.java" "$here/check/LogCheck.java" "$here/check/ChildCheck.java"
 java -cp "$cp:$out/classes:$out/check" HudCheck
+java -cp "$cp:$out/classes:$out/check" selfsts.bridge.LogCheck
+# The agent's process and its lines (no game in it: on Windows too, tools/release/windows).
+java -cp "$cp:$out/classes:$out/check" selfsts.bridge.ChildCheck
 # The control panel, its clicks through the game's own InputHelper as ControlClicks patches it (AnchorCheck wrote it).
 java -cp "$out/patched:$cp:$out/classes:$out/check" ControlCheck
 cp "$here/ModTheSpire.json" "$out/classes/"

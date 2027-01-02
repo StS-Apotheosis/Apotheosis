@@ -263,7 +263,7 @@ public final class Watch implements PostUpdateSubscriber {
   }
 
   /** CommunicationMod's commands, as they are carried out (before the update they run in). */
-  @SpirePatch(cls = "communicationmod.CommandExecutor", method = "executeCommand", paramtypez = {String.class})
+  @SpirePatch(requiredModId = "CommunicationMod", cls = "communicationmod.CommandExecutor", method = "executeCommand", paramtypez = {String.class})
   public static class Command {
     @SpirePrefixPatch
     public static void Prefix(String command) {

@@ -169,6 +169,8 @@ def build_agent(args: dict, schema: Schema, env=None) -> tuple[nn.Module, list[s
             raise ValueError("v_tower (the V tower) is the transformer's: the MLP has no VALUE token")
         if args.get("a_head"):
             raise ValueError("a_head (the advantage head) is the transformer's: the MLP has no action tokens")
+        if args.get("combat_numbers"):
+            raise ValueError("combat_numbers is the transformer's: the MLP has no action tokens")
         tables = [t for t in args["tables"].split(",") if t]
         return MlpAgent(schema, tables, args["hidden"], value_heads=value_heads), tables
     if kind not in ("transformer", "v2"):
@@ -224,6 +226,7 @@ def build_agent(args: dict, schema: Schema, env=None) -> tuple[nn.Module, list[s
         v_tower=int(args.get("v_tower") or 0),  # the V tower (none before the flag; vtrunk fit --v-tower N)
         # the W tower's own inputs (none before the flags; module docs "The W tower's own inputs")
         w_boss=int(args.get("w_boss") or 0), w_map=int(args.get("w_map") or 0),
+        combat_numbers=args.get("combat_numbers") or "",  # (`sts_train.combat_numbers`' version; none before the argument)
     )
     return agent, agent.tables
 

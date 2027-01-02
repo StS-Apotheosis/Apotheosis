@@ -380,7 +380,8 @@ def compare(
             eq(
                 f"monster {k} move",
                 (m["intent"], mv["next_move"], mv["base_damage"], adjusted, hits),
-                (cm_m["intent"], cm_m["move_id"], cm_m["move_base_damage"], cm_m["move_adjusted_damage"], cm_m["move_hits"]),
+                # (One the game has dead already, `gone` above, has no intent to tell.)
+                tuple(cm_m.get(f) for f in ("intent", "move_id", "move_base_damage", "move_adjusted_damage", "move_hits")),
             )
 
     ss = gs.get("screen_state") or {}

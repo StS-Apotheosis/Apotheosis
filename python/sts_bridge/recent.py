@@ -9,7 +9,8 @@ keeps the last `KEEP` finished phases and turns them into the panel's rows with 
 without the columns a player sees on screen anyway (the floor's HP and gold). A phase is shown once it is over (the
 next one began): the room the run stands in is not a row yet.
 
-A row of the payload (`rows`): ``{"f": the floor, "room": [text, colour], "lines":
+A row of the payload (`rows`): ``{"n": its phase's number in the run (the mod keeps every row it was told by it: the panel's
+scrolling), "notes": how many of its last lines are notes (left out without one), "f": the floor, "room": [text, colour], "lines":
 [[[text, colour], ...], ...], "new": the newest floor's rows, "w": [the win probability at the floor's end, its
 change from the floor before, the change's colour]}`` (``w`` where `rows` is given the run's values: the user,
 2026-11-19; the mod shows it once a floor, at the right); the colours are the overlay's, by one rule
@@ -26,11 +27,15 @@ from __future__ import annotations
 import re
 
 from . import summary
+from .names import english
 
 KEEP = 14  # finished phases kept (a floor is one to three: a fight, its rewards, the map between)
 
 # A fight's length, which the table shows and the panel leaves out (not a choice, and it wraps).
 _TURNS = re.compile(r"^ \(\d+ turns?\)$")
+
+# The Chinese full stop and the comma of a list (`_breaks`).
+_MARKS = "\u3002\u3001"
 
 
 def _colour(style: str) -> str | None:
@@ -51,7 +56,7 @@ def _colour(style: str) -> str | None:
     return "bad" if "red" in tokens else "good" if "green" in tokens else "gold" if "cyan" in tokens else "text"
 
 
-def _segments(spans) -> list[list[str]]:
+def _segments(spans, say=english) -> list[list[str]]:
     """A summary line's spans as the overlay's segments, neighbours of one colour joined. A line says less here than
     in the table: a fight's turns go; an upgrade names the card it made (``Bludgeon+``, not ``Bludgeon ->
     Bludgeon+``); an offer's pick is gold and the rest dim, so ``Offered:`` goes, and an offer with no pick says
@@ -67,32 +72,48 @@ def _segments(spans) -> list[list[str]]:
             out[-1][0] += text
         else:
             out.append([text, colour])
-    if out and out[0][0].startswith("Offered:"):
-        rest = out[0][0][len("Offered:"):].lstrip()
+    if out and out[0][0].startswith(say("Offered:")):
+        rest = out[0][0][len(say("Offered:")):].lstrip()
         picked = any(colour == "gold" for _, colour in out[1:])
-        out = ([] if picked else [["Skipped: ", "dim"]]) + ([[rest, out[0][1]]] if rest else []) + out[1:]
+        out = ([] if picked else [[say("Skipped:") + say(" "), "dim"]]) + ([[rest, out[0][1]]] if rest else []) + out[1:]
     return out
 
 
-def _smithed(line: list[list[str]]) -> list[list[str]]:
+def _smithed(line: list[list[str]], say=english) -> list[list[str]]:
     """A campfire's line with the card the smith upgraded in gold: it is half of the choice (``Smith`` is the other)."""
     out: list[list[str]] = []
     for text, colour in line:
-        head, mark, tail = text.partition("Upgraded: ")
+        head, mark, tail = text.partition(say("Upgraded:") + say(" "))
         if colour != "text" or not mark:
             out.append([text, colour])
             continue
-        card, dot, rest = tail.partition(". ")
+        card, dot, rest = tail.partition(say(". "))
         out += [[head + mark, "text"], [card, "gold"]] + ([[dot + rest, "text"]] if dot else [])
+    return out
+
+
+def _breaks(line: list[list[str]]) -> list[list[str]]:
+    """A Chinese line in pieces the panel may break between. It breaks at a space and between two segments (J:LogPanel.java, wrap, in our
+    mod), and Chinese has no spaces: a segment ends after each ``\u3002`` and ``\u3001``, and one that begins with such a mark gives it to the
+    segment before, so that no line begins with one. (Neighbours of one colour are drawn as one.)"""
+    out: list[list[str]] = []
+    for text, colour in line:
+        while out and text[:1] in _MARKS and text:
+            out[-1][0] += text[0]
+            text = text[1:]
+        out += [[piece, colour] for piece in re.split("(?<=[" + _MARKS + "])", text) if piece]
     return out
 
 
 class Recent:
     """The live phases of a run (module docs)."""
 
-    def __init__(self, keep: int = KEEP):
+    def __init__(self, keep: int = KEEP, say=english):
         self.keep = keep
+        self.say = say  # the words of the language being played (`names.words`)
         self.done: list[summary.Phase] = []
+        self.gone: dict[int, int] = {}  # boss fights an act among the phases no longer kept (its second is "Boss 2")
+        self.dropped = 0  # finished phases no longer kept: a row's number (``n``) counts them too
         self.cur: summary.Phase | None = None
         self.last: dict | None = None
         self.notes: dict[int, list[list[list[str]]]] = {}  # a phase's note lines, by its id()
@@ -111,6 +132,11 @@ class Recent:
                     self.done.append(self.cur)
                     for old in self.done[: -self.keep]:
                         self.notes.pop(id(old), None)
+                    self.dropped += max(0, len(self.done) - self.keep)
+                    for old in self.done[: -self.keep]:
+                        if old.kind == "combat" and old.start.get("room_type") == "MonsterRoomBoss":
+                            act = summary._act(old.start)
+                            self.gone[act] = self.gone.get(act, 0) + 1
                     del self.done[: -self.keep]
                     self.changed = True
                 self.cur = summary.Phase(kind, gs)
@@ -153,10 +179,10 @@ class Recent:
 
     def _rows(self) -> list[dict]:
         out: list[dict] = []
-        bosses: dict[int, int] = {}
-        for p in self.done:
+        bosses = dict(self.gone)
+        for n, p in enumerate(self.done, self.dropped):
             try:
-                made = [r for r in summary.rows([p]) if r.act is None]
+                made = [r for r in summary.rows([p], self.say) if r.act is None]
             except Exception:  # noqa: BLE001
                 continue
             for r in made:
@@ -165,17 +191,20 @@ class Recent:
                     act = summary._act(p.start)
                     bosses[act] = bosses.get(act, 0) + 1
                     room = "Boss 2" if bosses[act] > 1 else room
-                lines = [seg for seg in (_segments(line) for line in r.lines) if seg]
+                lines = [seg for seg in (_segments(line, self.say) for line in r.lines) if seg]
                 if p.kind == "campfire":
-                    lines = [_smithed(line) for line in lines]
-                lines += self.notes.get(id(p), [])
+                    lines = [_smithed(line, self.say) for line in lines]
+                notes = self.notes.get(id(p), [])
+                lines += notes
                 if not lines:
                     continue
-                out.append({"f": str(p.floor), "room": [room, "text"], "lines": lines})
+                out.append({"n": n, **({"notes": len(notes)} if notes else {}), "f": str(p.floor), "room": [self.say(room), "text"], "lines": lines})
             if not made and self.notes.get(id(p)):
                 # A phase the table has no row for (the map between two rooms) whose choice was noted: a row of its own.
-                out.append({"f": str(p.floor), "room": [summary._ROOMS.get(p.kind, (p.kind.title(), ""))[0], "text"],
-                            "lines": list(self.notes[id(p)])})
+                out.append({"n": n, "f": str(p.floor), "room": [self.say(summary._ROOMS.get(p.kind, (p.kind.title(), ""))[0]), "text"],
+                            "lines": list(self.notes[id(p)]), "notes": len(self.notes[id(p)])})
         for r in out:
             r["new"] = r["f"] == out[-1]["f"]
+            if self.say is not english:
+                r["lines"] = [_breaks(line) for line in r["lines"]]
         return out

@@ -59,7 +59,7 @@ public final class RewardCancelPatch {
     }
   }
 
-  @SpirePatch(cls = "communicationmod.ChoiceScreenUtils", method = "isCancelButtonAvailable", paramtypez = {})
+  @SpirePatch(requiredModId = "CommunicationMod", cls = "communicationmod.ChoiceScreenUtils", method = "isCancelButtonAvailable", paramtypez = {})
   public static class Available {
     @SpirePrefixPatch
     public static SpireReturn<Boolean> Prefix() {
@@ -67,7 +67,7 @@ public final class RewardCancelPatch {
     }
   }
 
-  @SpirePatch(cls = "communicationmod.ChoiceScreenUtils", method = "getCancelButtonText", paramtypez = {})
+  @SpirePatch(requiredModId = "CommunicationMod", cls = "communicationmod.ChoiceScreenUtils", method = "getCancelButtonText", paramtypez = {})
   public static class Text {
     @SpirePrefixPatch
     public static SpireReturn<String> Prefix() {
@@ -75,7 +75,7 @@ public final class RewardCancelPatch {
     }
   }
 
-  @SpirePatch(cls = "communicationmod.ChoiceScreenUtils", method = "pressCancelButton", paramtypez = {})
+  @SpirePatch(requiredModId = "CommunicationMod", cls = "communicationmod.ChoiceScreenUtils", method = "pressCancelButton", paramtypez = {})
   public static class Press {
     @SpirePrefixPatch
     public static SpireReturn<Void> Prefix() {

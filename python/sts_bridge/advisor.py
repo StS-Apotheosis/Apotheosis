@@ -24,7 +24,8 @@ a JSON object overriding `STYLE`'s keys, read again whenever it changes, so the 
 3), ``pulse`` (seconds), ``labels`` and ``top_label`` (the percent labels, the choice's own), ``prob_labels`` (the
 policy's probability on the marks: off, a mark carries the win rate alone), ``min_p`` and
 ``max_marks`` (which alternatives are marked), ``lines`` (the panel's text lines), the log panel's ``log``,
-``log_title``, ``log_lines``, ``log_width``, ``log_y`` and ``log_on_screens``, and the deck panel's ``deck``,
+``log_title``, ``log_lines``, ``log_width``, ``log_y``, ``log_on_screens`` and ``log_faint`` (transparent
+over a full screen, where it is otherwise hidden), and the deck panel's ``deck``,
 ``deck_scale``, ``deck_min_scale``, ``deck_sort``, ``deck_upgraded``, ``deck_rare``, ``deck_uncommon``, ``deck_title``,
 ``deck_rows`` and ``deck_intents`` (`STYLE`'s comments).
 
@@ -101,6 +102,7 @@ from pathlib import Path
 import numpy as np
 
 from .labels import describe
+from .names import WORDS, english, words
 from .overlay import Sender
 from .recover import decision_index
 from .shadow import network_mask
@@ -121,7 +123,7 @@ STYLE = {"color": "5cff7a", "alt": "5cff7a", "glow": 1.0, "alt_glow": 0.45, "pul
          # The log panel (`sts_bridge.recent`; the mod's LogPanel, version 14): shown at all, its title (none: no title
          # line), the most lines drawn, its width in the text's measures, its top as a fraction of the window's height
          # (none: below the relic row), and whether it also shows over a full screen (the map, a reward, the shop).
-         "log": True, "log_title": "Last rooms", "log_lines": 9, "log_width": 600, "log_y": None, "log_on_screens": False,
+         "log": True, "log_title": "Last rooms", "log_lines": 9, "log_width": 636, "log_y": None, "log_on_screens": False, "log_faint": False,
          # The deck panel (the mod's DeckPanel, version 15): shown at all; its text's size against the other panels'
          # and the size it may shrink to where a place is too small for every card; its order ("rarity": rare,
          # uncommon, common, the starter's and special cards, then status and curse cards, each by name; "name": by
@@ -141,7 +143,7 @@ STYLE = {"color": "5cff7a", "alt": "5cff7a", "glow": 1.0, "alt_glow": 0.45, "pul
 MOD_STYLE = ("color", "alt", "glow", "alt_glow", "pulse", "labels", "top_label")
 # What each style key takes (`Advisor._style` keeps the default for anything else: the file is edited by hand while
 # the game runs, and neither a typo nor a null may stop the display, let alone the run).
-_KINDS = {**{k: ("bool", "true or false") for k in ("labels", "top_label", "prob_labels", "lines", "log", "log_on_screens",
+_KINDS = {**{k: ("bool", "true or false") for k in ("labels", "top_label", "prob_labels", "lines", "log", "log_on_screens", "log_faint",
                                                     "deck", "win")},
           **{k: ("number", "a number") for k in ("glow", "alt_glow", "pulse", "min_p", "max_marks", "log_lines", "log_width",
                                                  "deck_scale", "deck_min_scale", "deck_rows", "win_worlds")},
@@ -339,6 +341,7 @@ def hints(msg: dict | None) -> bool:
 
 # The first segment of a log row's note (`agent._play`): what the network would have chosen where the human chose otherwise.
 NOTE = ["Network: ", "dim"]
+NOTES = [NOTE, *([w, NOTE[1]] for w in WORDS[NOTE[0]])]  # (in every language)
 
 
 def without_notes(rows: list[dict]) -> list[dict]:
@@ -346,11 +349,11 @@ def without_notes(rows: list[dict]) -> list[dict]:
     and a row that held nothing else (a map choice's)."""
     out = []
     for row in rows:
-        lines = [line for line in row["lines"] if NOTE not in line]
+        lines = [line for line in row["lines"] if not any(seg in NOTES for seg in line)]
         if len(lines) == len(row["lines"]):
             out.append(row)
         elif lines:
-            out.append({**row, "lines": lines})
+            out.append({k: v for k, v in {**row, "lines": lines}.items() if k != "notes"})
     return out
 
 
@@ -542,7 +545,9 @@ class Advisor:
 
     def __init__(self, port: int | None, net=None, out: Path | None = None, log=None,
                  style_path: str | Path | None = None, win: dict | None = None, delay: float = 0.0,
-                 macro_delay: float | None = None, controls: dict | None = None):
+                 macro_delay: float | None = None, controls: dict | None = None, say=english, view=None):
+        self.say = say  # our own words in the game's language (`names.words`)
+        self.view = view  # the game's names for the engine's state (`view.View`), or None: the message's own
         self.sender = Sender(port) if port else None
         self.delay = float(delay)  # the autoplay's delay the mod adopts from the first payload (module docs)
         self.macro_delay = self.delay if macro_delay is None else float(macro_delay)  # its delay out of combat, as the other
@@ -642,7 +647,7 @@ class Advisor:
                 rows.insert(0, row)
             adv["log"] = {"rows": rows, "title": self.style["log_title"] or None,
                           "max_lines": int(self.style["log_lines"]), "width": float(self.style["log_width"]),
-                          "on_screens": bool(self.style["log_on_screens"]),
+                          "on_screens": bool(self.style["log_on_screens"]), **({"faint": True} if self.style["log_faint"] else {}),
                           **({"y": float(self.style["log_y"])} if self.style["log_y"] is not None else {})}
             while rows and len(json.dumps(self.last, separators=(",", ":"), ensure_ascii=False).encode()) > MAX_DATAGRAM:
                 del rows[0]
@@ -839,11 +844,15 @@ class Advisor:
         for o, (rank, text) in zip(rec["options"], rec["shown"]):
             if rank >= 3:
                 continue
-            line = [["" if rank == 0 else "or ", "dim"], [o["label"], "adv" if rank == 0 else "text"], *([[f"  {text}", "dim"]] if text else [])]
+            line = [["" if rank == 0 else self.say("or "), "dim"], [o["label"], "adv" if rank == 0 else "text"], *([[f"  {text}", "dim"]] if text else [])]
             if o.get("win") is not None:
-                line.append([f"   win {win_pct(o['win'])}", "win"])
+                line.append([self.say("   win {}").format(win_pct(o["win"])), "win"])
             lines.append(line)
         return lines
+
+    def label(self, x: str, kind: str, gs: dict, eng) -> str:
+        """What the input ``x`` is, for the panels (`labels.describe`), named from the engine's state where that can be."""
+        return describe(x, kind, self.view.seen(eng, gs) if self.view is not None else gs, eng, self.say)
 
     def _recommend(self, sh, gs: dict, kind: str, cands, command, eng, chosen: int | None = None) -> dict | None:
         if self.net is None or not cands:
@@ -859,13 +868,14 @@ class Advisor:
                          and p[a] >= float(self.style["min_p"])]
         order = order[: max(1, int(self.style["max_marks"]))]
         hand = (gs.get("combat_state") or {}).get("hand") or []
-        cap = sh.cap_name()  # (at a play cap END TURN is the rule's, not the policy's: named, and without a percent)
+        seen = self.view.seen(eng if eng is not None else sh.replica_state, gs) if self.view is not None else gs
+        cap = sh.cap_name(self.say)  # (at a play cap END TURN is the rule's, not the policy's: named, and without a percent)
         marks, mark_actions, options, shown = [], [], [], []
         for rank, a in enumerate(order):
             x = inputs.get(a)
             if x is None:
                 continue
-            label = describe(x, kind, gs, eng) + (f" ({cap})" if cap else "")
+            label = describe(x, kind, seen, eng, self.say) + (f" ({cap})" if cap else "")
             options.append({"action": a, "input": x, "p": round(float(p[a]), 4), "label": label})
             shown.append((rank, "" if cap else pct(p[a])))
             cmd = command(x)
@@ -903,8 +913,8 @@ class Advisor:
         state)."""
         self.auto, self.rec = False, None
         self._send({"auto": False, "lost": True, "marks": [],
-                    "lines": [[["Lost track of the game", "bad"]], [[why[:80], "dim"]],
-                              [[tail or "The network plays and suggests no more this run", "dim"]]]})
+                    "lines": [[[self.say("Lost track of the game"), "bad"]], [[why[:80], "dim"]],
+                              [[self.say(tail or "The network plays and suggests no more this run"), "dim"]]]})
 
     def found(self) -> None:
         """The agent follows the game again (the shadow adopted the game's state: `sts_bridge.recover`): the next payload
@@ -949,10 +959,20 @@ def win_of(job: dict, net) -> dict | None:
     return {"model": str(job["model"]), "w_model": str(job["w_model"]), "v_model": str(job["v_model"])}
 
 
+def view_of(job: dict):
+    """The engine's state under the game's own names (``job["game_jar"]``, in ``job["language"]``), or None: a job without the jar's place, or
+    a jar whose texts cannot be read."""
+    from .names import Names
+    from .view import View
+
+    names = Names(job.get("game_jar"), job.get("language") or "eng")
+    return View(names) if names.ready() else None
+
+
 def from_job(job: dict, net, link) -> Advisor | None:
     """The job's advisor (``job["advisor"]``: launch's default with ``--policy net``), or None."""
     if not job.get("advisor"):
         return None
-    return Advisor(job.get("advisor_port"), net=net, out=Path(job["out"]),
+    return Advisor(job.get("advisor_port"), net=net, out=Path(job["out"]), say=words(job.get("language")), view=view_of(job),
                    log=link.log, style_path=job.get("advisor_style"), win=win_of(job, net),
                    delay=float(job.get("delay") or 0.0), macro_delay=job.get("macro_delay"), controls=controls_of(job))
